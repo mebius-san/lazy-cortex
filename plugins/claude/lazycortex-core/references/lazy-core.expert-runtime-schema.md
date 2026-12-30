@@ -61,7 +61,7 @@ A job's `request.json` lists, under `_inputs`, the protocols its agent works by:
 
 ### Input links — by name by default
 
-A job's input is a list of links the runtime writes into `request.json` under the reserved key `_inputs`: one entry per protocol, then one per `source` entry and one per `context` entry of the bundle. The pump reads the list when it claims the job and composes the spawn's user prompt from it. A dispatcher marks a `protocols`, `source` or `context` entry in the bundle of the `dispatch-job` verb:
+A job's input is a list of links the runtime writes into `request.json` under the reserved key `_inputs`: one entry per protocol, then one per `source` entry and one per `context` entry of the bundle, then the guidelines list when the job has one. The pump reads the list when it claims the job and composes the spawn's user prompt from it. A dispatcher marks a `protocols`, `source` or `context` entry in the bundle of the `dispatch-job` verb:
 
 ```
 { "expert": "<name>", "payload": { ... },
@@ -73,12 +73,15 @@ A job's input is a list of links the runtime writes into `request.json` under th
 
 - Entry without a mark: the prompt names the path, and the expert reads the file when its work needs it.
 - A `protocols` entry is a reference string, delivered by name, or an object `{ "ref": "<reference>", "embed": true }`, delivered as text. A protocol the dispatching routine declares is delivered by name; when the bundle names the same reference with `embed: true`, the job carries one link for it, at the routine's position, and it is delivered as text. An entry that is neither a string nor an object with a string `ref`, or whose `embed` is not a boolean, is refused at dispatch.
-- `embed: true`: the pump reads the file at claim and puts its text into the prompt as a block — a header line with the path (a file of the job directory by its path inside that directory), then the text inside a backtick fence longer than any fence in the file. There is no size limit.
+- `embed: true`: the pump reads the file at claim and puts its text into the prompt as a block — a header line with the path (a file of the job directory by its path inside that directory), then the text inside a backtick fence longer than any fence in the file. No single file has a size limit, only the whole prompt.
+- The prompt reaches `claude -p` on standard input, never on the command line. A prompt longer than 10485760 UTF-16 code units, the most `claude` takes on standard input, closes the job as a `logical` error at claim: the expert is not spawned, the job is not retried, and the message names the prompt's size, the limit and the largest embedded file.
+- A session that ends with `prompt_too_long`, since the model takes no prompt of that length, closes the job as a `logical` error on that run, with no retry. The message and the job's incident name the reason, the size of the first message and the largest embedded file.
 - `embed: true` on a directory, on a file that is not UTF-8 text, or on a file that cannot be read: the prompt names the path and says on that line that it was not embedded and why; the job runs.
 - `optional: true`: a path that does not exist at claim is left out of the prompt and the job runs. Without the mark a missing path closes the job as a `logical` error, unless a commit reachable from `HEAD` removed it: a removed `source` path cancels the job (`CANCELLED`, no error, no incident), and a removed `context` path is left out of the prompt and the job runs.
 - `command`: a computed entry. The vector has the shape of a routine `command:`; `path` is `source/<filename>` or `context/<filename>`, the bucket the entry is listed in. The pump runs the command at claim, after the declared inputs are checked and before the spawn, in the job's working directory with the job's environment, under the job's time limit, writes its standard output to that file in the job dir and embeds it. A command that cannot be resolved or started, runs past the time limit, exits non-zero, or prints nothing but whitespace closes the job as a `logical` error whose message carries the command's standard error; the expert is not spawned. A computed entry carries neither `embed` nor `optional`, and its filename may not repeat a key of the bucket's `source_inline` / `context_inline`.
 - `source_inline` / `context_inline` value given as text: the file is written into the job dir at dispatch and is not listed in `_inputs`; the prompt names the bucket's directory and the expert opens the file there.
 - `source_inline` / `context_inline` value given as `{ "text": "<text>", "embed": true }`: the file is written the same way and listed in `_inputs` as `{ "kind": "<bucket>", "path": "<bucket>/<filename>", "embed": true, "inline": true }`, after the bucket's declared entries. The pump reads a link marked `inline` from the job dir, never from the work tree, does not check it against the work tree, and embeds it under the header `<bucket>/<filename>`. A value that is neither text nor such an object, an object without a string `text`, with an `embed` that is not a boolean, or with any other key, is refused at dispatch.
+- `guidelines` of the payload, a list of paths: `dispatch-job` cuts the files into pieces under `guidelines/` of the job dir and lists `{ "kind": "guidelines", "path": "guidelines/index.md", "embed": true, "inline": true }`. The queued `request.json` keeps in `guidelines` only the files that could not be cut and has no such key when every file was cut; each uncut file is one line of `warnings` in the verb's answer. Rules and layout: `lazy-core.guidelines-contract.md` § 4.
 - Aspects are not listed: the pump adds the expert entry's aspects at claim and always embeds them, and adds none for an agent that declares `aspects: false`.
 - `request.json` is not listed either: the pump always puts its text into the prompt as a block of the same form, after the protocol and aspect blocks and before the `source` / `context` blocks. The text is the request without its top-level keys that start with `_`; the file in the job dir keeps them.
 - A mark that is not a boolean, a `command` that is not a non-empty list of strings, a computed entry with a mark or with another path shape, a payload that carries `_inputs` itself: refused at dispatch, no job is queued.
@@ -93,6 +96,31 @@ A bundle's `dedup_key` is a string or a non-empty list of strings; anything else
 - `list-jobs --with-dedup-key` and the finished-job reconcile return the key as written, a list as a list.
 - `retire-jobs` takes one string key and retires every finished job that holds it, as its string or within its list; a key that is not a string is refused.
 
+### Parallel mark — absent by default
+
+A dispatch bundle may carry `parallel`, an object that names what the job is going to change. The dispatcher sets it, because only the dispatcher knows what this one job does; an `experts[<name>]` entry has no such key, since one expert both answers a chat and does long work. A routine sets it for all of its jobs (`lazy-core.routine-types-schema.md` § 8, "Parallel mark of a routine's jobs").
+
+```json
+{ "expert": "<name>", "payload": { },
+  "parallel": { "paths": [ "pilot/requests/**" ], "keys": [ "mailbox:family" ] } }
+```
+
+- Object present: the job is allowed to start at once, waiting neither for the running job nor for the queue. Object absent: an ordinary job.
+- `paths` — the files the job will change: paths and masks from the repository root, written with `/`.
+- `keys` — free names of what the job changes besides files, such as a mailbox. The plugin gives them no meaning and only compares them.
+- An empty object, or empty lists: the job changes nothing.
+
+**Conflict.** Two marked jobs conflict when their `paths` intersect or when they share a key:
+
+- Two `paths` intersect when some path of the repository is covered by an element of each. An element without a wildcard covers that file, or that directory with everything under it. In a mask `*` stands for any run of characters inside one path segment, `?` for one character, and a `**` segment for any number of segments, zero included; every other character is literal. `.` and `..` segments are resolved before the comparison, and the element `.` is the whole repository.
+- Two keys are the same only when their texts are equal, letter case included.
+
+**Refusal.** `dispatch-job` refuses the bundle and queues no job when `parallel` is not an object (`null` included), carries a key other than `paths` and `keys`, holds a value that is not a list of non-empty strings, or names a path that is absolute or leaves the repository root.
+
+The object is written to the job's `config.json` as given and stays unchanged until the job ends, retries included. `list-jobs` prints it.
+
+**The mark does not affect the launch yet.** The pump serves a marked job in the ordinary queue order, by the ordinary priority, one job at a time, and detects no conflict.
+
 ### Queue priority — 100 by default
 
 An expert whose jobs should yield to the rest of the queue, or overtake it, carries a priority in its own entry:
@@ -104,6 +132,8 @@ experts:
 ```
 
 The pump serves one READY job per call, and a lower number is served first. Absent, the expert sits at `100`, the same default and the same direction as a routine's `priority`. The order is strict: while any READY job of a lower-number expert exists, no job of a higher-number expert is served, so a background expert at a high number waits as long as the rest of the queue keeps work coming. Within one priority, the oldest READY marker wins across all experts. The pump reads the value from settings, local overlay included, at every call rather than from the job's `config.json` snapshot, so a changed priority reaches jobs already queued. A value that is not an integer (`true`, `"low"`, `1.5`, `null`) is served at `100`, and `/lazy-runtime.preflight` warns about it.
+
+A job whose provider is held (`daemon.rate_limit_guard` in `lazy-core.runtime-schema.md` § 2, `provider_holds` in `lazy-core.state-schema.md` § 9) is passed over: it stays READY and unclaimed with no attempt spent, and the call serves the next job whose provider may start. Only when every READY job waits does the call end as `deferred`.
 
 ### MCP servers — hermetic by default
 
@@ -239,6 +269,16 @@ experts:
 
 **A claimant killed mid-job leaves only an orphan directory.** The primary checkout was never switched, so there is nothing to restore; the abandoned worktree is collected by the hourly `sweep()` (every directory under `worktree_root` is an orphan by definition — a live worktree exists only inside one synchronous pump run, and the serial main loop never sweeps concurrently with one). The same holds in a no-daemon drive session (`lazycortex-specs.lazy-spec.drive` pumping `expert-pump-once` by hand): an interrupted manual pump leaves an orphan worktree and an untouched checkout, nothing more.
 
+**A job that dies on the shared checkout has its edit put away.** This applies to a claimed job with no response whose claimant is gone past the grace window, unless the job is halt-exempt or runs in its own worktree.
+
+- Before the burial the pump stops every process of the job: one whose command line names the job directory, one whose environment carries `LAZYCORTEX_JOB_DIR` with that directory (set on every expert spawn), and every descendant of either.
+- A dirty checkout that `daemon.run_here` names for this host: the pump writes the uncommitted work — new, changed and binary files — as `worktree-leftover-<n>.patch` into the job bundle, proves that the patch rebuilds the same tree from `HEAD`, and returns the checkout to `HEAD`. Files git ignores stay, except one that only the job's own edit hides or that stands where a committed path returns: it joins the patch. The queue goes on in the same tick.
+- The records name the result: `dead.json` carries `leftover_patch` and `leftover_files`, and the `job:<expert>/<job_id>` incident names the files and the patch. The pump never applies the patch.
+- The patch cannot be written, proven or made complete (a nested repository, a change git leaves out), a process of the job may still run, the checkout is not the one `daemon.run_here` names, or git does not ignore the job directory: the tree is not touched, `dead.json` carries `leftover_error`, and the pump raises an `uncommitted_changes` halt naming the job, the reason and the paths. A standing halt is never overwritten.
+- An `uncommitted_changes` halt already stands: the edit is left for the operator who reads that halt.
+- Another job is running on the checkout and the tree is dirty: the burial waits for a later tick.
+- A claimant that died after its expert answered: the job is finalized with that answer, and a dirty tree raises the same halt. While the tree is dirty, the job waits for a later tick as long as another job runs there, or its own session still runs within the grace window; past the window the session is stopped.
+
 **A retry clears the worktree a killed session left.**
 
 - A job claimed while its worktree directory is still in place: the pump stops every process whose command line names the job directory, saves the directory's uncommitted work against the worktree's `HEAD` — new, changed and binary files, without the recorded provisioning and bootstrap byproducts — as one patch `worktree-leftover-<n>.patch` in the job bundle, removes the directory, and creates the worktree again on the same branch. `<n>` is the number of the job's earlier claims. The pump never applies the patch: it is kept for the operator, and the retry starts from the branch's committed work only.
@@ -265,20 +305,29 @@ So the file is written by CLI, never by hand:
 Every call rebuilds both allowlists from their sources; nothing a previous file recorded survives on its own. The sources:
 
 - the repo root — read and write;
-- the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` — read and write. Core computes it from the host's cache home and the name of the repository's main checkout (a job's linked worktree maps to it), never from a settings file or a project file. Inside it, `cache/` holds the tool caches every job of the checkout shares and `tmp/<job id>/` the temporary files of one job (see **Job environment** below);
+- the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<checkout name>/` — read and write. Core computes it from the host's cache home and the name of the checkout's own directory, never from a settings file, a project file or git's records: a job can write all of these. The worktree of a single job uses the root of the checkout whose daemon runs it. Inside it, `cache/` holds the tool caches every job of the checkout shares and `tmp/<job id>/` the temporary files of one job (see **Job environment** below);
 - on macOS, the host's per-user temporary directory (`getconf DARWIN_USER_TEMP_DIR`, `/var/folders/…/T/`) in its spelled and its resolved form — read and write; `mktemp` without a template, `mktemp -t` and the system's other temp-file calls write there whatever `TMPDIR` says, so every tool a project adds may. No link inside it is followed;
 - the LazyCortex plugin cache `~/.claude/plugins/cache/lazycortex` — read;
 - the passed `--allow-read` / `--allow-write` grants, held until the next rebuild;
 - the paths the local overlay `.claude/lazy.settings.local.json` declares under `sandbox.filesystem.allowRead` (read) and `sandbox.filesystem.allowWrite` (write);
-- every location those reach through a symlink: the location an entry resolves to, plus the targets of the symlinks directly inside it (the `external_dirs` slots of `lazy-core.state-schema.md` § 15).
+- the external directories the local overlay confirms: `<external_dirs.root>/<name>` for every name in `external_dirs.confirmed` (`lazy-core.state-schema.md` § 15) — read and write.
 
-Whatever is writable is also readable. A recorded entry from none of these sources is dropped and reported as `removed_read` / `removed_write`; `added_read` / `added_write` name what the rebuilt file grants that the previous one did not. A `sandbox` section in the tracked `lazy.settings.json` never reaches the file: a job can write the tracked files of its checkout, so a tracked path, like one derived from `pyproject.toml`, would let a job widen its own sandbox for the next run. For the same reason `<repo>/.claude/lazy.settings.local.json` and `<repo>/.claude/settings.local.json` are always in `sandbox.filesystem.denyWrite`, after any `denyWrite` entries the local overlay declares; the rest of `.claude/` stays writable to jobs.
+Every source is recorded as spelled and as it resolves through the links above it. A link a job could have made or redirected opens nothing:
 
-The confinement switch `enabled` and the retry switch `allowUnsandboxedCommands` come only from the local overlay `.claude/lazy.settings.local.json` (`sandbox.enabled`, `sandbox.allowUnsandboxedCommands`), and are written `true` and `false` when it sets none: a switch recorded in the file itself is never kept, because a job can write it. A pass that changes nothing leaves the file untouched; `enabled: false` comes back in the result for the caller to act on. The retry switch defaults to `false` because Claude Code's default of `true` retries a command the sandbox blocked with the sandbox disabled, subject only to the permission check a bare `Bash` allow passes, which would let a confined spawn write outside its scope on the second try. `/lazy-runtime.preflight` reports the switch as `fail` whenever it is not recorded `false`. `sandbox-audit --repo-root <repo>` is the read-only companion: it reports `missing_read` / `missing_write` — locations a rebuild would grant that the file does not record; an entry a rebuild would drop is never missing — and `drift`, the keys on which the file and the declaration below disagree, plus a recorded switch that differs from the local overlay's value or its default. `/lazy-runtime.preflight` folds that audit into its checkout-level findings (`fail` on write, `warn` on read; `fail` on a declaration with no file, `warn` on a drifted key), so a symlink that moves after install surfaces as a finding instead of as a run of jobs failing on every write.
+- A symlink inside a writable place, a link to a link included: never followed, for reading or writing.
+- A symlink standing in the place of a writable source itself: the source is not granted at all, neither as spelled nor at the target. A job can move a directory it may write and put a link there.
+- A symlink above a source, outside every writable place (`/var` on macOS, a home folder alias): followed.
+- A read source and the links directly inside it: followed while they lie outside every writable place.
+
+`sandbox-sync` and `sandbox-audit` list what stays closed in `closed_links`, one `{path, target, kind, remedy}` per item: `external_dir` is a directory the tracked `external_dirs.paths` declares and the overlay does not confirm, `named_link` is a source with a link in its place, left out once a grant the operator named reaches the target, `link` is any other link directly inside a writable place that leads outside the grants. A project's `.venv` is such a `link`: a job runs in protected mode, installs nothing and only reads the venv. To open a target, the operator confirms the external directory (`external-dirs confirm`) or names the target in `sandbox.filesystem.allowWrite` of the overlay.
+
+Whatever is writable is also readable. A recorded entry from none of these sources is dropped and reported as `removed_read` / `removed_write`; `added_read` / `added_write` name what the rebuilt file grants that the previous one did not. A `sandbox` section in the tracked `lazy.settings.json` never reaches the file: a job can write the tracked files of its checkout, so a tracked path, like one derived from `pyproject.toml`, would let a job widen its own sandbox for the next run. For the same reason `<repo>/.claude/lazy.settings.local.json` and `<repo>/.claude/settings.local.json` are always in `sandbox.filesystem.denyWrite`, together with the sandbox file itself, after any `denyWrite` entries the local overlay declares; the rest of `.claude/` stays writable to jobs.
+
+The confinement switch `enabled` and the retry switch `allowUnsandboxedCommands` come only from the local overlay `.claude/lazy.settings.local.json` (`sandbox.enabled`, `sandbox.allowUnsandboxedCommands`), and are written `true` and `false` when it sets none: a switch recorded in the file itself is never kept, because a job can write it. A pass that changes nothing leaves the file untouched; `enabled: false` comes back in the result for the caller to act on. The retry switch defaults to `false` because Claude Code's default of `true` retries a command the sandbox blocked with the sandbox disabled, subject only to the permission check a bare `Bash` allow passes, which would let a confined spawn write outside its scope on the second try. `/lazy-runtime.preflight` reports the switch as `fail` whenever it is not recorded `false`. `sandbox-audit --repo-root <repo>` is the read-only companion: it reports `missing_read` / `missing_write` — locations a rebuild would grant that the file does not record; an entry a rebuild would drop is never missing — and `drift`, the keys on which the file and the declaration below disagree, plus a recorded switch that differs from the local overlay's value or its default. `/lazy-runtime.preflight` folds that audit into its checkout-level findings (`fail` on write, `warn` on read; `fail` on a declaration with no file, `warn` on a drifted key), so a directory closed to jobs surfaces as a finding instead of as a run of jobs failing on every write. The file holds the `sandbox` block and nothing else: any other top-level key in it is `drift` and leaves on the next sync.
 
 **Project paths are the operator's.** A path a job needs outside the checkout and the write root — a service-account key, a tool's own config directory, a working directory outside the tree — cannot be redirected; the operator declares it in the local overlay of the daemon's checkout, under `sandbox.filesystem.allowRead` for a path a job only reads and `allowWrite` for one it writes. Plugins derive no paths from project files.
 
-**Everything else the file carries, the operator declares.** The `sandbox` section of the local overlay `lazy.settings.local.json` — no `_version` (like `providers`) — is Claude Code's own `sandbox` object, and the sync derives the file from it. A `sandbox` section in the tracked `lazy.settings.json` is ignored whole: a job can write it, and any key there — `excludedCommands`, `network.allowedDomains` — would loosen the next job's confinement. `/lazy-core.audit` D20 reports such a section, and core migration step `004-local-only-sandbox-section` moves it into the overlay. The file's `sandbox` block is the declaration, and the install-managed keys — the confinement switch, the retry switch and the managed path lists `filesystem.allowRead`, `allowWrite` and `denyWrite` — are filled in by the sync itself, so a key removed from the settings leaves the file on the next sync and a hand edit of the file does not outlive the next spawn. The network allowlist is why the section exists. A confined spawn's Bash subprocess reaches no host the sandbox does not list, and under `dontAsk` the prompt for an unlisted one is auto-denied, so a job that fetches over `curl` runs network-blind with nothing in its config looking wrong. `WebFetch` and `WebSearch` run in-process and are the permission file's business (`/lazy-core.install` Step 13.5), not this section's.
+**Everything else the file carries, the operator declares.** The `sandbox` section of the local overlay `lazy.settings.local.json` — no `_version` (like `providers`) — is Claude Code's own `sandbox` object, and the sync derives the file from it. A `sandbox` section in the tracked `lazy.settings.json` is ignored whole: a job can write it, and any key there — `excludedCommands`, `network.allowedDomains` — would loosen the next job's confinement. `/lazy-core.setup` and `/lazy-core.audit` D20 report such a section, and nothing copies it into the overlay. The file's `sandbox` block is the declaration, and the install-managed keys — the confinement switch, the retry switch and the managed path lists `filesystem.allowRead`, `allowWrite` and `denyWrite` — are filled in by the sync itself, so a key removed from the settings leaves the file on the next sync and a hand edit of the file does not outlive the next spawn. The network allowlist is why the section exists. A confined spawn's Bash subprocess reaches no host the sandbox does not list, and under `dontAsk` the prompt for an unlisted one is auto-denied, so a job that fetches over `curl` runs network-blind with nothing in its config looking wrong. `WebFetch` and `WebSearch` run in-process and are the permission file's business (`/lazy-core.install` Step 13.5), not this section's.
 
 ```json
 {
@@ -299,9 +348,11 @@ The expert pump re-derives an existing file from the declaration before every sp
 
 **A job of a `schedule` routine names it.** `config.json` of a job a `schedule` routine queued carries `routine`, the routine's name; no other job has the key. Such a job has no owner to take its failure, so a job that failed for good closes its incident as `superseded` once a later job of the same routine succeeded. An incident the job reported through `error-record` closes once a later successful job of the routine did not report it.
 
+**A routine's job names who queued it.** `config.json` of a job any routine queued, a `command` routine's subprocess included, carries `dispatched_by`, the routine's name; a job queued by hand or by the pump has no such key. The pump reads that routine's `provider` and `model` by it. `routine` above is a separate key, present on a `schedule` routine's jobs only.
+
 **A `reflect` job carries plugin versions.** `config.json` of a job with `kind: reflect`, queued for an expert with the persona aspect, carries `plugin_versions`: the installed version, by name, of each plugin of its agent, its aspects and the protocols its jobs are known to carry; an empty string stands for a plugin that is not installed. When the job succeeds, the runtime records them with the digest of the notes as the expert's last cleaning (`lazy-core.state-schema.md` § 9).
 
-**A job without an agent waits.** A READY job whose recorded agent resolves runs as recorded, whether or not the settings still list its expert. When the recorded agent does not resolve, or there is none because the settings did not list the expert at dispatch, the pump reads the expert's current entry: an entry whose agent resolves replaces the job's `config.json`, all but `can_commit_in_repo`, `halt_exempt`, `allow_no_commit`, `routine` and `plugin_versions` where the dispatch recorded them, and the job runs. Otherwise the job is held:
+**A job without an agent waits.** A READY job whose recorded agent resolves runs as recorded, whether or not the settings still list its expert. When the recorded agent does not resolve, or there is none because the settings did not list the expert at dispatch, the pump reads the expert's current entry: an entry whose agent resolves replaces the job's `config.json`, all but `can_commit_in_repo`, `halt_exempt`, `allow_no_commit`, `parallel`, `routine`, `dispatched_by` and `plugin_versions` where the dispatch recorded them, and the job runs. Otherwise the job is held:
 
 - It stays READY and unclaimed, spends no attempt, keeps its dedup key, and the next READY job gets the pump's turn.
 - `hold.json` in its bundle records `job` (`<expert>/<job_id>`) and `reason`. One `job_error` incident with cause `agent_unavailable` opens on `job:<expert>/<job_id>`; it is recorded again only when the reason changes or a migration moved the bundle to another expert.
@@ -313,9 +364,41 @@ An expert the settings list without an `agent` is a broken entry: its job fails 
 
 **Probing the checks before the first job.** `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-probe --repo-root <repo>` runs every installed `cli/chk-<language>` (as `bash ./cli/chk-<language> all`) and `cli/tst-<language>` (as `bash ./cli/tst-<language>`) of the daemon checkout in one `claude -p` session started exactly as a job's: the sandbox file rebuilt from its sources, the job settings, the command line of a job without `--agent`, and the job environment above, its own `tmp/sandbox-probe-<id>/` removed afterwards. It prints `{repo, sandbox, spawn_error, timed_out, commands}`, one `{command, status, denied_paths, output_tail}` per command, `status` one of `pass`, `fail` (the command failed for another reason — a red test, a check finding), `denied` (the sandbox refused the listed paths) or `not-run`. A checkout with no sandbox file, or one whose local overlay sets `sandbox.enabled: false`, probes nothing and reports `sandbox: false`. The probe spends model tokens and runs every check and test suite, so `/lazy-core.daemon-setup` and `/lazy-core.doctor` run it, never a routine.
 
+### Live sessions — a Claude session for a test job
+
+A Claude session started inside a job's sandbox cannot log in. `~/.local/share/lazycortex/lazy-live-session <repository> <request> [<key file>]` is the one command a job runs outside it. The launcher takes the core plugin the install registry records for the checkout, never the working copy, and runs its `live-session` verb, which starts `claude` in a sandbox of its own. `/lazy-core.install` Step 13.7 places the launcher and asks the operator for consent; `lazy-core.live-session` tells a tester how to use it.
+
+The access is the `live_session` section of `.claude/lazy.settings.local.json` in the checkout the daemon runs from. A tracked section is ignored, and so is one in the test repository.
+
+```json
+{
+  "live_session": {
+    "enabled": true,
+    "plugins": ["lazycortex-core@lazycortex", "plugins/shop"],
+    "network": { "allowedDomains": ["api.example.com", "staging---shop-*.run.app"], "allowLocalBinding": false },
+    "filesystem": { "allowRead": [], "allowWrite": ["~/.local/state/shop"], "denyRead": ["~/secrets"] },
+    "key_env": "SHOP_KEY_FILE",
+    "repo_mark": { "file": ".claude/shop.settings.json", "key": "test_shop" }
+  }
+}
+```
+
+Only `enabled: true` is required; a key not listed below refuses every session.
+
+- `enabled` — the operator's consent. While it is `true`, the sandbox sync adds the launcher to `sandbox.excludedCommands`; any other value takes it out before the next job.
+- `plugins` — the plugins a session loads, the ones they depend on included. `<name>@<marketplace>` is the version installed for the checkout; anything else is a path inside the working tree the job runs in. A plugin with a language server, a monitor or an `experimental` block is refused, since those run outside the sandbox.
+- `network.allowedDomains` — the hosts a session may reach. `*.example.com` covers every host below the domain. A `*` inside a name covers one part without a dot; Claude Code does not know this form, so such a host is reached only when the test repository names it in full. `allowLocalBinding` lets commands listen on local ports.
+- `filesystem` — `allowRead` and `allowWrite` add places to the repository, and `denyRead` adds places with keys to the ones that are always closed. Each entry is an absolute path or starts with `~`; any other entry refuses every session, so a ban never misses its place unnoticed.
+- `key_env` — the variable that carries the path of the key file, the command's third argument. Without it a key file is refused.
+- `repo_mark` — a JSON file of the test repository and a key in it that must be `true`. Without it any repository under `~/tmp` is accepted.
+
+The section is the ceiling. A test repository whose own `.claude/lazy.settings.local.json` has a `sandbox` section gets exactly the hosts and write paths it names there, and one above the ceiling refuses the session.
+
+A refused call prints `lazy-live-session: refused: <reason>` on stderr and exits 78; no session ran. Any other exit code is the session's own.
+
 ### Providers — Anthropic by default
 
-Every expert job spawns against Anthropic with no configuration at all. An expert that must run against a foreign OpenAI- or Anthropic-compatible endpoint instead points at a named entry in the flat top-level `providers` section:
+Every expert job spawns against Anthropic with no configuration at all. An expert that must run against a foreign OpenAI- or Anthropic-compatible endpoint instead points at a named entry in the flat top-level `providers` section; a routine's own `provider` and `model` go before the expert's for the jobs it queues (`lazy-core.routine-types-schema.md`):
 
 ```
 experts:
@@ -323,7 +406,7 @@ experts:
     provider: <provider-name>   # absent = the Anthropic default
 ```
 
-The registry is a machine fact — an endpoint plus the *name* of the variable carrying its credential — not a shared team decision, so `/lazy-core.providers` writes it only into the gitignored `lazy.settings.local.json`, and the runtime reads it only from there: a `providers` section in the tracked file is ignored, because a job can write that file and would point a spawn at an endpoint of its choosing. A tracked entry is moved into the overlay by the `settings-localize` verb (core migration step `001-local-only-daemon-keys`); `/lazy-core.providers` lists it as ignored. `providers` carries no `_version`: it is absent from `CURRENT_VERSIONS` (see `lazy-core.settings-schema` § 2).
+The registry is a machine fact — an endpoint plus the *name* of the variable carrying its credential — not a shared team decision, so `/lazy-core.providers` writes it only into the gitignored `lazy.settings.local.json`, and the runtime reads it only from there: a `providers` section in the tracked file is ignored, because a job can write that file and would point a spawn at an endpoint of its choosing. Nothing copies a tracked entry into the overlay; `/lazy-core.providers` lists it as ignored, and `/lazy-core.setup` and `/lazy-core.audit` report it. `providers` carries no `_version`: it is absent from `CURRENT_VERSIONS` (see `lazy-core.settings-schema` § 2).
 
 ```json
 {
@@ -331,7 +414,9 @@ The registry is a machine fact — an endpoint plus the *name* of the variable c
     "<name>": {
       "base_url": "http://localhost:4000",
       "token_env": "MY_PROXY_TOKEN",
-      "models": { "fable": "…", "opus": "…", "sonnet": "…", "haiku": "…" }
+      "models": { "fable": "…", "opus": "…", "sonnet": "…", "haiku": "…" },
+      "billing": "api",
+      "account": "<account>"
     }
   }
 }
@@ -342,15 +427,26 @@ The registry is a machine fact — an endpoint plus the *name* of the variable c
 | `base_url` | string | **yes** | The endpoint's base URL. Note the `claude` CLI's own constraint: it rejects non-`claude-*` model names against a public `ANTHROPIC_BASE_URL` before any network call, so in practice a provider is either `api.anthropic.com` or a local proxy (`http://localhost:<port>` / `http://127.0.0.1:<port>`). |
 | `token_env` | string | **yes** | Name of the environment variable holding the endpoint's credential — never the credential itself. Resolved at spawn time from the process environment first, then from `~/.claude/.env` (last assignment of the variable wins). |
 | `models` | object | **yes** | One model alias per tier. All four of `fable`, `opus`, `sonnet`, `haiku` are mandatory: an uncovered tier would leak to the foreign endpoint under its Claude alias name. |
+| `billing` | string | no | `api` (paid per token) or `subscription` (a paid window). Absent = `api`. |
+| `account` | string | no | `api` only: the account in `provider_accounts` of `~/.claude/lazy.settings.json` whose limit and prices the spend counts under (`lazy-core.settings-schema`). Absent = the spend is neither counted nor limited. |
+| `codex_home` | string | with `subscription` | `subscription` only: the login directory of the ChatGPT account, a `CODEX_HOME` of its own; `~` is expanded. |
 
-**Validation** — `provider_env.validate_entry`, disk-free and identical at wizard time and dispatch time, raises `ProviderConfigError` when: the entry's name is `claude`, which is reserved for the Claude subscription; the entry is missing or is not a dict; `base_url` or `token_env` is blank or not a string; any of the four tiers is missing or blank; any tier value starts with `claude-` (Anthropic's namespace passes through neither a foreign endpoint nor the proxy); or — for the entry named `openai` specifically — any tier value lacks the `rt-openai/` prefix, since the proxy reserves the bare `openai/*` route for the operator's own interactive key and runtime traffic must never borrow it.
+**Validation** — `provider_env.validate_entry`, disk-free and identical at wizard time and dispatch time, raises `ProviderConfigError` when: the entry's name is `claude`, which is reserved for the Claude subscription; the entry is missing or is not a dict; `base_url` or `token_env` is blank or not a string; any of the four tiers is missing or blank; any tier value starts with `claude-` (Anthropic's namespace passes through neither a foreign endpoint nor the proxy); any tier value starts with `openai/`, the proxy's route for the operator's own interactive key, which runtime traffic must never borrow; `billing` is neither `api` nor `subscription`; `account` is set on a subscription or `codex_home` on an API, or either is blank; or a subscription has no `codex_home`.
 
 **Where it fires.** `dispatch_job` resolves and validates the expert's `provider` **before** writing any part of the job bundle, so a misconfigured endpoint fails the dispatch loudly instead of queueing a job that dies at spawn. The same pre-bundle check covers the expert's own `model`: on an expert with `provider`, an explicit `model` must be one of the four tier aliases `fable` / `opus` / `sonnet` / `haiku`, so the spawn's `--model` always passes through the provider's tier map. Any other value — a full model id, a provider-native name, `default` — raises `ProviderConfigError`, and `/lazy-runtime.preflight` reports it as `fail`. An expert with no explicit `model` takes its agent's tier, which is always one of the four aliases.
 
+**Stop per provider.** A provider at its boundary holds its own jobs only (`daemon.rate_limit_guard.stop_at_percent`, `lazy-core.runtime-schema.md` § 2):
+
+- API with a weekly limit: percent of `weekly_limit_usd` spent since the account's last reset. Every session the runtime runs on the provider is counted, failed, stopped and repeated ones, subagents and preflight probes included, into `${XDG_CACHE_HOME:-~/.cache}/lazycortex/spend/<account>.jsonl`, one ledger for all checkouts of the machine, kept five weeks. A session killed mid-answer is counted by what it had reported, and one whose pump was killed is counted by the next scan of the queue, from `spend.partial.jsonl` in the bundle, however the job closes; a record that cannot be counted stays as `spend.unrecorded.jsonl` with an incident. A model the account has no price for is paid at the price of the model the session was started on, else at the dearest price of a limited account.
+- Boundary, accounts file or ledger that cannot be used: the provider's jobs wait, one incident `provider_unusable` opens, and other providers' jobs go on. With no other job to start the pump's tick fails and names the fault.
+- API without a weekly limit: never stopped by its spend; `provider-usage` marks it `unlimited`.
+- ChatGPT subscription: the percent of its five-hour and weekly windows, asked through `codex app-server` with `CODEX_HOME` set to `codex_home`. The question spends no tokens and goes out at most once in 15 minutes per machine; the login files are never read. No answer: jobs go on and one warning opens (`provider_usage_unknown`).
+- Not counted: sessions the operator starts by hand (`cld`, `claude`, `lazy-claude`), and spend on another machine.
+
 **Claim-time read.** The `model` and `provider` fields of a job's `config.json` are the dispatch-time record:
-- Expert has an `experts` entry in settings when the pump claims the job: the pump resolves `provider` (`provider_env.resolve_expert_provider`) and `model` (the entry's `model`, else its agent's tier) from that entry; a registry or expert edit retargets a job already in the queue.
+- Expert has an `experts` entry in settings when the pump claims the job: the pump resolves `provider` (`provider_env.resolve_expert_provider`) and `model` (the entry's `model`, else its agent's tier) from that entry, a value of the `dispatched_by` routine going first; a registry, routine or expert edit retargets a job already in the queue.
 - Expert has no entry: the pump uses the recorded `model` and `provider`.
-- Provider no longer resolves, or the entry's `model` is not a tier alias for it: the job closes as `error`, category `logical`, before anything is spawned.
+- Provider no longer resolves, its `account` is undeclared, invalid or limited without a price for each of the four models, or the entry's `model` is not a tier alias for it: the job closes as `error`, category `logical`, before anything is spawned.
 - Provider removed from the entry: the job runs on the Claude subscription.
 - Job claimed: the spend limit, the spawn environment and the refusal check use the provider and model resolved at claim.
 

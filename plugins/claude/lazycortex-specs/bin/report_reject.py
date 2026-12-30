@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import sys
@@ -17,10 +18,16 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import build_registry  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import report_builds  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import review_halt  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -102,16 +109,18 @@ def reject(repo: Path, path: str, build: int, *, to_plan: bool) -> dict:
       are refused that early.
     - The entry carries one verdict line: a repeated call with the same verdict leaves the report as the first call
       left it, and a call with the other verdict replaces the line the entry ends with.
-    - A `review_result` of `sent-to-plan` or `sent-back` is removed from the report's frontmatter in the same write
-      as the verdict line, every other byte kept, so it cannot fire again on the next build; a repeated call finds
-      nothing to consume and leaves the report as it is.
+    - A `review_result` of `sent-to-plan` or `sent-back` is removed from the report's frontmatter together with the
+      writing of the verdict line, every other byte kept, so it cannot fire again on the next build; a repeated call
+      finds nothing to consume and leaves the report as it is. When the entry lies in a file of its own, these are
+      two files, and if one cannot be written both are put back.
 
   Notes:
-    - Rewrites the release's `code-report.md` and the release's build registry file; never commits.
+    - Rewrites the release's `code-report.md`, the build's own file when the entry lies in one, and the release's
+      build registry file; never commits.
     - The writes come in a fixed order: the discussion block is removed, the verdict line is written, then the
       registry records the outcome. A refusal after the first write leaves the earlier writes in place.
-    - The entry runs from its heading to the next heading of level 1 to 4 outside a code fence; a deeper
-      sub-heading inside it stays part of it.
+    - An entry in the report's text runs from its heading to the next heading of level 1 to 4 outside a code fence,
+      a deeper sub-heading inside it staying part of it; an entry in a file of its own runs to the end of the file.
 
   Args:
     repo: The repository root.
@@ -127,7 +136,7 @@ def reject(repo: Path, path: str, build: int, *, to_plan: bool) -> dict:
       accepted `review_result` verdict (`approved` or `approved-with-concerns`), reads a consumed `review_result`
       verdict (`sent-to-plan` or `sent-back`) that removing the key would not take away, such as one on an
       indented line, its language cannot be resolved, the discussion block cannot be removed or takes the build's
-      entry with it, or the report cannot be written.
+      entry with it, or the report or the build's file cannot be read or written.
     build_registry.BuildRegistryRefusedError: If the path is no release of a product, or the registry has no
       record of the build or cannot be read or written.
   """
@@ -139,8 +148,10 @@ def reject(repo: Path, path: str, build: int, *, to_plan: bool) -> dict:
   # (on an indented line, say) MUST be refused that early, because an accepted build is never rejected and a
   # verdict left live would fire again on the next build. The entry MUST carry one verdict
   # line: the same verdict again leaves the report as it was, the other verdict replaces the line. A review result
-  # of sent-to-plan or sent-back MUST be removed from the report's frontmatter in the same write as the verdict
-  # line, every other byte kept, so a repeated call finds nothing to consume and leaves the report as it is.
+  # of sent-to-plan or sent-back MUST be removed from the report's frontmatter together with the writing of the
+  # verdict line, every other byte kept, so a repeated call finds nothing to consume and leaves the report as it is.
+  # When the entry lies in a file of its own, these are two files, and if one cannot be written both MUST be put
+  # back.
 
   # Domain(spec.lifecycle):
   # # A build that is not accepted is closed in its report and its registry
@@ -154,12 +165,13 @@ def reject(repo: Path, path: str, build: int, *, to_plan: bool) -> dict:
 
   # the release and its registry; the report sits beside the release note
   registry = build_registry.BuildRegistry.for_path(repo, path)
-  report = registry.note.parent / SiblingDoc.CODE_REPORT
+  report = doc_paths.locate(registry.note.parent, SiblingDoc.CODE_REPORT)
   heading = _ENTRY_HEADING.format(build = build)
 
   # guard: only a report that holds the build's entry can be closed
   text = _read(report)
-  if heading not in _headings(text):
+  holder = _find_holder(report, build)
+  if heading not in _headings(_read(holder)):
     raise ReportRejectRefusedError(f"{report} holds no entry {heading!r}")
 
   # guard: a build whose report review accepted is never rejected
@@ -191,7 +203,7 @@ def reject(repo: Path, path: str, build: int, *, to_plan: bool) -> dict:
   text = _read(report)
 
   # guard: an entry that left the report with the discussion block has no line to close it
-  if heading not in _headings(text):
+  if heading not in _headings(_read(holder)):
     raise ReportRejectRefusedError(f"{report} lost its entry {heading!r} with the discussion block")
   values, fm_end = spec_frontmatter.parse(text)
   head = text[:fm_end]
@@ -199,12 +211,14 @@ def reject(repo: Path, path: str, build: int, *, to_plan: bool) -> dict:
   # the send-back verdict is consumed by this rejection, in the same write, so it cannot fire on the next build
   if values.get(SpecKey.REVIEW_RESULT) in _CONSUMED_VERDICTS:
     head = spec_frontmatter.drop_key(head, SpecKey.REVIEW_RESULT)
-  new_text = head + _close_entry(text[fm_end:], heading, line)
-  if new_text != text:
-    try:
-      spec_paths.write_text_atomic(report, new_text)
-    except OSError as error:
-      raise ReportRejectRefusedError(f"{report} cannot be written: {error}") from error
+  if holder == report:
+    new_texts = { report: head + _close_entry(text[fm_end:], heading, line) }
+  else:
+    entry = _read(holder)
+    entry_end = spec_frontmatter.parse(entry)[1]
+    new_texts = { holder: entry[:entry_end] + _close_entry(entry[entry_end:], heading, line, is_alone = True),
+                  report: head + text[fm_end:] }
+  _write_all(new_texts)
 
   # the registry records the build as rejected, last
   registry.close(build, BuildOutcomeKind.REJECTED)
@@ -219,6 +233,50 @@ def _read(report: Path) -> str:
     raise ReportRejectRefusedError(f"report {report} cannot be read: {error}") from error
 
 
+def _find_holder(report: Path, build: int) -> Path:
+  """
+  Find the file that holds a build's entry.
+
+  Args:
+    report: The report.
+    build: The build's number.
+
+  Returns:
+    The build's own file, or the report when the entry stands in its text or the report has none.
+
+  Raises:
+    ReportRejectRefusedError: If a file of the report cannot be read.
+  """
+  # the file with the build's entry; a report without one names itself, and the caller refuses it
+  try:
+    return report_builds.find_entry(report, build) or report
+  except (OSError, ValueError) as error:
+    raise ReportRejectRefusedError(f"report {report} cannot be read: {error}") from error
+
+
+def _write_all(texts: dict[Path, str]) -> None:
+  """
+  Write several files, putting all of them back when one cannot be written.
+
+  Args:
+    texts: The new text of each file.
+
+  Raises:
+    ReportRejectRefusedError: If a file cannot be read or written.
+  """
+  # the entry and the report's own keys are written together or not at all
+  before = { path: _read(path) for path in texts }
+  try:
+    for path, text in texts.items():
+      if text != before[path]:
+        spec_paths.write_text_atomic(path, text)
+  except OSError as error:
+    for path, text in before.items():
+      with contextlib.suppress(OSError):
+        spec_paths.write_text_atomic(path, text)
+    raise ReportRejectRefusedError(f"{', '.join(map(str, texts))} cannot be written: {error}") from error
+
+
 def _headings(text: str) -> set[str]:
   # the heading lines of the text outside code fences, a heading quoted in a fence being code
   lines = spec_frontmatter.split_lines(text)
@@ -226,13 +284,26 @@ def _headings(text: str) -> set[str]:
   return { row.strip() for idx, row in enumerate(lines) if not fenced[idx] and row.startswith("#") }
 
 
-def _close_entry(body: str, heading: str, line: str) -> str:
-  # the entry runs from its heading to the next heading of its level or above outside a code fence
+def _close_entry(body: str, heading: str, line: str, *, is_alone: bool = False) -> str:
+  """
+  End a build's entry with its verdict line.
+
+  Args:
+    body: The text below the frontmatter; it holds the entry's heading.
+    heading: The entry's heading line.
+    line: The verdict line.
+    is_alone: Whether the entry has the file to itself and so runs to its end.
+
+  Returns:
+    The text with the entry ending in the line, in place of an earlier verdict.
+  """
+  # the entry runs from its heading to the next heading of its level or above outside a code fence; in a file of its
+  # own it runs to the end of the file, whatever headings it holds
   lines = spec_frontmatter.split_lines(body)
   fenced = spec_frontmatter.fenced_lines(lines)
   start = next(idx for idx, row in enumerate(lines) if not fenced[idx] and row.strip() == heading)
-  end = next(( idx for idx in range(start + 1, len(lines)) if not fenced[idx] and _ENTRY_END_RE.match(lines[idx]) ),
-             len(lines))
+  end = next(( idx for idx in range(start + 1, len(lines))
+               if not is_alone and not fenced[idx] and _ENTRY_END_RE.match(lines[idx]) ), len(lines))
   last = next(( idx for idx in range(end - 1, start, -1) if lines[idx].strip() ), start)
 
   # a line inside a code fence is code, never the entry's verdict

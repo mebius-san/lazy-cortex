@@ -3,6 +3,7 @@ description: Docstring rules (class, method, property) with their pattern galler
 size-waiver: "loaded whole by every consumer before writing docstrings — `lazy-python.docstring-writer` reads the full canon on every run, and it has no chapter a writer can skip"
 ---
 # Documentation Standards
+<!-- when: looking up which check enforces a docstring rule, or where the comment rules live -->
 
 Docstring rules (class, method, property) with their pattern galleries, for
 Python projects that adopt these conventions. Comments — purpose comments and
@@ -13,6 +14,7 @@ Where a rule names a check (check `doc-returns`), the `pcf` phase of `chk-py` en
 check is judged in review. `lazy-python.checking-guidelines.md` lists every check.
 
 ## LLM Output Contract — Docstring Overrides
+<!-- when: about to write or finish any docstring: what must never appear in it or be dropped from it -->
 - Zero-tolerance blockers (must never appear):
   - Removing a correct public field from the Attributes section when it exists in the source or the code (assigned to `self.<name>` in `__init__` or declared as a public class variable).
   - Adding Notes that restate the summary, list private internals (e.g., `_idx_dtype`, `_crd_dtype`), mention storage or backing fields, or contain obvious tautologies (“Stores X.”, “Keeps Y.”).
@@ -21,7 +23,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Adding any custom section that is not described in these guidelines.
   - Skipping mandatory sections when criteria are met.
   - Keeping any empty line before the Summary section of at the end of the docstring.
-  - Adding private attributes (starting with underscore) to the **Attributes** section of any docstring, regardless of perceived importance or documentation value.
+  - Adding private attributes (starting with underscore) to the **Attributes** section of any docstring, regardless of perceived importance or documentation value, unless the project's declared escape hatch covers them (see *Class Documentation*).
   - Adding any property to the **Attributes** section of any docstring, regardless of perceived importance or documentation value.
   - Adding docstring to methods that are defined inside other methods or functions.
   - Adding `TODO:`, `TMP:` or any other information about work in progress if the class or method is not finished yet.
@@ -34,6 +36,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - A dunder Summary that only restates the dunder (“Initialize the instance”, “Enter the context manager”, “Exit the context manager”) with no caller-visible purpose.
   - Grounding a rule in an example from another module (`as X does in path/to/module.py`) in `Subclassing`, `Notes`, or `Guarantees`; a docstring states the rule and stops.
   - Exceeding the line-length limit (what `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key max_line_length` prints; `<python-cli>` is the plugin's `bin/lazycortex-python` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_python_locator.py root lazycortex-python` prints).
+
+### Editing or Leaving Out Docstring Text
+<!-- when: changing or removing existing docstring text, or unsure a section or nested function needs any -->
+
 - Preservation rules:
   - When editing an existing docstring, keep all valid parts intact unless they are: Probably wrong or Do not describe the current code or describe it incorrectly or Violate these guidelines.
   - Do not remove existing **Guarantees** sections from method docstrings unless they are factually wrong or contradict the current code behavior.
@@ -48,6 +54,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - No-change rules:
   - If a section violates the rules, normalize and fix it, but do not delete or move it. 
   - Always keep a section if it exists, unless it is empty or redundant.
+
+### Documenting Code That Carries Markers
+<!-- when: the code being documented carries TODO, TMP, DBG, ref, opt, limit, Decision or Domain comments -->
+
 - `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(…):` and other special comments interpretation rules:
   - Treat any code or comments marked with `TMP:` as non-existent for the purposes of documentation, behavior description, and refactoring suggestions. Do not mention `TMP:` blocks or derive documented behavior from them.
   - Treat any code region marked with `TODO:` as if it were already fully and correctly implemented. Do not mention missing implementation, stubs, placeholders, or the need to finish `TODO:` blocks in docstrings, Notes, or any other generated text, even if the underlying code is incomplete.
@@ -56,6 +66,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Treat `Decision:`-marked code as settled as written. Do not silently revisit the recorded choice, and never carry the rationale into the docstring — document what the code does, not why the fork was taken. Do not alter or remove the comments.
   - `ref:` comments are source references that point to related code, classes, constants, or `Domain(…)` groups elsewhere in the codebase. They are stripped automatically when docstring sections are read during generation, so they serve only as human-readable traceability links. Do not alter or remove them.
   - Ignore any comments or tags like `DBG:`, `Domain(…):` in the docstring or comments for the docstring generation or modification process.
+
+### Restructuring and Styling Sections
+<!-- when: adding, reordering or indenting docstring sections, or writing a formula in one or in a comment -->
+
 - Change Rules:
   - If you can convert one big Scope section into the correct sections, do it.
   - If you can add meaningful missing sections, do it.
@@ -71,6 +85,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - No LaTeX or math markup anywhere in Python source — docstrings and ALL comments alike: `Domain(...)` blocks, `Contract:` blocks, `Decision:` markers, and plain `#` comments. Forbidden in any docstring section and in any comment: `$...$` / `$$...$$` inline and block math, `\(...\)` / `\[...\]` delimiters, and backslash commands (`\frac`, `\sum`, `\in`, `\leq`, `\geq`, `\cdot`, `\times`, `\alpha`–`\omega`, `\sqrt`, `\mathbb`, etc.). Write formulas in plain prose with backticked identifiers and unicode operators where needed (e.g. "the effective factor is `1 - r`, with `r` in `[-1, 1]`"). Source is read in the editor by humans and by Python tooling, neither of which renders math; producing Obsidian-compatible LaTeX from these plain-text formulas belongs to the markdown-assembly tooling, at build time.
 
 ## Docstrings
+<!-- when: writing any docstring: who needs one, quotes, section layout, private names, banned phrases -->
 - Coverage: All classes, functions, methods, and properties must have docstrings.
 - Style: Use Google/Sphinx-style docstrings. Add a newline after the opening quotes.
 - Quotes: the opening and the closing triple quote each sit on a line of their own, with no docstring text on either line, so even a one-sentence docstring takes three lines. The compact one-line form, text after the opening quotes, and text before the closing quotes are each a finding (check `doc-delimiters`).
@@ -80,6 +95,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - Private names: a docstring of a caller-facing host — a public name or a dunder method — names no leading-underscore internal in its narrative prose; Subclassing, Overriding, Notes, every definition section and a project's reference-exempt section are exempt, and so is a private token inside a string literal or a template placeholder. An `Attributes:` section lists no private label unless the project exempts it (check `doc-hidden-name`).
 - Markers: a docstring carries none of the comment markers — `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:` at the start of a line, `Domain(…):`. A definition label that shares a marker's name, a project's reference-exempt section, and a marker token in backticks are not marker uses (check `doc-marker`).
 - Banned phrases: a project may list in `[tool.pcf] banned_docstring_phrases` — the list `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key banned_docstring_phrases` prints — substrings that never appear anywhere in a docstring body, the Summary included. The match is a plain case-sensitive substring test, so the list holds phrases with no other legitimate reading in that project's vocabulary; a section the project declared reference-exempt is exempt from it (check `doc-banned-phrase`).
+
+### Docstring Wording and Identifiers
+<!-- when: wording a summary line, naming code in backticks, or labelling an Args or Raises entry -->
+
 - Focus: Describe externally visible behavior and purpose. Omit internal algorithms and implementation details.
 - Sections (when applicable): `Attributes`, `Args`, `Returns`, `Raises`, `Yields`.
   - Attributes: `name: description`. Separate public and private with an empty line.
@@ -95,6 +114,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Examples: Good — “Parse the input and return a normalized DataFrame”. Bad — “parses the input and returns a normalized dataframe”.
 
 ## Class Documentation
+<!-- when: starting a class or enum docstring: the order of its sections and the summary line -->
 - Keep the following order of sections when they exist: Summary, Scope, Responsibilities, Guarantees, Subclassing, Notes, Type Parameters, Attributes — plus any project-registered sections at their configured positions. Fix the order if it is wrong.
 - Summary line.
   - Summary is mandatory. If non-compliant, normalize it; do not delete or move. Always keep a Summary section for every class.
@@ -103,6 +123,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Style:
     - This section must not have an empty line before it.
     - This section must not have a title.
+
+### Class Scope
+<!-- when: writing the paragraph after the summary of a class, ABC or enum docstring -->
+
 - Scope:
   - For all cases:
     - Do not mention any input arguments or parameters in the Scope section.
@@ -121,6 +145,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Style:
     - This section must have an empty line before it.
     - This section must not have a title.
+
+### Class Responsibilities
+<!-- when: a class coordinates others, has side effects or caches, and may need Responsibilities -->
+
 - Responsibilities:
   - Allow this section only and only if there are meaningful caller-visible responsibilities to document based on the class code and behavior.
   - Typical triggers include:
@@ -139,6 +167,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Class Guarantees
+<!-- when: a class keeps an invariant, order or lifecycle state and may need Guarantees -->
+
 - Guarantees:
   - Allow this section only and only if there are meaningful caller-visible guarantees to document based on the class code and behavior.
   - Typical triggers include:
@@ -161,6 +193,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Class Subclassing
+<!-- when: a class is meant to be inherited from and may need Subclassing -->
+
 - Subclassing:
   - Required by default for extensible classes. 
     - Add only if the project has derived classes from this class or if the class is designed for inheritance (not final).
@@ -179,11 +215,19 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Project-Registered Sections of a Class
+<!-- when: a class docstring has or needs a section the project itself defines -->
+
 - Project-registered sections:
   - A project may register additional class-docstring sections in its `pyproject.toml` via `[tool.pcf] extra_docstring_sections` (section name, list style, order anchor, optional `ref_exempt` flag for sections whose body carries `# ref:` lines consumed by project tooling); `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key extra_docstring_sections` prints the registered ones.
   - The content rules for such sections live in the project overlay (`docs/guidelines/python/documenting_guidelines.md`), not in this canon. The checker enforces only order, list style, and the `ref_exempt` shield.
   - Order anchors (`after` / `before`) must name a built-in section or a previously declared entry; an unresolved anchor appends the section at the end of the order.
   - Registered sections with `style = "definition"` are skipped by the private-name narrative check (check `doc-hidden-name`), like the built-in definition sections (`Attributes`, `Args`, `Raises`, `Type Parameters`).
+
+### Class Notes
+<!-- when: a class has a performance, thread-safety or compatibility caveat for its callers -->
+
 - Notes:
   - Allow this section only and only if there is something meaningful to add based on the class code and behavior.
   - What to include: 
@@ -213,6 +257,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Internal storage details (backing arrays, dtypes, private names like `_idx_dtype`, `_crd_dtype`).
     - Restating the summary or duplicating **Attributes**.
     - Repeating types or annotations in prose.
+
+### Class Type Parameters
+<!-- when: documenting the type parameters of a generic class -->
+
 - Type Parameters:
   - Mandatory when the class has any type parameters.
   - Add this section only if the class is a Generic template and has type parameters.
@@ -228,6 +276,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Must not have any bullets, dashes, or other prefixes.
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by the attribute name, colon, and space.
     - The section must have an empty line before it.
+
+### Class Attributes
+<!-- when: listing public fields or enum members in a class docstring -->
+
 - Attributes:
   - Mandatory when the class has any attributes to show.
   - What to include:
@@ -250,6 +302,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by the attribute name, colon, and space.
     - The section must have an empty line before it.
     - Separate public and private attributes with an empty line if private attributes are included.
+
+### Interfaces, ABCs and Protocols
+<!-- when: opening the docstring of an interface, ABC or Protocol -->
+
 - Interface / ABC / Protocol specifics:
   - Start with “Interface base for …” or “Abstract base for …” or “Protocol for …”.
   - State behavioral contracts, not implementations.
@@ -257,6 +313,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - See the Bad Class Documentation Examples section below.
 
 ## Method Documentation
+<!-- when: starting a method or function docstring: the order of its sections and the summary line -->
 - Keep the following order of sections when they exist: Summary, Scope, Guarantees, Overriding, Notes, Args, Returns, Yields, Raises. Fix the order if it is wrong.
 - Summary line.
   - Summary is mandatory. If non-compliant, normalize it; do not delete or move. Always keep a Summary section for every method.
@@ -265,6 +322,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Style:
     - This section must not have an empty line before it.
     - This section must not have a title.
+
+### Method Scope
+<!-- when: writing the paragraph after the summary of a method docstring -->
+
 - Scope.
   - Describe what the method guarantees to the caller and why it exists. Do not narrate internal steps that achieve it.
   - Do not mention private components or storage (trainers, managers, caches, configs, registries) unless they are part of the public API contract.
@@ -276,6 +337,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Style:
     - This section must have an empty line before it.
     - This section must not have a title.
+
+### Method Guarantees
+<!-- when: a method promises ordering, determinism or a resulting state, or has a Contract comment -->
+
 - Guarantees:
   - Allow this section only and only if the method provides caller-visible guarantees about its results, outputs, or the resulting state that are not obvious from the name and signature.
     - Never derive new **Guarantees** items from the method implementation body, control flow, or concrete attribute usage.
@@ -307,6 +372,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
       section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Method Overriding
+<!-- when: a method overrides a base method and changes its contract or its use of super -->
+
 - Overriding:
   - Allow this section only if the method overrides a base class or protocol and has special rules or conditions.
   - What to include:
@@ -324,6 +393,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Method Notes
+<!-- when: a method has preconditions, mutates state, does I/O, logs, blocks or uses randomness -->
+
 - Notes:
   - Allow this section only and only if there is something meaningful to add based on the method code and behavior.
   - Mandatory when:
@@ -363,6 +436,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Method Args
+<!-- when: describing the parameters of a method, those of several types included -->
+
 - Args:
   - Mandatory when the method has any parameters.
   - What to include:
@@ -378,6 +455,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by the argument name, colon, and space.
     - The section must have an empty line before it.
   - Exception: Use a type annotation for the parameter if it can have different types, and for each type the method has different behaviour. In this case, use a bullet list with one line per type.
+
+### Method Returns and Yields
+<!-- when: describing what a method returns or a generator yields -->
+
 - Returns:
   - Mandatory when the method has any return value except `None`.
   - Omit this section if the method does not return a value or returns `None`.
@@ -399,6 +480,10 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Must not have any bullets, dashes, or other prefixes.
     - Each line must start with an indent of exactly two spaces relative to the section title.
     - The section must have an empty line before it.
+
+### Method Raises
+<!-- when: listing the exceptions a method can raise, or dropping one from the list -->
+
 - Raises:
   - Mandatory when the method can raise exceptions.
   - List exceptions that can propagate to callers and the precise conditions that trigger them.
@@ -413,6 +498,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - See the Bad Method Documentation Examples section below.
 
 ## Property Documentation
+<!-- when: documenting a getter decorated with property -->
 - Use these rules for all methods decorated with `@property`.
 - Use the method docstring rules for properties unless they are overwritten below.
 - Args:
@@ -424,6 +510,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - See the Property Documentation Patterns and Good Examples section below.
 
 ## Property Setter Documentation
+<!-- when: documenting the setter of a writable property -->
 - Use these rules for all methods decorated with `@*.setter`.
 - Every writable property must provide a separate docstring on its setter with an Args: section.
 - Use the method docstring rules for properties unless they are overwritten below.
@@ -432,6 +519,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - See the Property Documentation Patterns and Good Examples section below.
 
 ## Prohibited and Allowed Patterns
+<!-- when: unsure whether an Args, Returns, Yields or Raises entry may name a type -->
 - Prohibited:
   - Args:\n key (str): ....
   - Returns:\n Iterator[Item]: ....
@@ -443,6 +531,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Raises:\n ValueError: If the shape is invalid.
 
 ## Pre-Return Self-Check
+<!-- when: a docstring is written or edited and is about to count as done -->
 Before a docstring counts as done, walk all 9 checks on every docstring written or edited. Most of them are invisible to a linter. Each check re-reads the docstring against a rule stated above.
 
 1. **WHAT, not HOW.** Re-read each Summary and Scope sentence and delete whatever answers “how does it work?”; keep what answers “what does the caller get?” (*Docstrings*, Focus).
@@ -458,6 +547,7 @@ Before a docstring counts as done, walk all 9 checks on every docstring written 
 # Documentation Patterns and Good Examples
 
 ## Class Documentation Patterns and Good Examples
+<!-- when: looking for a sample of a well-formed class docstring -->
 ```python
 class TemplateForAnyClassDocstring:
   """
@@ -552,6 +642,7 @@ class ExampleForInitDerivedClass(BaseInit):
 ```
 
 ## Method Documentation Patterns and Good Examples
+<!-- when: looking for a sample of a well-formed method, __init__ or __enter__ docstring -->
 ```python
 def method_docstring_template(...):
   """
@@ -646,6 +737,7 @@ def select(self, items: list[Item]) -> list[Item]:
 ```
 
 ## Property Documentation Patterns and Good Examples
+<!-- when: looking for a sample of a well-formed property or setter docstring -->
 ```python
 @property
 def property_docstring_template(self) -> T:
@@ -719,6 +811,7 @@ def property_get_set_example(self, value: "Node | None") -> None:
 # Bad Examples
 
 ## Bad Class Documentation Examples
+<!-- when: looking for a sample of a malformed class docstring -->
 ```python
 class Template:
   """
@@ -754,6 +847,7 @@ Attributes:
 ```
 
 ## Bad Method Documentation Examples
+<!-- when: looking for a sample of a malformed method docstring -->
 ```python
 def parent(self, value: "Node | None") -> None:
   """
@@ -799,6 +893,7 @@ def select(self, items: list[Item]) -> list[Item]:
 ```
 
 ## Bad Property Documentation Examples
+<!-- when: looking for a sample of a malformed property docstring -->
 ```python
 @property
 def parent(self) -> str:

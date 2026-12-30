@@ -54,9 +54,9 @@ Every LLM invocation the daemon makes MUST go through the wrapper, by absolute p
 ```
 
 - **Absolute path, never the bare word** — launchd and cron hand the process their own minimal `PATH`; a bare `lazy-claude` resolves to nothing there.
-- **`exit 75` is not an error.** It means the host's subscription rate-limit window is closed and the call was refused before any tokens burned. The daemon treats it as a quiet skip: end the tick, try again on the next schedule, log at most one info line. Retrying in a loop or alerting on 75 defeats the guard.
+- **`exit 75` is not an error.** It means a window of the Claude subscription is closed or at least 97 percent spent, and the call was refused before any tokens burned. The daemon treats it as a quiet skip: end the tick, try again on the next schedule, log at most one info line. Retrying in a loop or alerting on 75 defeats the guard.
 - **`exit 69`** means no real `claude` executable was found on PATH — that IS an error worth surfacing.
-- **Prefer `--output-format stream-json --verbose` for headless calls.** A streaming caller does not only read the shared flag — it replenishes it from the rate-limit frames of its own runs, so every other daemon on the host learns the window state sooner. A plain-text `-p` call gets the pre-call protection but contributes nothing back.
+- **Prefer `--output-format stream-json --verbose` for headless calls.** A streaming caller does not only read the shared readings — it adds those of its own runs, so every other daemon on the host learns the window state sooner. A plain-text `-p` call gets the pre-call protection but contributes nothing back.
 - Interactive use is unaffected: without `-p`/`--print` the wrapper replaces itself with the real `claude` untouched.
 - Turning the guard off for one daemon = putting the bare word `claude` back in its launch command. The wrapper itself has no configuration.
 
@@ -104,6 +104,6 @@ One line per task in the canonical list, with its outcome word. A missing line i
 
 ## Failure modes
 
-- **Every headless call of the new daemon exits 75 immediately** — the host's rate-limit flag is raised (a live record under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/`); the daemon is healthy, the subscription window is closed → wait for the window, or inspect the records to see who raised the flag and until when.
+- **Every headless call of the new daemon exits 75 immediately** — the last reading under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/readings/` shows a window of the Claude subscription closed or at least 97 percent spent, a boundary fixed for the wrapper; the daemon is healthy → wait for the window to reset, or inspect the readings to see who took them and until when they count.
 - **The daemon exits 69 under launchd but works in a shell** — the plist's `PATH` does not reach the real `claude` binary → add its directory to the `EnvironmentVariables` `PATH` key.
 - **`~/.local/bin/lazy-claude` is missing** — `lazy-core.install` has not run on this host since the wrapper shipped → run `/lazy-core.install` (any repo) and re-check.

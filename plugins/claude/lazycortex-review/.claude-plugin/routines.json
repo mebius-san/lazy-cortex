@@ -1,0 +1,7 @@
+{
+  "commands": [
+    ["collect-tick"],
+    ["coordinator-dispatch"],
+    ["sanitize"]
+  ]
+}

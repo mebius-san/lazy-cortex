@@ -1,0 +1,9 @@
+{
+  "commands": [
+    ["expert-pump-once"],
+    ["doctor-tick"],
+    ["index-guard"],
+    ["runtime-gc"],
+    ["memory-cleanup"]
+  ]
+}

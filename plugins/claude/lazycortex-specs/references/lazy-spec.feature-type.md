@@ -52,7 +52,7 @@ Checkboxes live in the status folder-note's `# Gates` section, as rows of `[!gat
 | `Write ui-design` | `spec_design_done` closed AND `ui-design.md` doesn't exist | seed `ui-design.md:ui-design`, then the seed-then-start flow below |
 | `Write test-plan` | `spec_design_done` closed AND `test-plan.md` doesn't exist | seed `test-plan.md:test-plan`, then the seed-then-start flow below |
 
-No `Publish` row hangs on a feature: publication is the release's tick, and it closes the feature's `spec_released` on the way. No implementation row and no plan row hangs here either — those labels are the release playbook's.
+No `Close release` row hangs on a feature: closing is the release's tick, and it closes the feature's `spec_released` on the way. No implementation row and no plan row hangs here either — those labels are the release playbook's.
 
 `<specs-cli>` stands for the specs plugin's `bin/lazycortex-specs` file — the copy under `~/.claude/plugins/cache/lazycortex/lazycortex-specs/<version>/` that `~/.claude/plugins/installed_plugins.json` records as installed, or `plugins/claude/lazycortex-specs/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 

@@ -82,6 +82,9 @@ _F_SUBJECT = "subject"
 _F_OPENED_TS = "opened_ts"
 _F_OPENED_CAUSE = "opened_cause"
 _F_OPENED_SOURCE = "opened_source"
+# Fields of a folded incident naming what its newest report said
+_F_REPORTED_CAUSE = "reported_cause"
+_F_REPORTED_DETAIL = "reported_detail"
 _UTF8 = "utf-8"
 _UTF8_ERRORS_REPLACE = "replace"
 # waiver: 0o644 file-permission literal — octal intent is clear at call site; no Enum gain
@@ -591,8 +594,8 @@ def read_incidents(repo: Path, *,
     - A row's `opened_ts`, `opened_cause` and `opened_source` describe the event the incident's current opening
       began with: its first event, the first after a closing, or the first of another kind. The source is that
       event's expert, else its routine. A later event of the same kind, a triage included, never changes them.
-    - A row's `actor`, `source`, `run` and `subject` describe the newest event that opened the incident; a later
-      triage never hides them.
+    - A row's `actor`, `source`, `run`, `subject`, `reported_cause` and `reported_detail` describe the newest event
+      that opened the incident; a later triage never hides them.
 
   Notes:
     - Memory scales with the incident count, not the total number of events in the journal.
@@ -608,13 +611,13 @@ def read_incidents(repo: Path, *,
   Returns:
     A list of incident dicts (`id`, `incident`, `state`, `kind`, `cause`, `severity`,
     `expert`, `job_id`, `routine`, `detail`, `ts`, `opened_ts`, `opened_cause`, `opened_source`,
-    `actor`, `source`, `run`, `subject`, `events`). `actor`, `source`, `run` and `subject` come from the newest
-    event that opened the incident, so a triage does not hide them.
+    `actor`, `source`, `run`, `subject`, `reported_cause`, `reported_detail`, `events`). Those from `actor` to
+    `reported_detail` come from the newest event that opened the incident, so a triage does not hide them.
   """
 
   # Contract:
-  # A row's `actor`, `source`, `run` and `subject` MUST describe the newest event that opened the incident, so a
-  # later triage never hides who reported it or what it is about.
+  # A row's `actor`, `source`, `run`, `subject`, `reported_cause` and `reported_detail` MUST describe the newest
+  # event that opened the incident, so a later triage never hides who reported it, what it is about or what it said.
 
   # Contract:
   # A row's `opened_ts`, `opened_cause` and `opened_source` MUST describe the event the incident's current
@@ -691,6 +694,8 @@ def read_incidents(repo: Path, *,
       _F_OPENED_CAUSE: openings[inc].get(_F_CAUSE),
       _F_OPENED_SOURCE: openings[inc].get(_F_EXPERT) or openings[inc].get(_F_ROUTINE),
       **{ field: reports.get(inc, last).get(field) for field in (_F_ACTOR, _F_SOURCE, _F_RUN, _F_SUBJECT) },
+      _F_REPORTED_CAUSE: reports.get(inc, last).get(_F_CAUSE),
+      _F_REPORTED_DETAIL: reports.get(inc, last).get(_F_DETAIL, ""),
       "events": counts[inc],
     })
   out.sort(key = lambda row: row.get(_F_TS) or "", reverse = True)

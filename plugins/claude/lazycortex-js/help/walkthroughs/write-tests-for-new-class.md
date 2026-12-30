@@ -3,14 +3,15 @@ chapter_type: walkthrough
 summary: "Have lazy-js.test-writer produce a test file for a new class from the testing guidelines, then verify it with chk-js and tst-js."
 diagram_spec:
   anchor: "Test-writing flow at a glance"
-  request: "Sequence of the journey: you dispatch lazy-js.test-writer for a class; it reads the guidelines, overlays and the production file, identifies targets, writes the test file, adds comments, flags contract mismatches, then runs chk-js on the test file, chk-js on the whole project, and tst-js on the module; it reports a Status of done or blocked."
+  request: "Sequence of the journey: you dispatch lazy-js.test-writer for a class; it reads the guidelines, overlays and the production file, identifies targets, writes the test file, adds comments, flags contract mismatches (a test that follows the documented contract and fails stays red), then runs chk-js on the test file, chk-js on the whole project, and tst-js on the module, fixing violations in its own test file along the way. Final outcomes: Status blocked only when a contract mismatch was flagged; Status done otherwise, even if violations were found and fixed; when a step cannot be carried out at all, it ends with error: <exact text> instead of a report."
 source_skills:
   - lazy-js.test-writer
   - lazy-js.testing-guidelines
   - tst
-last_regen: 2026-12-25
-source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
-surface_sha: 4a9a679952486fd0d8144f1e1e4c278f98542f5f504b68c464b6f196ef3f8203
+last_regen: 2026-12-30
+source_sha: d0aad815c4a48db1596691caaf9e2439b8f7535f
+surface_sha: b071d5cf2f753b1d1c0b02353742d1eca33927b03ef62bc01019434462c8166b
+code_sha: ac1c815ff35ccebe5b3b3346d7c477912ab015b3b171afa9e9bebf4ede5cd2ec
 ---
 # Write tests for a new class
 
@@ -76,11 +77,11 @@ It runs, in order, and fixes what it finds in its own test file:
 
 If your repo declares its own aggregator as `js.check_cmd` / `js.test_cmd`, the agent uses that in place of the plugin runners.
 
-Verification gate: the steps above end in `clean`, in `N-violations-fixed` after the agent corrected its own findings, or in `N-left-red` when the flagged contract mismatches from step 5 stay red on purpose. A step that cannot be carried out at all, such as a runner that cannot start or a missing production file, ends the report with an `error:` line carrying the exact text, not a partial report.
+Verification gate: the steps above end in `clean`, in `N-violations-fixed` after the agent corrected its own findings, or in `N-left-red` when the flagged contract mismatches from step 5 stay red on purpose. When a step cannot be carried out at all, such as a runner that cannot start or a missing production file, the agent ends with `error: <exact text>` instead of a partial report.
 
 ### 7. Read the report
 
-The report has one line per ledger step with its outcome word, then a final `Status: done` or `Status: blocked` line. `blocked` means at least one contract-following test is red on purpose. Treat that as a finding about your code or its documentation, not as a failure of the run.
+The report has one line per ledger step with its outcome word, then a final `Status: done` or `Status: blocked` line. The status reads `blocked` only when step 5 flagged a contract mismatch, so at least one contract-following test is red on purpose. It reads `done` otherwise, including when the agent found and fixed violations in its own test file. Treat that as a finding about your code or its documentation, not as a failure of the run.
 
 ### 8. Run the suite yourself
 
@@ -109,29 +110,29 @@ Passing tests print nothing, and one summary line follows, such as `1 failed, 14
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
-  participant caller as You
+  participant you as You
   participant testWriter as lazy-js.test-writer
-  participant sources as Guidelines, overlays, production file
+  participant sources as Guidelines, overlays and production file
   participant testFile as Test file
-  participant chkJs as chk-js
-  participant tstJs as tst-js
+  participant runners as chk-js and tst-js
 
-  caller->>testWriter: dispatch for a class
-  testWriter->>sources: read guidelines, overlays and production file
-  sources-->>testWriter: rules and class source
-  Note over testWriter: identify targets
-  testWriter->>testFile: write test file
-  testWriter->>testFile: add comments
-  Note over testWriter,testFile: flag contract mismatches
-  testWriter->>chkJs: chk-js on the test file
-  chkJs-->>testWriter: test file check result
-  testWriter->>chkJs: chk-js on the whole project
-  chkJs-->>testWriter: project check result
-  testWriter->>tstJs: tst-js on the module
-  tstJs-->>testWriter: module test result
-  alt all checks and tests pass
-    testWriter-->>caller: Status done
-  else a check or test fails
-    testWriter-->>caller: Status blocked
+  you->>testWriter: dispatch for a class
+  testWriter->>sources: read guidelines, overlays and the production file
+  sources-->>testWriter: contents
+  Note over testWriter: identifies targets
+  testWriter->>testFile: writes the test file
+  testWriter->>testFile: adds comments
+  Note over testWriter,testFile: flags contract mismatches - a test that follows the documented contract and fails stays red
+  testWriter->>runners: chk-js on the test file
+  testWriter->>runners: chk-js on the whole project
+  testWriter->>runners: tst-js on the module
+  runners-->>testWriter: results and violations
+  testWriter->>testFile: fixes violations in its own test file along the way
+  alt a step cannot be carried out at all
+    testWriter-->>you: error: exact text, instead of a report
+  else contract mismatch flagged
+    testWriter-->>you: report with Status blocked
+  else no contract mismatch flagged
+    testWriter-->>you: report with Status done, even if violations were found and fixed
   end
 ```

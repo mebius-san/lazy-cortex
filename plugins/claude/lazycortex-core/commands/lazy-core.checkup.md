@@ -76,7 +76,13 @@ Outcome word: `fixable` or `nothing-to-fix`.
 
 **Collect the fix-flow set first — it is open, not hardcoded.** Two flows are this plugin's own; the rest are published by whatever else is installed.
 
-Enumerate the installed plugins the same way Phase 2 does, and read `provides_fix_flows` from each manifest at `<installPath>/.claude-plugin/plugin.json` (the dev-vault source at `plugins/claude/<plugin>/.claude-plugin/plugin.json` when this repo ships the plugin). Each entry is an object with `skill` (the skill to invoke) and `label` (the one-line option text). A plugin without the key publishes no fix-flow, which is a valid answer and not a finding.
+List the plugins this repo enables, each with the root its sources are read from:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" setup discover <repo-root>)
+```
+
+`<repo-root>` is what `git rev-parse --show-toplevel` prints. The `plugins` map of the JSON gives `<plugin>: <root>`, each root resolved from the `$LAZYCORTEX_PLUGIN_DIRS` entry, the dev-vault sibling, or last the install recorded for this repo or for the user. Read `provides_fix_flows` from `<root>/.claude-plugin/plugin.json` of every plugin in the map; a plugin listed under `skipped` has no sources on this machine and contributes no fix-flow. Each entry is an object with `skill` (the skill to invoke) and `label` (the one-line option text). A plugin without the key publishes no fix-flow, which is a valid answer and not a finding.
 
 A hardcoded list here would name only the flows that existed when someone last edited this step, so a flow added since would never reach the operator. `lazy-core.hygiene` § Dynamic content forbids that; the manifest is the machine-readable source it requires.
 

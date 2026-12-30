@@ -1,0 +1,13 @@
+{
+  "commands": [
+    ["process-file"],
+    ["prune-node"],
+    ["relink-all"],
+    ["doctor", "--apply", "--commit"],
+    ["tag-tick"],
+    ["domain-tick"],
+    ["domain-tick", "--full"],
+    ["domain-collect"],
+    ["mirror-sync", "{scope-id}"]
+  ]
+}

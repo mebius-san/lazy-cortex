@@ -26,6 +26,9 @@ from constants import (  # pylint: disable=import-error
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_install_phases import ensure_self_ignoring_dir  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+# pylint: disable-next=import-error
+from rights_commits import RightsFileCommitError, find_rights_file, refuse_rights_files
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -284,6 +287,8 @@ class WorktreeTaskManager:
         any branch or worktree is created; this applies only when the branch does not exist.
       - A provisioning failure removes the worktree it was provisioning and keeps the branch; no half-provisioned
         worktree is ever returned.
+      - A commit that tracks a file rights are read from is NEVER checked out: a start point, base or existing branch
+        that holds one fails the creation with `WorktreeStartError`, leaving no worktree and no new branch.
 
     Args:
       job_id: Job identifier; names the worktree directory.
@@ -297,8 +302,9 @@ class WorktreeTaskManager:
 
     Raises:
       WorktreeStartError: When a configured link entry is invalid, a given `start_point` for a fresh branch begins
-        with `-` or does not resolve to a commit (a tree or blob included), the worktree cannot be created, or its
-        provisioning (local config copy or links) fails.
+        with `-` or does not resolve to a commit (a tree or blob included), the commit the worktree would check out
+        tracks a file rights are read from, the worktree cannot be created, or its provisioning (local config copy or
+        links) fails.
     """
     wt = self.path_for(job_id)
 
@@ -327,6 +333,10 @@ class WorktreeTaskManager:
     # A provisioning failure removes the worktree it was provisioning, keeps the branch, and raises
     # `WorktreeStartError`; no half-provisioned worktree is ever returned.
 
+    # Contract:
+    # A commit that tracks a file rights are read from is NEVER checked out: a start point, base or existing branch
+    # that holds one fails the creation with `WorktreeStartError`, leaving no worktree and no new branch.
+
     # guard: a setting that is not a list of paths is the operator's to fix — refused before anything is created
     if not isinstance(self._links, ( list, tuple )):
       raise WorktreeStartError(f"worktree_links {self._links!r} is not a list of paths")
@@ -347,6 +357,19 @@ class WorktreeTaskManager:
         and self._git("rev-parse", "--verify", "--quiet", f"{start_point}^{{commit}}").returncode != 0):
       raise WorktreeStartError(f"start point {start_point!r} does not resolve to a commit")
 
+    # a base that resolves nowhere is handed to git as named, so the worktree add below reports it
+    source = branch if branch_exists else start_point or self.find_base_ref() or self._base
+
+    # a fresh branch forks from the very commit that is judged, wherever the name points by then
+    if not branch_exists:
+      # waiver: git CLI vocabulary, not a domain constant
+      pinned = self._git("rev-parse", "--verify", "--quiet", f"{source}^{{commit}}")
+      source = pinned.stdout.strip() or source
+
+    # guard: a commit that tracks a file rights are read from would stand in for the operator's own in the worktree
+    if refusal := self._find_rights_refusal(source):
+      raise WorktreeStartError(refusal)
+
     # the worktree root itself must never reach the primary checkout's tracked tree — each
     # job directory beneath it is its own linked worktree with its own git bookkeeping
     ensure_self_ignoring_dir(self._root)
@@ -355,11 +378,9 @@ class WorktreeTaskManager:
       # waiver: git CLI vocabulary, not a domain constant
       add = self._git("worktree", "add", str(wt), branch)
     else:
-      # fresh dispatch: fork off the named start point, else fresh base; a base that resolves nowhere is handed to
-      # git as named, so the worktree add reports it
-      fork_point = start_point or self.find_base_ref() or self._base
+      # fresh dispatch: fork off the named start point, else fresh base
       # waiver: git CLI vocabulary, not a domain constant
-      add = self._git("worktree", "add", str(wt), "-b", branch, fork_point)
+      add = self._git("worktree", "add", str(wt), "-b", branch, source)
 
     # guard: worktree add failed (dir collision, branch checked out elsewhere, git error)
     if add.returncode != 0:
@@ -390,25 +411,77 @@ class WorktreeTaskManager:
     """
     Return the ref that stands for fresh base: the remote tracking branch when one exists, else the local base.
 
+    A remote tip that tracks a file rights are read from is passed over for the last commit it shares with the local
+    base branch.
+
     Guarantees:
-      - `origin/<base>` is always preferred over the local base branch whenever it resolves to a commit, so local
-        base work that was not pushed is never picked up.
+      - While `origin/<base>` resolves to a commit, local base work that was not pushed is never picked up.
+      - When the tip of `origin/<base>` tracks a file rights are read from, the answer is the last commit it shares
+        with the local base branch instead.
 
     Returns:
-      `origin/<base>` when it resolves to a commit, else the local base branch when that does, else None.
+      `origin/<base>` when it resolves to a commit, else the local base branch when that does, else None. For a
+      remote tip that is passed over, the hash of the shared commit, or `origin/<base>` still when there is none.
+
+    Raises:
+      subprocess.CalledProcessError: If git cannot read the remote tip it resolved.
     """
 
+    # Domain(runtime.git-safety):
+    # # Jobs start from the last published commit that may be taken
+    # A job's branch forks from the base branch as the remote last published it, and takes that same state in later,
+    # so base work that was not pushed never reaches a job. When the published tip tracks a file rights are read
+    # from, the jobs do not wait: they go on from the last commit that the published branch and the local base branch
+    # share.
+    # A start point, an existing branch or a base commit that itself tracks such a file is refused. No working copy
+    # and no branch is made from it, and it is not merged into a job's branch.
+
     # Contract:
-    # `origin/<base>` is ALWAYS preferred over the local base branch whenever it resolves to a commit, so neither a
-    # fresh branch's fork point nor a claim's base merge ever picks up local base work that was not pushed.
+    # While `origin/<base>` resolves to a commit, neither a fresh branch's fork point nor a claim's base merge EVER
+    # picks up local base work that was not pushed.
+
+    # Contract:
+    # When the tip of `origin/<base>` tracks a file rights are read from, the answer is the last commit it shares
+    # with the local base branch instead.
 
     # the remote tracking ref is preferred, being what the daemon last fetched
-    for ref in ( f"origin/{self._base}", self._base ):
+    published = f"origin/{self._base}"
+    for ref in ( published, self._base ):
+      # guard: this ref names no commit
       # waiver: git CLI vocabulary, not a domain constant
-      if self._git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0:
-        return ref
+      if self._git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
+        continue
+
+      # the daemon does not take a tip that tracks a file rights are read from, and the jobs go on from the last
+      # published commit it did take
+      if ref == published and find_rights_file(self._repo, ref) is not None:
+        # waiver: git CLI vocabulary, not a domain constant
+        shared = self._git("merge-base", published, self._base)
+        return shared.stdout.strip() or ref
+      return ref
 
     # neither the remote tracking ref nor the local branch names a commit
+    return None
+
+  def _find_rights_refusal(self, ref: str) -> str | None:
+    """
+    Explain why the commit behind a ref may not be used.
+
+    Args:
+      ref: Anything git resolves to a commit.
+
+    Returns:
+      The refusal naming the commit and the path, or None when the commit tracks no file rights are read from or git
+      cannot read the ref.
+    """
+
+    try:
+      refuse_rights_files(self._repo, ref)
+    except RightsFileCommitError as error:
+      return str(error)
+    except subprocess.CalledProcessError:
+      # a ref git cannot read fails the git command that is about to use it, with git's own reason
+      return None
     return None
 
   def merge_base_into_branch(self, wt: Path, base_ref: str, *, author: tuple[str, str] | None = None) -> BaseMerge:
@@ -426,6 +499,8 @@ class WorktreeTaskManager:
         before the call, a merge commit that landed but cannot be read back included; only when git cannot abort the
         merge or move the branch back does the raised error say so.
       - A merge commit is the only way the call moves the branch other than a fast-forward to base.
+      - A base commit or a branch tip that tracks a file rights are read from fails the call with
+        `WorktreeMergeError`, and the branch does not move.
 
     Args:
       wt: Path to the job's worktree, checked out on the job branch.
@@ -438,8 +513,9 @@ class WorktreeTaskManager:
 
     Raises:
       WorktreeMergeError: When the branch tip or the base commit cannot be read, git refuses the merge for a reason
-        other than a conflict, a conflict cannot be resolved for base, the concluding commit fails, or the merge
-        commit that landed cannot be read back.
+        other than a conflict, a conflict cannot be resolved for base, the concluding commit fails, the merge
+        commit that landed cannot be read back, or the base commit or the branch tip tracks a file rights are read
+        from.
     """
 
     # Contract:
@@ -454,6 +530,10 @@ class WorktreeTaskManager:
     # is fast-forwarded to base; any other branch gets ONE merge commit whose parents are its tip and base. Every
     # conflict is resolved for base, the branch's non-conflicting changes stay, and EVERY path where base's side
     # replaced the branch's is reported in `conflicts` with its kind — the job redoes exactly what that list names.
+
+    # Contract:
+    # A base commit or a branch tip that tracks a file rights are read from fails the call with `WorktreeMergeError`,
+    # and the branch does not move.
 
     # Domain(runtime.job-execution):
     # # Base merged into a job branch at every claim
@@ -473,6 +553,10 @@ class WorktreeTaskManager:
     # guard: without both commits there is nothing to compare, and the branch is not touched
     if pre_merge_tip is None or base_commit is None:
       raise WorktreeMergeError(f"could not read the branch tip or the commit of {base_ref}")
+
+    # guard: base may not bring in, nor the branch keep, a file rights are read from
+    if refusal := self._find_rights_refusal(base_commit) or self._find_rights_refusal(pre_merge_tip):
+      raise WorktreeMergeError(refusal)
 
     # the answer of every path that makes no merge commit
     nothing = BaseMerge(base_ref, base_commit, pre_merge_tip, None, ())
@@ -1556,7 +1640,7 @@ class WorktreeTaskManager:
             and common_dir == ( self._repo / own_common.stdout.strip() ).resolve())
 
   @staticmethod
-  def _find_free_path(path: Path) -> Path:
+  def find_free_path(path: Path) -> Path:
     """
     Return the given path, or the first sibling `<stem>-<n><suffix>` from 2 upwards, that names no existing file.
 
@@ -1624,7 +1708,7 @@ class WorktreeTaskManager:
 
     # the patch lands beside the job's other records, never over an earlier copy; a write failure is said
     try:
-      self._find_free_path(patch_path).write_bytes(diff.stdout)
+      self.find_free_path(patch_path).write_bytes(diff.stdout)
     except OSError as error:
       self._report_lost_leftover(job_id, str(error))
 

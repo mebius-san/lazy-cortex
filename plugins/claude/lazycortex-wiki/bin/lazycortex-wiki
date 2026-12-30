@@ -8419,7 +8419,7 @@ class Cli:
       self._OUT_SOURCES:       scope.sources,
       self._OUT_DANGLING:      _term_links.find_all_dangling(repo, scope.dictionary, scope.sources),
       self._OUT_LINK_EXCLUDED: [
-        rel for rel in scope.sources if any(matcher.match(rel, glob) for glob in scope.link_exclude)
+        rel for rel in scope.sources if _scope.is_excluded(repo, rel, scope.link_exclude, matcher)
       ],
     }))
     return 0

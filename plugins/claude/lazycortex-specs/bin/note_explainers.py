@@ -5,8 +5,7 @@ Every bot-written section of a spec note carries one `<!-- ... -->` one-liner
 under its heading, in the vault's authoring language, so the operator never has
 to guess what a section means — visible in the editor, invisible in reading
 view. This module owns the mechanics (idempotent insert/replace) plus the key
-table for asset/container folder-note sections; `upstream_tick.py` keeps its
-own upstream-note key table and reuses the mechanics. It also owns the
+table for asset/container folder-note sections. It also owns the
 language-resolved templates for the narrative `# History` lines the bin
 primitives land on notes, and the language-resolved footer line of a gate
 callout in a folder note's `# Gates` section, for every verb that has a fixed one.
@@ -100,7 +99,7 @@ GATE_HELPER_KEYS: dict[str, str] = {
     GateCheckbox.BUILD_VERB: "gate-helper.build",
     GateCheckbox.REBUILD_VERB: "gate-helper.rebuild",
     GateCheckbox.TEST_VERB: "gate-helper.test",
-    GateCheckbox.PUBLISH_VERB: "gate-helper.publish",
+    GateCheckbox.CLOSE_VERB: "gate-helper.close",
 }
 
 # Lockit key prefix of the `##` sub-headings the `review-rows` verb writes inside `# Gates`, one per row group; the
@@ -159,47 +158,6 @@ def explainer_text(heading: str, lang: str, table: dict[str, str]) -> str | None
   if (key := table.get(heading)) is None:
     return None
   return Lockit.text(key, lang)
-
-
-def with_explainer(section: str, lang: str, table: dict[str, str]) -> str:
-  """
-  Insert a rendered section's comment explainer line right under its heading.
-
-  Idempotent: an explainer already present under the heading (any language or
-  form, from a prior render) is replaced rather than stacked.
-
-  Guarantees:
-    - An explainer already present under the heading — in any language or form, from a prior
-      render — is replaced rather than stacked, so calling this function again on its own
-      output never leaves more than one explainer line under the heading.
-
-  Args:
-    section: A rendered section — heading line plus body.
-    lang: The vault's authoring language; falls back to English per line.
-    table: The section heading to lockit key mapping to read.
-
-  Returns:
-    The section with exactly one explainer line under the heading, or unchanged
-    when no explainer is defined for its heading.
-  """
-
-  # Contract:
-  # An explainer already present under the heading — in any language or form, from a prior
-  # render — is replaced rather than stacked; calling this function again on its own output
-  # never leaves more than one explainer line under the heading.
-
-  heading, _, rest = section.partition("\n")
-  note = explainer_text(heading, lang, table)
-
-  # guard: a heading without a defined explainer renders exactly as before
-  if not note:
-    return section
-
-  # replace a previous render's explainer — comment or legacy italic — instead of stacking one
-  first, _, remainder = rest.partition("\n")
-  if EXPLAINER_LINE_RE.match(first):
-    rest = remainder
-  return f"{heading}\n<!-- {note} -->\n{rest}"
 
 
 def ensure_explainers(

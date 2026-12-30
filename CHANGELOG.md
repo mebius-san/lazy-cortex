@@ -4,6 +4,30 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 17.0.0 — 2026-12-30 UTC
+
+- **Breaking:** The update removes machine-only keys from the shared `.claude/lazy.settings.json`, where a job could write them, and names every removed key. Nothing is copied into `.claude/lazy.settings.local.json`, so write each setting you still want there yourself, in the checkout the daemon runs from. `/lazy-core.setup` applies this change.
+- **Breaking:** The update replaces `warning_utilization_threshold` with a per-provider `stop_at_percent.claude`, converting the share to a percent in both settings files, and adds `billing: "api"` to local provider entries that lack it. An unusable old value is removed and reported, and the default of 97 percent applies. `/lazy-core.setup` applies this change.
+- **Breaking:** `post_push_hook` and `allowed_hooks` are now read only from the local settings file `.claude/lazy.settings.local.json`. A value in the shared settings is ignored.
+- **Breaking:** A routine `command` in the shared settings now runs only when an installed plugin declares it in its `.claude-plugin/routines.json`. Put your project's own routine commands into the local settings file. A refused command is reported as an incident and by the doctor, audit and preflight checks.
+- **Breaking:** Routine commands can no longer write the files that grant rights, such as local settings and the sandbox settings. A commit that tracks one of a checkout's rights files is neither pulled in nor published by the daemon.
+- **Breaking:** A symlink that a job could create or redirect no longer opens any sandbox access. An external directory reaches jobs only after you confirm it with `external-dirs confirm`, and each linked worktree now has a daemon write root of its own.
+- Spending is now controlled per provider, with weekly limits and prices for API accounts and spent-percent tracking for Claude and ChatGPT subscriptions. A held provider stops only its own jobs, and each project stops at its own boundary. Routines can name their own provider and model, or run only while enough of the subscription week is left.
+- `lazy-core.providers` now also answers requests to set an API account's limit and prices, change this project's stopping percent, or show what is spent. `lazy-runtime.recover` now also answers when jobs wait for a provider whose limit was reset or refilled.
+- On macOS the daemon can now start at boot, before anyone logs in, and `lazy-core.daemon-setup` answers that request. Manual tick, audit and doctor also find the running daemon correctly.
+- Test jobs can now check a skill or agent in a confined live Claude session on a throwaway repository, once you allow it.
+- You can now tell which projects need setup again after a plugin update.
+- A job that dies mid-edit no longer silently blocks the queue. Its uncommitted work is saved as a patch and the checkout is restored, or the daemon halts with the reason if that is unsafe.
+- The runtime doctor no longer reruns a dead job that its owner has already let go, or reopens its closed incident.
+- Experts now handle large documents without failing with `Argument list too long`. A job too long for the model stops on its first run and says what to cut.
+- Expert guidelines now arrive cut into sections with a table of contents, merged with your project's own overrides.
+- Jobs can now be marked as safe to run in parallel and list what they will change. The job list shows the mark, which does not yet affect scheduling.
+- The daemon's auto-update lock now follows a marketplace source that your project changes or drops, instead of keeping a stale copy.
+- Sandboxed jobs no longer depend on `ps` to check which processes are running.
+- Routine filters now treat a document kept in a folder of its own name as a document, not as a folder note.
+- `/lazy-core.checkup` now offers repair flows for every plugin your project enables. Checkup and `lazy-core.scaffold-local` also find plugins the same way the rest of core does.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 16.2.0 — 2026-12-25 UTC
 
 - Expert memory now stays small: a note is at most 1024 bytes of English text, an expert keeps at most 17 notes, and one write can drop older notes. A new weekly `lazy-memory.cleanup` routine has experts review their notes when the notes or their plugins change, and deletes the memory of experts without the persona aspect. Run `/lazy-core.setup` to get the routine.
@@ -1029,6 +1053,27 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 25.0.0 — 2026-12-30 UTC
+
+- **Breaking:** The request intake folder `requests/.incoming` is no longer used. The update removes its `lazy-spec.request-incoming` routine and the `spec.request_incoming_dir` setting, and deletes the folder when it holds no file. A folder that still holds files stays and is reported; `/lazy-core.setup` applies this.
+- **Breaking:** A release version is now composed of the previous version's first number, the release number and the build number, and the build writes it into your product's files. The update renames `release.manifest` to the list `release.version_files`. A product whose version would go down keeps the old content-based numbering through `release.version_scheme: "delta"`; `/lazy-core.setup` applies this.
+- **Breaking:** A document with further files, such as mockups or markdown attachments, is now a folder of its own, for example `ui-design/ui-design.md`. The update moves existing documents and attachments into these folders and rewrites links to them. A document under open review or used by an unfinished job moves later, one whose place is taken stays, and both are listed; `/lazy-core.setup` applies this.
+- **Breaking:** Released bugs and changes now live in `released/` folders and cancelled ones in `cancelled/`. The update moves the finished ones you already have and rewrites links to them. Those under open review or with an unfinished job move later, and those whose place is taken stay; `/lazy-core.setup` applies this.
+- **Breaking:** The `Publish` checkbox that ends a release is now `Close release`, and it still sends nothing anywhere. The update renames the row in your release status notes and keeps any tick already set; `/lazy-core.setup` applies this.
+- **Breaking:** The `# History` section of status notes now keeps only what you need, such as commands, answers, halts, test launches and releases. The update removes old coherence-check lines and tooling warnings from your notes; `/lazy-core.setup` applies this.
+- **Breaking:** The `system-architecture` review class now includes the rule for what an architecture document covers: modules, boundaries, dependencies and public contracts. The update adds that protocol to the class and its product variants in your settings; `/lazy-core.setup` applies this.
+- **Breaking:** Requests and the mirror of outside design sources moved out of this plugin into the new `lazycortex-pilot` plugin. Enable it in your project before the next setup so it can move your requests and mirrored sources under `pilot/`. The skills for creating and routing requests and running upstream now come from `lazycortex-pilot`.
+- `lazy-spec.add-asset-type` now answers when `lazy-pilot.request-classify` has no asset type to route a request into.
+- A design, plan or architecture document that exceeds its size limit is now split into parts before its next edit, and every link follows. The audit reports files that are still too large.
+- A report now keeps each build in a file of its own.
+- Jobs on spec assets now receive their guidelines as short pieces, with a list that says when to open each one.
+- A proposal for a new asset added in a later review round of an approved document is no longer missed.
+- An incident from a dead launch job now closes once its halt is over, and a dead job stays on record until it is properly retired.
+- A continued build now adds tasks it had not yet reported to its report, and a returned file that is not text is refused.
+- Links in returned and moved files now keep their section and follow the file. A link that leads outside the checkout is refused.
+- `lazy-spec.drive` now also detects a daemon started at boot and refuses to run alongside it.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 24.0.0 — 2026-12-25 UTC
 
 - **Breaking:** The update adds an icon to the frontmatter of every existing release plan (`releases/plan.md`) that names none, creating the frontmatter block where there is none. The text of each plan stays as it is, and `/lazy-core.setup` applies the change.
@@ -1696,6 +1741,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 8.0.3 — 2026-12-30 UTC
+
+- The icon repaint that follows a commit no longer leaves your working tree dirty with its own changes. A note without frontmatter now gets its icon committed, and a note that cannot be committed gets its previous text back, with a warning that names it.
+- Large icon repaints after a commit are faster and survive being cut off. Notes are committed in parts of 25, and the next run picks up the ones left over.
+- An icon callback that does not answer within 10 seconds now costs a run one wait instead of one per note. Notes that depend on it keep their current icons and are named in the result.
+- `/lazy-obsidian.iconize-config` can now run the validation of a new icon entry, which its permissions previously did not allow.
+- The plugin now declares its icon repaint command, so the current `lazycortex-core` can run it from your shared routine settings.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 8.0.2 — 2026-12-25 UTC
 
 - Icon incidents now close on their own once their cause is gone, such as a removed icon-map, a registry file no plugin ships any more, or a callback that was deleted or is no longer used, instead of staying open for good.
@@ -2040,6 +2094,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-diagram
 
+### 2.1.6 — 2026-12-30 UTC
+
+- The diagram instructions now state that a Mermaid layout or scheme request needing a different kind fails and names that kind. No other kind is picked for you, so run the request again with that `kind=`.
+- The documentation now states the limits of the checks. The audit does not report unused values in a style file, and nothing in the plugin verifies colours under dark-theme inversion, so style and template authors check both themselves.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 2.1.5 — 2026-12-09 UTC
 
 - Both diagram drawing agents (mermaid and ascii) now list the only subagent types they may dispatch, so a session started for one of them no longer loads the listing of every other agent and starts lighter.
@@ -2171,6 +2231,20 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Format-agnostic diagram engine: planner skill + per-format writer agents (mermaid, ascii, more later). Picks kind and format from request context, ships exemplar templates plus an authoring contract, and bundles a fixture-based regression suite.
 
 ## lazycortex-review
+
+### 7.0.0 — 2026-12-30 UTC
+
+- **Breaking:** The update renames the section holding the round lines from `# History` to `# Review log`, with its tag, in every catalog document whose review is still open. The lines stay as they are, approved documents are left alone, and `/lazy-core.setup` applies the change.
+- **Breaking:** The update widens the filter of the `lazy-review.coordinator-watch` routine in `.claude/lazy.settings.json`, so that answers and edits in the parts of a split document wake the review. `/lazy-core.setup` applies the change.
+- An approved document no longer keeps a line for every review round. `# Review log` lasts only while the review runs, and `# History` records only what was rejected or removed, in `history.md` for a split document. Older journals are sorted when the next review opens, and setup drops the retired `history` experts from your review classes.
+- With the spec catalog, a document over its size limit is split into parts before its next edit. `/lazy-review.start` and `/lazy-review.submit` answer `split first` and the review then opens by itself, so you don't need to repeat the command.
+- A split document has one review. You answer questions and edit in the part where the text stands, one approval on the main note closes the whole document, and file colours show which files await you.
+- A writer that returns a file above its size limit is asked once to shorten it. If it cannot be shortened, the writer's reason appears above the approval boxes and you accept the size along with the document.
+- A document that gains its first attachment can move into a folder of its own, and its review carries on there with its state, history and running jobs.
+- The writer of a plan now receives the notes of split designs, and links to headings that contain code follow their section when it moves into a part.
+- Writers get their guidelines as short pieces with a list saying when to open each one, including guidelines declared in the settings of a nested folder.
+- The plugin now declares the commands its routines run, which the updated core requires before it runs them from shared settings.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
 
 ### 6.18.2 — 2026-12-25 UTC
 
@@ -2558,6 +2632,14 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.10.0 — 2026-12-30 UTC
+
+- The Runtime dashboard has a new `Providers` table that shows, for each project and provider, how much of the weekly and five-hour limits is spent and whether jobs are waiting.
+- The `Open incidents by group` table now shows plain labels such as "Job dead" and "Needs operator" instead of internal names, including for the new provider, routine command and local rights file causes.
+- The `LIMIT` state description on the Runtime dashboard now explains that it also appears when every waiting job's provider is stopped, including a provider that reached the project's own spending boundary, refused requests or was down.
+- The install skill's troubleshooting advice for a stopped core daemon now gives a restart command that works whether the daemon starts at login or at boot.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 2.9.0 — 2026-12-25 UTC
 
 - The `LazyCortexNoMetricsScraped` alert now waits ten minutes instead of five before firing, so a short overload of the machine no longer looks like a stopped daemon.
@@ -2780,6 +2862,14 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 6.1.4 — 2026-12-30 UTC
+
+- The tester now starts a live Claude session only with the command your project's rules name, or `lazy-core.live-session` if you have no rule of your own. It reads that rule before planning or running such a check.
+- The architect now opens only the parts of your project structure map that cover the area a change touches.
+- The UI designer now places mockups for a spec catalog document in that document's own folder, under `ui-design/`.
+- `/lazy-experts.install` and `/lazy-experts.audit` now find the core plugin more reliably and never pick up another project's install. If core cannot be found, they stop and name every place they searched.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
 
 ### 6.1.3 — 2026-12-25 UTC
 
@@ -3121,6 +3211,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 11.1.0 — 2026-12-30 UTC
+
+- `/lazy-python.audit` now warns when an `overrides` marker in your project's Python guideline overlays does not name exactly one heading of the guideline it refines, for example after a section is renamed or removed.
+- The Python guidelines are now divided into smaller sections that say when each is needed, so a job can find the one that applies to it. Your overlay sections can carry the same `when` marker.
+- The docstring guideline's ban on listing private attributes now recognizes an exception that your project declares.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
 
 ### 11.0.0 — 2026-12-25 UTC
 
@@ -3551,6 +3648,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 6.1.1 — 2026-12-30 UTC
+
+- A spec document kept in a folder of its own name, beside its attachments, is no longer skipped as a folder note. The wiki scans it and links its terms like any other document.
+- Excluding a document that is split into parts now excludes its parts too. A part that is not excluded and has files of its own is scanned as a document, not skipped as a folder note.
+- The plugin now declares the commands its routines run, so the updated `lazycortex-core` can run them from the shared project settings.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 6.1.0 — 2026-12-25 UTC
 
 - Domain documents that list discrepancies are now rewritten when any file those discrepancies name changes, so fixed discrepancies no longer linger. They are also rewritten once after the update, and the weekly full pass rewrites every document that still lists one.
@@ -3949,6 +4053,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 2.1.0 — 2026-12-30 UTC
+
+- `/lazy-js.audit` now warns when an `overrides:` marker in your project's JavaScript guideline overlays names a canon heading that is missing or repeated.
+- The JavaScript guidelines are now divided into finer sections that say when each applies, so a job can find the parts it needs.
+- Your guideline overlays can now mark a section with `when:` to say when it is needed, and with `overrides:` to name the canon heading it changes.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 2.0.0 — 2026-12-25 UTC
 
 - **Breaking:** Updating adds your project's spec catalog (`specs`, or the directory your spec settings name) to the `lazy-js.jscf` and `lazy-js.pch` exclude lists in `package.json` and to `exclude` in `tsconfig.json`, so its mockups and data samples are no longer checked as project code. Your other entries, keys, comments and layout stay as they were, and any list that cannot be extended in place is named for you to edit by hand. `/lazy-core.setup` applies this change.
@@ -4021,6 +4132,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 3.1.0 — 2026-12-30 UTC
+
+- The HTML, CSS, comment and checking guidelines now note when each section is needed, so a job can find the right one in a table of contents.
+- Your project's overlay sections can carry `<!-- when: … -->` to say when they apply, and `<!-- overrides: … -->` to name the guideline heading they change when their own heading differs.
+- `/lazy-html.audit` now warns when an `overrides` marker names a guideline heading that is missing or repeated. This check needs a `lazycortex-core` version that supports it, and warns if yours does not.
+
 ### 3.0.0 — 2026-12-25 UTC
 
 - **Breaking:** Updating adds your project's spec catalog (`specs/**` unless configured otherwise) to the `exclude` list of `[html.hcf]` in `project.toml`, keeping your other entries and comments; `/lazy-core.setup` applies this change.
@@ -4083,6 +4200,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-data
 
+### 2.1.0 — 2026-12-30 UTC
+
+- Files that programs write are no longer checked. This covers everything inside `node_modules`, `vendor` and folders whose name starts with a dot (except `.claude-plugin` and `.github`), plus `package-lock.json` and `.obsidian.manifest.json`. Full runs, changed-file runs, reviews and the edit hook all follow this rule.
+- The new `include` list under `[data.dcf]` in `project.toml` brings skipped files back into checks. `exclude` still wins over it, and files that git ignores or that sit inside `.git/` stay out.
+- The audit now warns when a project guideline overlay overrides a canon heading that no longer exists or that matches more than one section.
+- Sections of the data guidelines now say when each one is needed, so an expert can pick the right one for its job.
+- `lazy-data.audit` now answers to an edit hook that is not declared, along with the other signs that YAML, JSON or TOML checking is wired up wrong.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 2.0.0 — 2026-12-25 UTC
 
 - **Breaking:** Updating adds your spec catalog (`specs/**`, or the directory set in `spec.vault_root`) to an existing `[data.dcf]` `exclude` list in `project.toml`, leaving everything else in the file as it was; `/lazy-core.setup` applies this and names any entry you have to add by hand.
@@ -4131,3 +4257,17 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Plugin acts as the YAML, JSON and TOML language provider, so knowledge blocks in data-file comments reach the wiki like those in code.
 - Per-format file templates make a new data file start from the canon's structure. Per-project overlay guidelines under `docs/guidelines/data/` extend the canon.
 
+
+## lazycortex-pilot
+
+### 0.1.0 — 2026-12-30 UTC
+
+- **Breaking:** If your project already keeps requests and an upstream mirror from `lazycortex-specs`, `/lazy-core.setup` moves them into `pilot/requests/` and `pilot/upstream/`, including archived requests and attachments. It rewrites links to them and moves their routines, review settings and upstream sources to the new plugin's names, keeping your routine schedules.
+- First public release: `lazycortex-pilot` takes requests and external design sources into your spec catalog. Requests and the upstream mirror came here from `lazycortex-specs`.
+- Write an idea or complaint as a note in `pilot/requests/`, or let `/lazy-pilot.create-request` ask a few questions and write it for you. Its review opens once the file is committed.
+- Each request is reviewed, routed and, once you approve it, applied to the spec catalog. Where the route is a real choice, such as revising a feature or opening a separate change, you pick it with a checkbox.
+- Design sources kept in other git repositories are mirrored into `pilot/upstream/`. You see what is new or changed, and a unit you tick becomes a request.
+- `/lazy-pilot.upstream-run` checks your configured sources on demand, without waiting for the schedule.
+- `/lazy-pilot.install` creates the whole `pilot/` folder with its notes and wires up request processing. The deploy plan, product instructions, goals and rules you write there are kept but not yet acted on.
+- `/lazy-pilot.audit` checks the `pilot/` folder, requests, mirrors and setup without changing anything, and names how to repair each finding.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.

@@ -76,6 +76,8 @@ A registry matcher's `callback: <id>` resolves against the vault's `.claude/call
 
 Both callback ops carry the candidate's vault-relative `path`. A `when` callback receives `{op, path, frontmatter}` and answers `{"match": <bool>}`; a `resolve` callback receives `{op, path, frontmatter, icon_map}` and answers `{"iconName", "iconColor"?}` — or `{}` to decline, which leaves the note unclaimed exactly as an empty resolution does. The `path` is what lets a resolve callback answer from where the note sits (which product owns it, which content root it falls under) rather than from frontmatter alone.
 
+A commit-triggered repaint keeps a Python callback loaded and runs it once per note in the same interpreter. Every request gets its own standard streams, arguments, environment, working directory and freshly imported modules of the callback's own. Modules of the standard library and of installed packages stay loaded. A callback that does not answer within 10 seconds is not asked again in that run, and the notes that need it keep their icon.
+
 ## 6. Registry review checklist
 
 Reviewing a registry (in code review, or in the plugin maintainer's own audit tooling) means checking:

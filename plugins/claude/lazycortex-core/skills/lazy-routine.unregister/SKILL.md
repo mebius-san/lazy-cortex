@@ -5,7 +5,7 @@ allowed-tools: Read, Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), B
 ---
 # Routine Unregister
 
-Remove a named routine from the flat `routines` section of `.claude/lazy.settings.json`. Idempotent — unregistering a routine that does not exist is a no-op (INFO, not an error). Protects the built-in routines in `PROTECTED_ROUTINES` (`bin/expert_runtime.py`) — `lazy-expert.pump` and `lazy-runtime.doctor` — from accidental removal unless `--force` is passed.
+Remove a named routine through the `routine-unregister` verb: from the shared settings file and from this machine's local one, whichever hold it. Idempotent — unregistering a routine that does not exist is a no-op (INFO, not an error). Protects the built-in routines in `PROTECTED_ROUTINES` (`bin/expert_runtime.py`) — `lazy-expert.pump` and `lazy-runtime.doctor` — from accidental removal unless `--force` is passed.
 
 ## Execution discipline (MANDATORY — read before any action)
 

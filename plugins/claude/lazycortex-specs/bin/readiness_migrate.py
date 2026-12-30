@@ -2,7 +2,7 @@
 Logic behind the `lazycortex-specs migrate-readiness` verb — moves status notes off the retired `spec_draft` key.
 
 Readiness for a downstream consumer used to live in a negative `spec_draft` flag beside `spec_released`. It now lives
-in `spec_released` alone, and a release note's old `spec_released` meaning — built and tested, not yet published —
+in `spec_released` alone, and a release note's old `spec_released` meaning — built and tested, not yet closed —
 moved to `spec_built`. This verb rewrites every status note of the spec catalog still carrying `spec_draft` to that
 format, reports what it rewrote, and lists every note it could not classify, leaving those untouched. It never
 commits.
@@ -213,10 +213,10 @@ def _migrate_release(text: str, fm_values: dict) -> str:
 
   Returns:
     The rewritten note text: `spec_built` holds the old `spec_released` (its moment moved beside it),
-    `spec_released` says whether the release was published, and `spec_draft` is dropped.
+    `spec_released` says whether the release was closed, and `spec_draft` is dropped.
 
   Raises:
-    _UnclassifiedError: A flag is not a boolean, the note already carries `spec_built`, or it was published without a
+    _UnclassifiedError: A flag is not a boolean, the note already carries `spec_built`, or it was closed without a
       build.
   """
   draft = _read_bool(fm_values, _DRAFT_KEY)
@@ -226,11 +226,11 @@ def _migrate_release(text: str, fm_values: dict) -> str:
   if Gate.BUILT in fm_values:
     raise _UnclassifiedError(f"carries both {Gate.BUILT} and {_DRAFT_KEY}")
 
-  # guard: a published release that was never built contradicts the ladder
+  # guard: a closed release that was never built contradicts the ladder
   if draft is False and not built:
-    raise _UnclassifiedError(f"published ({_DRAFT_KEY}: false) while {Gate.RELEASED} is not true")
+    raise _UnclassifiedError(f"closed ({_DRAFT_KEY}: false) while {Gate.RELEASED} is not true")
 
-  # the old released gate and its moment become the built gate; released now means published
+  # the old released gate and its moment become the built gate; released now means closed
   moment = fm_values.get(_RELEASED_AT, "")
   if built and moment:
     text = _drop_key(text, _RELEASED_AT)

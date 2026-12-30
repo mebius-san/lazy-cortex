@@ -16,7 +16,7 @@ Three artifacts cooperate per `(kind, format)`:
 
 Every field a template references in its `## Color binding` (any role name, any text-constant name) MUST resolve to a value in every shipped style file's `roles{}` or `textConstants{}`. Every kind that has a template MUST have a `blocks.init.<kind>` entry in every style file. Conversely, style files MUST NOT contain values for roles, text-constants, or kinds that no template references.
 
-Drawer agents emit only what the closure provides — no fabricated hex, no fabricated init lines, no fabricated keys. A referenced field missing in the style file → drawer returns `failed: missing-in-style:<field>`. A style file value with no template referent → audit FAIL.
+Drawer agents emit only what the closure provides — no fabricated hex, no fabricated init lines, no fabricated keys. A referenced field missing in the style file → drawer returns `failed: missing-in-style:<field>`. The audit does not look for a style file value with no template referent: the author of a style file keeps such values out.
 
 ## 2. Drawing constraints live elsewhere
 
@@ -26,4 +26,4 @@ Style-file authoring concerns (palette construction, contrast, inversion-aware t
 
 ## Enforcement
 
-`lazy-diagram.audit` runs the closure rule of § 1 over the template tree and shipped style files. `lazy-core.doctor` surfaces findings.
+`lazy-diagram.audit` checks the closure rule of § 1 in one direction: every field and every kind the templates use has its value in each shipped style file. `lazy-core.doctor` surfaces findings.

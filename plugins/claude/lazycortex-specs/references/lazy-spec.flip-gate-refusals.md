@@ -25,8 +25,8 @@ A cancel (`spec_cancelled`) or un-cancel (`spec_cancelled --off`) checks first:
 
 A cancel then checks, on a status note not yet cancelled or one whose cancel made by hand left work behind; any other note gets the gate flip's reasons:
 
-- `the release is already published` — a published release is frozen. Changes go into the next release.
-- `the release sits in the releases archive` — an archived release is closed history. Changes go into the next release.
+- `the release is already closed` — a closed release is frozen. Changes go into the next release.
+- `the release sits in the releases archive` — an archived release is finished history. Changes go into the next release.
 - `a review in the asset folder could not be stopped` — `refused` names the first document whose review did not stop. Settle that review (`/lazy-review.status`), then cancel again.
 - `the asset's running expert job could not be cancelled` — settle the job (`/lazy-expert.list-jobs`), then cancel again.
 
@@ -34,13 +34,15 @@ An un-cancel checks:
 
 - `asset is not cancelled` — a status note whose `spec_cancelled` is not true and whose documents carry no `spec_cancelled_with_asset` or `spec_review_stopped_with_asset` mark. Nothing to take back; nothing is written and nobody is woken.
 - `the release sits in the releases archive` — nothing to restore.
-- `another release of the same owner is open` — one release is open per owner at a time. Cancel or publish the open release first.
+- `another release of the same owner is open` — one release is open per owner at a time. Cancel or close the open release first.
 - the role reasons above, on a note that is not a status note.
 
 A cancel or un-cancel made by hand is finished by the verb, in the same direction as the hand edit; the flag is written only by `flip-gate`, so the repair is that one call and nothing else:
 
 - **A flag raised by hand** — the note reads `spec_cancelled: true` while the cancel's work is left behind: a staged document not at `cancelled`, a review still running, a job still tracked as running, or a pending wake. `flip-gate <asset> spec_cancelled` finishes the cancel in place: it stops the reviews, moves the documents with their `spec_cancelled_with_asset` marks, cancels the job and repaints the release members, all in one commit, without rewriting the flag. It answers `status: flipped`, `value: true`. With nothing left behind it is refused with `asset is cancelled`.
 - **A flag lowered by hand** — the note reads `spec_cancelled: false` while documents still carry `spec_cancelled_with_asset` or `spec_review_stopped_with_asset`. `flip-gate <asset> spec_cancelled --off` finishes the un-cancel in place: it returns the documents, resumes the marked reviews and reopens the gates, all in one commit, without rewriting the flag. It wakes as an ordinary un-cancel does and answers `status: flipped`, `value: false`. The release refusals above apply to it as to any un-cancel.
+
+A flip that succeeded may carry `moved_to`, the folder a bug or a change went to with its new marks. A move that could not be made never turns the flip into a refusal: the asset stays where it is and the daily `lazy-spec.runtime-gc` tries again.
 
 What a refused or failed crossing leaves:
 
@@ -59,7 +61,7 @@ A file other than this one that holds two or more of these lines retells the ref
 - `asset is cancelled`
 - `asset is not cancelled`
 - `takes no --no-commit`
-- `the release is already published`
+- `the release is already closed`
 - `the release sits in the releases archive`
 - `a review in the asset folder could not be stopped`
 - `the asset's running expert job could not be cancelled`

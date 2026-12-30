@@ -1,10 +1,10 @@
 ---
 chapter_type: troubleshooting
 summary: "Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   - anchor: "Audit check failures"
-    request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
+    request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number, each leaf names exactly this fix: check-crash -> read stderr, confirm the check name, rerun /lazy-python.audit; check1 drift -> rerun /lazy-python.install; check2 broken-pointer -> rerun /lazy-python.install, file an issue if it persists; check3 artifact-missing -> /plugin update lazycortex-python@lazycortex; check4 placeholder -> rerun /lazy-python.install to redeploy the wrappers; check10 invalid-json -> /plugin update lazycortex-python@lazycortex; check11 venv-degraded -> run cfg-py; check24 stale overrides marker -> fix the marker in the overlay by hand; domain-groups-dictionary-missing -> /lazy-wiki.audit, then /lazy-wiki.knowledge-sweep"
     kind_hint: decision-tree
   - anchor: "Check-style and pcf failures"
     request: "Decision-tree routing check-style and pcf failures: check-style branch splits on step (step3-manual-vs-chk, step5-test-gate, step6-violations-persist); pcf branch splits on new-violations-after-upgrade: (a) D2/D5/D7/D9 firing on previously-passing docstrings because project-neutral defaults dropped a project's implicit Generation Rules / Value Ranges / _field_filters conventions, needing [tool.pcf] extra_docstring_sections / d2_exempt_marker_attrs / private_name_allowlist declared; (b) check_language flagging comments/docstrings written outside [tool.pcf] allowed_languages (default english-only), needing translation, allowed_languages, or a # waiver:; (c) project_package autodetection resolving to nothing on an ambiguous src/ + root layout, misclassifying first-party imports, needing [tool.pcf] project_package declared explicitly; each leaf names the fix action"
@@ -13,7 +13,7 @@ diagram_spec:
     request: "Decision-tree routing chk-py review failures: review branch splits on: chk-py-all-no-longer-runs-review (review left chk-py all as of 4.0.0 and needs its own chk-py review dispatch, mandatory at the end of a planned-work cycle) vs chk-py-review-base-ref-unresolvable (typo'd or unfetched --base ref, fetch or use git merge-base) vs chk-py-review-render-still-fails-with-FAIL-finding (fix the code, re-run — new scope key re-manifests); each leaf names the fix action"
     kind_hint: decision-tree
   - anchor: "Writer failures"
-    request: "Decision-tree routing writer failures: top-level branch on writer (docstring-writer vs test-writer); docstring-writer branch (step6-chk-violations); test-writer branch (step6-fails-flag, step7-tst-py-fails); each leaf names the fix action"
+    request: "Decision-tree routing writer failures: top-level branch on writer (docstring-writer vs test-writer); docstring-writer branch (step6-chk-violations); test-writer branch (step6-mismatch-flagged, step7-left-red); both test-writer leaves name the same fix: the red test is a bug report, so fix the production code or the docstring / marker that overstates it, never weaken, skip or xfail the test; each leaf names the fix action"
     kind_hint: decision-tree
 source_skills:
   - lazy-python.install
@@ -27,8 +27,9 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
-surface_sha: f7defe370821c1451f2c892d169b382bede7d579ccad0af23e91046f904cabe2
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: dd1d7121531d9735bddc158a2ac77b97bb817eda04ea3c42737624157140cce4
+code_sha: fe1a07128c9511f281552c493b6d75db67f43d3fc95dcf521f673eec98582216
 ---
 # Troubleshooting
 
@@ -394,7 +395,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Likely cause**: The check itself crashed — a missing positional argument, an unrecognized check ID, or an internal exception — rather than finding an actual invariant violation. A check that finds a real problem always reports `FAIL` and exits `0`; a crash is a different failure class and means the check never ran to completion.
 
-**Fix**: Read the command's stderr for the underlying traceback, confirm the check argument is one of the audit's check names (`check1` to `check11`, `check13` to `check19`, `check21` to `check23` — numbers 12 and 20 do not exist), and re-run `/lazy-python.audit`. If the crash persists on a clean re-run with a valid argument, the plugin's own `audit_checks.py` has a bug — file an issue against `lazycortex-python@lazycortex` rather than treating it as a project-level finding.
+**Fix**: Read the command's stderr for the underlying traceback, confirm the check argument is one of the audit's check names (`check1` to `check11`, `check13` to `check19`, `check21` to `check24` — numbers 12 and 20 do not exist), and re-run `/lazy-python.audit`. If the crash persists on a clean re-run with a valid argument, the plugin's own `audit_checks.py` has a bug — file an issue against `lazycortex-python@lazycortex` rather than treating it as a project-level finding.
 
 ---
 
@@ -500,7 +501,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ## `/lazy-python.audit` has no `check12`, but the domain-groups dictionary is missing
 
-**Symptom**: `/lazy-python.audit` runs 21 checks, numbered 1–11, 13–19 and 21–23 (12 is retired and never reused; 20 belongs to the JavaScript audit), so there is no `check12` line — yet your sources carry `Domain(…)` blocks and no domain-groups dictionary exists.
+**Symptom**: `/lazy-python.audit` runs 22 checks, numbered 1–11, 13–19 and 21–24 (12 is retired and never reused; 20 belongs to the JavaScript audit), so there is no `check12` line — yet your sources carry `Domain(…)` blocks and no domain-groups dictionary exists.
 
 **Likely cause**: The style checker deliberately never validates a `Domain(<group>):` marker's group against anything — it only ever matches the reserved `unfiled` literal — so a project whose markers all cite real-looking group names passes every checker even if the dictionary that defines those groups was never created. That dictionary check no longer belongs to this plugin: the audit skips number 12, and `/lazy-wiki.audit` checks the dictionary now.
 
@@ -595,6 +596,16 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 **Likely cause**: Those home-directory copies belong to one user and sit outside the repository; the repository's own `cli/` wrappers work without them, so this never rises above `INFO`.
 
 **Fix**: No action is needed. To get bare `cfg-py` / `chk-py` / `tst-py` / `prf-py` commands, run `/lazy-python.install`, which deploys them.
+
+---
+
+## `/lazy-python.audit` `check24` reports `WARN` — overlay `overrides` marker is stale or unchecked
+
+**Symptom**: Check 24 shows `WARN`. It either lists `overrides` markers that do not name exactly one canon heading (with the overlay, its section, the named text and the canon), or says that not every overlay link could be checked, or that `lazycortex-core` could not be asked which links are stale.
+
+**Likely cause**: A `<!-- overrides: <heading> -->` marker in an overlay under `docs/guidelines/python/` names the canon section that the overlay section changes. The marker is stale when the canon has no such heading, or repeats it. The other two messages mean that the question stayed open: an overlay, a canon file or a plugin manifest could not be read, or the core plugin is missing, too old to answer, or refused.
+
+**Fix**: For a stale marker, edit the overlay yourself and name one canon heading. When the canon repeats the heading, add the enclosing headings, outermost first, joined by ` > `, as in `Classes > General Rules`. For an unreadable file, repair it by hand if it is your project's, else update or reinstall `lazycortex-python`. For an unreachable core, install or enable `lazycortex-core`, then run `/lazy-python.install`. Re-run `/lazy-python.audit` to confirm.
 
 ---
 
@@ -795,38 +806,41 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  whichFailure{"Which /lazy-python.audit failure?"}
+  failedCheck{"Which /lazy-python.audit check failed?"}
 
-  checkCrash["Fix: read the crash error, then rerun /lazy-python.audit"]
-  check1Drift["Fix: rerun /lazy-python.install to resync the drifted file"]
-  check2BrokenPointer["Fix: repoint the broken pointer to an existing target"]
-  check3ArtifactMissing["Fix: rerun /lazy-python.install to create the missing artifact"]
-  check4Placeholder["Fix: replace the placeholder with real content"]
-  check10InvalidJson["Fix: correct the invalid JSON syntax"]
-  check11VenvDegraded["Fix: rebuild the degraded venv"]
-  domainGroupsMissing["Fix: run /lazy-wiki.audit, then /lazy-wiki.knowledge-sweep to restore the domain-groups dictionary"]
+  checkCrashFix["Read stderr, confirm the check name, rerun /lazy-python.audit"]
+  driftFix["Rerun /lazy-python.install"]
+  brokenPointerFix["Rerun /lazy-python.install, file an issue if it persists"]
+  artifactMissingFix["/plugin update lazycortex-python@lazycortex"]
+  placeholderFix["Rerun /lazy-python.install to redeploy the wrappers"]
+  invalidJsonFix["/plugin update lazycortex-python@lazycortex"]
+  venvDegradedFix["Run cfg-py"]
+  staleOverridesFix["Fix the marker in the overlay by hand"]
+  domainGroupsFix["/lazy-wiki.audit, then /lazy-wiki.knowledge-sweep"]
 
-  whichFailure -->|check-crash| checkCrash
-  whichFailure -->|check1 drift| check1Drift
-  whichFailure -->|check2 broken-pointer| check2BrokenPointer
-  whichFailure -->|check3 artifact-missing| check3ArtifactMissing
-  whichFailure -->|check4 placeholder| check4Placeholder
-  whichFailure -->|check10 invalid-json| check10InvalidJson
-  whichFailure -->|check11 venv-degraded| check11VenvDegraded
-  whichFailure -->|domain-groups-dictionary-missing| domainGroupsMissing
+  failedCheck -->|check-crash| checkCrashFix
+  failedCheck -->|check1 drift| driftFix
+  failedCheck -->|check2 broken-pointer| brokenPointerFix
+  failedCheck -->|check3 artifact-missing| artifactMissingFix
+  failedCheck -->|check4 placeholder| placeholderFix
+  failedCheck -->|check10 invalid-json| invalidJsonFix
+  failedCheck -->|check11 venv-degraded| venvDegradedFix
+  failedCheck -->|check24 stale overrides marker| staleOverridesFix
+  failedCheck -->|domain-groups-dictionary-missing| domainGroupsFix
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
-  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
-  class whichFailure guard
-  class checkCrash error
-  class check1Drift error
-  class check2BrokenPointer error
-  class check3ArtifactMissing error
-  class check4Placeholder error
-  class check10InvalidJson error
-  class check11VenvDegraded error
-  class domainGroupsMissing error
+  class failedCheck guard
+  class checkCrashFix success
+  class driftFix success
+  class brokenPointerFix success
+  class artifactMissingFix success
+  class placeholderFix success
+  class invalidJsonFix success
+  class venvDegradedFix success
+  class staleOverridesFix success
+  class domainGroupsFix success
 ```
 
 ### Check-style and pcf failures
@@ -899,26 +913,21 @@ flowchart TD
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  whichWriter{"Which writer failed?"}
-  docstringFailure{"Which docstring-writer failure?"}
-  testWriterFailure{"Which test-writer failure?"}
+  writerChoice{"Which writer failed?"}
+  testWriterSymptom{"Which test-writer failure?"}
 
-  fixChkViolations["Fix: rerun docstring-writer on the chk violations until chk-py is clean"]
-  fixStep6Flag["Fix: correct the flag in step 6 and rerun test-writer"]
-  fixTstPyFails["Fix: repair the failing tests and rerun tst-py"]
+  docstringChkViolations["step6-chk-violations<br/>Fix: resolve the violations chk reports"]
+  testMismatchFlagged["step6-mismatch-flagged<br/>The red test is a bug report<br/>Fix the production code or the docstring / marker that overstates it<br/>Never weaken, skip or xfail the test"]
+  testLeftRed["step7-left-red<br/>The red test is a bug report<br/>Fix the production code or the docstring / marker that overstates it<br/>Never weaken, skip or xfail the test"]
 
-  whichWriter -->|"lazy-python.docstring-writer"| docstringFailure
-  whichWriter -->|"lazy-python.test-writer"| testWriterFailure
-  docstringFailure -->|"step6-chk-violations"| fixChkViolations
-  testWriterFailure -->|"step6-fails-flag"| fixStep6Flag
-  testWriterFailure -->|"step7-tst-py-fails"| fixTstPyFails
+  writerChoice -->|docstring-writer| docstringChkViolations
+  writerChoice -->|test-writer| testWriterSymptom
+  testWriterSymptom -->|step6-mismatch-flagged| testMismatchFlagged
+  testWriterSymptom -->|step7-left-red| testLeftRed
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
-  classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
-  class whichWriter guard
-  class docstringFailure guard
-  class testWriterFailure guard
-  class fixChkViolations action
-  class fixStep6Flag action
-  class fixTstPyFails action
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+
+  class writerChoice,testWriterSymptom guard
+  class docstringChkViolations,testMismatchFlagged,testLeftRed success
 ```

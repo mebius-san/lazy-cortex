@@ -1,12 +1,12 @@
 ---
 name: lazy-data.audit
-description: "Run when the operator asks whether YAML, JSON and TOML checking is wired up correctly, or when it silently isn't working — `chk-data` missing or failing to launch, a `lazy-data.*` rule absent from `.claude/rules/`, yamllint not found, the edit hook or the reviewer expert not firing. Read-only; a finding that asks for an action names its repair route, most often a re-run of `/lazy-data.install`."
+description: "Run when the operator asks whether YAML, JSON and TOML checking is wired up correctly, or when it silently isn't working — `chk-data` missing or failing to launch, a `lazy-data.*` rule absent from `.claude/rules/`, yamllint not found, the edit hook not declared, or the reviewer expert not firing. Read-only; a finding names its repair route, most often a re-run of `/lazy-data.install`."
 allowed-tools: Bash, Read, Glob, Grep, Agent
 user-invocable: true
 ---
 # Audit lazycortex-data
 
-Read-only health check of the thirteen invariants the data surface promises. A check shared with the other language plugins carries the number it has in all of them, so the numbers have gaps. Each check is one call of `bin/data_audit_checks.py`, which prints a `{severity, message}` payload; the skill gathers the payloads into one report. Nothing is changed. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
+Read-only health check of the fourteen invariants the data surface promises. A check shared with the other language plugins carries the number it has in all of them, so the numbers have gaps. Each check is one call of `bin/data_audit_checks.py`, which prints a `{severity, message}` payload; the skill gathers the payloads into one report. Nothing is changed. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
 
 The run follows the shared audit shape of the core plugin's `references/lazy-core.audit-contract.md` — the severity vocabulary (`PASS`, `INFO`, `WARN`, `FAIL`), the finding shape and the read-only boundary come from there.
 
@@ -14,7 +14,7 @@ A check that reports `FAIL` is a finding, and its exit code stays 0. A file a ch
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 13 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 14 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rule mirror integrity`
@@ -30,6 +30,7 @@ This skill has 13 ordered steps, one per check. The executing agent MUST NOT ski
    - `Check 21 — Seeded checker settings present`
    - `Check 22 — Per-user command wrappers`
    - `Check 23 — Checker settings valid`
+   - `Check 24 — Overlay links`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured a severity for it".
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
@@ -156,13 +157,23 @@ Outcome: `PASS` (current and executable) / `INFO` (missing, different from the s
 
 ## Check 23: Checker settings valid
 
-The `check23` verb below loads the `dcf` checker settings table at the consumer root the way `chk-data` loads it and verifies every key: `exclude`, `allowed_languages` and `spec_link_paths` are lists of strings, every language is a known one, `max_line_length` is a positive integer. A missing file, table or key is valid and means the default. Both phases of `chk-data` read this one table; `exclude` narrows the files they read, which are every YAML, JSON and TOML file of the checkout outside the directories `chk-data` never walks — `node_modules`, `.venv`, `vendor`, `.obsidian`, `.vscode`, `.idea`, `.state`, `.runtime`, `.experts`, `.logs`, plus `.git` and every file git ignores. A file named on the command line is read even when `exclude` matches it, never when it sits inside one of those directories.
+The `check23` verb below loads the `dcf` checker settings table at the consumer root the way `chk-data` loads it and verifies every key: `exclude`, `include`, `allowed_languages` and `spec_link_paths` are lists of strings, every language is a known one, `max_line_length` is a positive integer. A missing file, table or key is valid and means the default. Both phases of `chk-data` read this one table; `exclude` narrows the files they read, which are every YAML, JSON and TOML file of the checkout except those programs write: files inside a directory whose name starts with a dot (`.claude-plugin` and `.github` are read), inside `node_modules` or `vendor`, and files named `package-lock.json` or `.obsidian.manifest.json`. `include` brings such files back, `exclude` wins where both match, and nothing brings back `.git` or a file git ignores. A file named on the command line is read even when `exclude` matches it, never when that rule skips it and `include` does not name it.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/data_audit_checks.py" check23 ${CLAUDE_PROJECT_DIR})
 ```
 
 Outcome: `PASS` / `FAIL` (`chk-data` exits 2 on every run until it is repaired: a key holds a value the checker refuses, and the message names it → correct that key in `project.toml` by hand; `project.toml` cannot be read as TOML → fix the file by hand).
+
+## Check 24: Overlay links
+
+Verify every `<!-- overrides: <heading> -->` marker in the overlays under `<consumer>/docs/guidelines/data/` names exactly one heading of the canon file the overlay refines, so a job receives the project's text together with the canon text it changes. The check asks the core plugin's `guidelines-overlay-check` verb; the marker is defined in `lazycortex-core:lazy-core.guidelines-contract`.
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/data_audit_checks.py" check24 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (no stale link) / `WARN` (a marker names a heading the canon lacks or repeats; the message names the overlay, its section, the named text and the canon → correct the marker in the overlay by hand, with the enclosing headings as `A > B` when the heading repeats; the verb could not read an overlay, a canon file or the plugin's manifest → fix the project's file by hand, or update or reinstall the lazycortex-data plugin; the core verb cannot be reached, refuses or is missing from an older core, with its reason in the message → install or enable the lazycortex-core plugin, then run `/lazy-data.install`).
 
 ## Report
 
@@ -182,6 +193,7 @@ Check 17 — Agent model tiers                 [<sev>] <message> | <route>
 Check 21 — Seeded checker settings present   [<sev>] <message> | <route>
 Check 22 — Per-user command wrappers         [<sev>] <message> | <route>
 Check 23 — Checker settings valid            [<sev>] <message> | <route>
+Check 24 — Overlay links                     [<sev>] <message> | <route>
 
 audit: <PASS|WARN|FAIL> (<n> findings)   pass=<n> info=<n> warn=<n> fail=<n>
 ```

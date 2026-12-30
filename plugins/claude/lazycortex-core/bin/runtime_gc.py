@@ -69,6 +69,7 @@ _CORE_RUNTIME_NAMES = frozenset({
     runtime_state.STATE_REL, error_ledger.JOURNAL_REL, error_ledger.SNAPSHOT_REL,
     RuntimeFile.SANDBOX_SETTINGS, RuntimeFile.PAUSE, RuntimeFile.CONSUMED_UNPUSHED,
     RuntimeFile.CONSUMED_UNPUSHED_LOCK, RuntimeFile.RATE_LIMIT_DEFERRED,
+    RuntimeFile.QUEUE_BLOCKED, RuntimeFile.RELOAD_PENDING,
   )),
   _GITIGNORE,
 })

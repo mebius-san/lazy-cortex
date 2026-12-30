@@ -13,9 +13,10 @@ source_skills:
   - lazy-data.comment-guidelines
   - lazy-data.checking-guidelines
   - lazy-data.guidelines-index
-last_regen: 2026-12-25
-source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
-surface_sha: 7cfd54439971929b67ad63e333c18ac22776b1563c1528f1e050ace689ddcb3c
+last_regen: 2026-12-30
+source_sha: 1379ad65deead12bd389ffe17c89caefc95e5c19
+surface_sha: c70067f2fe95cf8795e4b9769e12062aa9724daed3dfa4089ebd21724f302ccd
+code_sha: e70378d59133fcf14fde6624f53f1e5416aaff2a60796427c650f4a06d4bd031
 ---
 
 # Data-file discipline
@@ -32,7 +33,7 @@ Claude writes data files the way the project wants them only if the standard is 
 
 **`lazy-data.comment-guidelines`** is the full comment canon behind the comments rule: which syntax to use, what a purpose comment must say, every marker, the waiver mechanism and its waivable findings, the `Domain(…):` and `Contract:` block formats, and the language rule. It also holds the two markup rules: a comment never names a spec file by path (`spec-link`, active only when `spec_link_paths` is configured), and inline code in a comment takes a single backtick, never a run of exactly two (`comment-markup`; a triple-backtick fence is fine). Neither finding is waivable.
 
-**`lazy-data.checking-guidelines`** documents the `chk-data` runner: the `dcf` and `yml` phases, every check, the verification order, the guideline review phase, configuration (`exclude`, `allowed_languages`, `max_line_length` and `spec_link_paths`) and the optional project runner. `spec_link_paths` lists the project's spec directories, such as `docs/specs/`; it switches on the `spec-link` check, and absent or empty it leaves that check off. It also covers how a file's ending picks its format: a file named on the command line whose ending names no format stops the check with a setup error instead of passing silently, and `--format <name>` tells the check which format to treat that file as. A named file inside a folder that is never checked, such as a dependency folder, is refused the same way.
+**`lazy-data.checking-guidelines`** documents the `chk-data` runner: the `dcf` and `yml` phases, every check, the verification order, the guideline review phase, configuration (`exclude`, `include`, `allowed_languages`, `max_line_length` and `spec_link_paths`) and the optional project runner. `spec_link_paths` lists the project's spec directories, such as `docs/specs/`; it switches on the `spec-link` check, and absent or empty it leaves that check off. It also covers how a file's ending picks its format: a file named on the command line whose ending names no format stops the check with a setup error instead of passing silently, and `--format <name>` tells the check which format to treat that file as. A named file that is skipped by default, because of the folder it sits in or because of its own name, is refused the same way, with or without `--format`, unless `include` brings it back.
 
 **`lazy-data.guidelines-index`** is the entry point. It lists the sub-files and says which to read for which job: writing YAML, writing JSON or JSONC, writing TOML, running checks, reviewing.
 
@@ -48,7 +49,7 @@ Reach for the pieces like this:
 - **Running or understanding checks** — read the checking guideline.
 - **Reviewing data files** — read the four format and comment files.
 
-The canon is split by what enforces it. The `dcf` phase of `chk-data` proves layout, parsing, duplicate keys and comment form. The `yml` phase runs yamllint with the canon's rule set. Rules that depend on meaning, such as whether a purpose comment states a purpose, whether a key says what its value is, or whether a waiver's reason holds, are judged in the guideline review, which `chk-data review` prepares for the `lazy-data.code-reviewer` agent.
+The canon is split by what enforces it. The `dcf` phase of `chk-data` proves layout, parsing, duplicate keys and comment form. The `yml` phase runs yamllint with the canon's rule set. Rules that depend on meaning, such as whether a purpose comment states a purpose, whether a key says what its value is, or whether a waiver's reason holds, are judged in the guideline review, which `chk-data review` prepares for the `lazy-data.code-reviewer` agent. With `CHK_REVIEW=headless` set, the command runs the reviewer itself through the Claude CLI and renders the findings in the same run.
 
 The verification order in `lazy-data.style` ties it together:
 
@@ -63,13 +64,21 @@ For a review of a unit of work that spans intermediate commits, `chk-data review
 
 A project that keeps its own check aggregator declares it once, and that command replaces `chk-data` at every step.
 
-Some places are never walked when a directory is checked: dependency and editor folders (`node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`), the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores. The install step also seeds `exclude = ["tests/**", "specs/**"]`, so test fixtures and the spec catalog in the project root stay out of the walk, while a `specs` directory deeper in the tree is still checked. A project installed before the catalog entry existed gets it when you run `/lazy-core.setup`, which adds the directory `spec.vault_root` names, else `specs`; if it cannot extend your list in place, it names the entry for you to add by hand. A file named explicitly on the command line is still checked, except inside those never-walked folders.
+Some files are written by programs, so they are never checked unless you name them in `include`:
 
-A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism, and it passes `-q` on every run. The `yml` phase finds yamllint at the pinned version on `PATH`, or through `uvx`; with neither it stops with a line naming the version and both install routes rather than passing silently. It never disables or relaxes a check (an `exclude` entry, an extra allowed language, a higher line limit, a change to `spec_link_paths`) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And it never leaves a pending review undecided: when `chk-data review` exits 2, Claude either dispatches the reviewer agent and renders its findings, or, when it cannot dispatch the agent in its current context, asks you what to do with that scope. How many review rounds run is set by the rule of the session or the job, not by the check.
+1. Every file inside a folder whose name starts with a dot is skipped, at any depth, such as `.claude/`, `.obsidian/` or `.venv/`. The only exceptions are `.claude-plugin/` and `.github/`.
+2. Every file inside `node_modules/` or `vendor/` is skipped, at any depth.
+3. Every `package-lock.json` and `.obsidian.manifest.json` is skipped, wherever it sits.
+
+The `include` setting is a list of path globs, relative to the repository root, such as `[".chezmoidata/**"]`. It brings skipped files back into every run: a whole project, a named file, the review, the changed-files listing and the edit hook. When a path matches both `include` and `exclude`, `exclude` wins. No setting brings back a skipped file that git ignores, or anything inside `.git/`.
+
+A directory walk also passes over every file git ignores. The install step seeds `exclude = ["tests/**", "specs/**"]`, so test fixtures and the spec catalog in the project root stay out of the walk, while a `specs` directory deeper in the tree is still checked. A project installed before the catalog entry existed gets it when you run `/lazy-core.setup`, which adds the directory `spec.vault_root` names, else `specs`; if it cannot extend your list in place, it names the entry for you to add by hand. A file named explicitly on the command line is still checked when git ignores it or an `exclude` glob matches it. It is refused when it is skipped by default, whether for its folder or its own name, and `include` does not bring it back.
+
+A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism, and it passes `-q` on every run. The `yml` phase finds yamllint at the pinned version on `PATH`, or through `uvx`; with neither it stops with a line naming the version and both install routes rather than passing silently. It never disables or relaxes a check (an `exclude` or `include` entry, an extra allowed language, a higher line limit, a change to `spec_link_paths`) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And it never leaves a pending review undecided: when `chk-data review` exits 2, Claude either dispatches the reviewer agent and renders its findings, or, when it cannot dispatch the agent in its current context, asks you what to do with that scope. How many review rounds run is set by the rule of the session or the job, not by the check.
 
 ## Where this fits
 
-Your project refines the canon with overlays: `docs/guidelines/data/yaml_guidelines.md`, `json_guidelines.md` and `toml_guidelines.md`. They are read after the canon and win on a conflict, but an overlay never switches a check off. The install step scaffolds them as stubs; see the overlay and install-and-audit chapters. The `chk-data` runner and its phases are described in the checkers chapter, the hook that runs `dcf` after every edit in the hook chapter, and the reviewer and writer agents in the agents chapter.
+Your project refines the canon with overlays: `docs/guidelines/data/yaml_guidelines.md`, `json_guidelines.md` and `toml_guidelines.md`. They are read after the canon and win on a conflict, but an overlay never switches a check off. An overlay section may open with `<!-- when: … -->` to name the case it is needed in, and with `<!-- overrides: … -->` to name the canon heading it changes when its own heading differs. The install step scaffolds them as stubs; see the overlay and install-and-audit chapters. The `chk-data` runner and its phases are described in the checkers chapter, the hook that runs `dcf` after every edit in the hook chapter, and the reviewer and writer agents in the agents chapter.
 
 ## How the layers connect
 

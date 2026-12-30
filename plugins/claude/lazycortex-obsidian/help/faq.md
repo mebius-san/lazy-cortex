@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: Answers to common questions about vault setup, Iconize, diagram render glue, the vault manifest, plugin updates, and tag pages for lazycortex-obsidian.
-last_regen: 2026-12-25
+summary: "Answers to common questions about vault setup, Iconize, diagram render glue, the vault manifest, plugin updates, and tag pages for lazycortex-obsidian."
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-obsidian.install
@@ -14,8 +14,9 @@ source_skills:
   - lazy-obsidian.audit
   - lazy-obsidian.capture
   - lazy-obsidian.deploy
-source_sha: d9416311f79fb35ac27c6a41e57afa2a54a9253d
-surface_sha: 1738c5e56b10bb3cc2174d861938d7c812b2b0bc667d154422a191a18011e54b
+source_sha: 2eb9215b7c3e09abe0dabcb04863f7421b38f075
+surface_sha: 5a98b54653a99553daae8878c864ec8eb1560017d3da33d1b21ac9a5844ded24
+code_sha: 9eff3bd52ac283770df3d334c3e17cbcf4594af40a38acdcdef81fd040db9eef
 ---
 # Frequently asked questions
 
@@ -27,7 +28,7 @@ You need to run `/lazy-obsidian.install` once per project after enabling the plu
 
 ## `/lazy-obsidian.install` aborted saying the plugin is not installed. What happened?
 
-The skill looks for a `lazycortex-obsidian@lazycortex` entry in `~/.claude/plugins/installed_plugins.json`. If that entry is absent or empty, the skill stops rather than guessing the paths. Add `"lazycortex-obsidian@lazycortex": true` under `enabledPlugins` in your `settings.json`, restart Claude Code, then re-run `/lazy-obsidian.install`.
+The skill looks for a `lazycortex-obsidian@lazycortex` entry in `~/.claude/plugins/installed_plugins.json`. If that entry is absent or empty, the skill stops rather than guessing the paths. Add `"lazycortex-obsidian@lazycortex": true` under `enabledPlugins` in your `settings.json`, run `/plugin install lazycortex/lazycortex-obsidian`, restart Claude Code, then re-run `/lazy-obsidian.install`.
 
 ---
 
@@ -45,7 +46,25 @@ Icons are painted by Iconize reading `iconize_icon` and `iconize_color` from eac
 
 ## Why does the icon frontmatter land in a separate commit after the one I just made?
 
-Nothing repaints inside your commit: no hook stages into your index behind your back. Icons follow each note as it is written (the PostToolUse hook), and after a commit lands, the `lazy-obsidian.repaint` daemon routine repaints the affected directories and commits the result itself. If you want the fresh frontmatter folded into the commit you are about to make, run `/lazy-obsidian.iconize-sync reconcile` (or `reconcile-dirty`) before staging, then commit as usual.
+Nothing repaints inside your commit: no hook stages into your index behind your back. Icons follow each note as it is written (the PostToolUse hook), and after a commit lands, the `lazy-obsidian.repaint` daemon routine repaints the affected directories and commits the result itself. It commits only notes whose whole difference from the last commit is the two icon keys (plus a frontmatter block that holds nothing else, so a note that had no frontmatter still gets its icon committed). The routine runs only in a repo that runs the daemon. If you want the fresh frontmatter folded into the commit you are about to make, run `/lazy-obsidian.iconize-sync reconcile` (or `reconcile-dirty`) before staging, then commit as usual.
+
+---
+
+## After a commit, a note kept its old icon and I got an `iconize-note` warning. Why?
+
+The repaint never commits your unfinished work. If a note carries any other uncommitted change, or git does not track it yet, or git refuses the repaint commit, the note is left uncommitted. When the routine had already rewritten it, the note gets its previous text back, so the routine leaves no dirty tree of its own, and your edit stays untouched. For each repainted note it could not commit, the error ledger gets a warning named `iconize-note:<path>`. Commit or finish your own edit to that note, or fix whatever made git refuse the commit. The warning closes on its own once a later run handles the note without a failure, or once the note is gone.
+
+---
+
+## One large commit was followed by several icon commits. Is that expected?
+
+Yes. The repaint works in parts of up to 25 notes, writing and committing each part before it starts the next, so a large repaint produces several commits. A request to stop waits for the part under way. A run also stops starting new notes once half of the time the daemon allows has passed, and the next run for the same commit goes on with the notes that are left. Notes that a killed run wrote but did not commit are handled first by the next repaint.
+
+---
+
+## The repaint result says a callback did not answer in time. What happens to those notes?
+
+Some icon rules ask a callback to decide a note's icon. A callback that does not answer within 10 seconds is waited for only once per repaint run. Every note whose icon depends on it keeps the icon keys it already has and is named in the run's `error`, so one hanging callback does not turn into a wait for each note.
 
 ---
 
@@ -151,7 +170,7 @@ Yes. The plugin update refreshes the plugin cache but does not automatically re-
 
 ## How do I share my vault's Obsidian configuration across machines or with teammates?
 
-Run `/lazy-obsidian.capture` after changing anything under `.obsidian/` — a plugin installed, a setting tweaked, a snippet added, the theme switched. It snapshots the shareable `.obsidian/` surface into one tracked, reviewable file, `.obsidian.manifest.json`, and commits it. Per-device personal state — bookmarks and Iconize's recently used icons — is deliberately not part of the snapshot (see the question on bookmarks below). On any other checkout — a fresh clone, a machine that has never opened this vault — run `/lazy-obsidian.deploy`, which reads that manifest and rebuilds `.obsidian/`: every plugin fetched at its latest release, your captured settings layered on top, snippets, the theme, and top-level config files. The theme is fetched from its own repository the way Obsidian would, replacing any copy already sitting in the vault. Deploy always ends with a reminder to open Obsidian once, since plugins run their own settings migrations on first launch. Both skills take an optional positional argument for the repo root; omit it and they use the current repo.
+Run `/lazy-obsidian.capture` after changing anything under `.obsidian/` — a plugin installed, a setting tweaked, a snippet added, the theme switched. It snapshots the shareable `.obsidian/` surface into one tracked, reviewable file, `.obsidian.manifest.json`, and commits it. Per-device personal state — bookmarks and Iconize's recently used icons — is deliberately not part of the snapshot (see the question on bookmarks below). On any other checkout — a fresh clone, a machine that has never opened this vault — run `/lazy-obsidian.deploy`, which reads that manifest and rebuilds `.obsidian/`: the plugins, your captured settings layered on top of them, snippets, the theme, and top-level config files. A plugin that ships bundled inside `lazycortex-obsidian` (such as `iconize-reloader`) is installed from that bundled copy, without asking GitHub. Every other plugin comes from its latest GitHub release, or from the local cache when the release cannot be fetched. The theme is fetched from its own repository the way Obsidian would, replacing any copy already sitting in the vault. Deploy always ends with a reminder to open Obsidian once, since plugins run their own settings migrations on first launch. Both skills take an optional positional argument for the repo root; omit it and they use the current repo.
 
 ---
 

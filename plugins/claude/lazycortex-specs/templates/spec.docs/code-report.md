@@ -9,7 +9,7 @@ wiki_pinned_topics:
   - wiki/category/{{category}}
 ---
 # {{slug}} — code-report
-<!-- The working journal of a release's builds, one `#### build <k>` entry per build: what landed, what stayed open, and the log of every step, written for the operator during execution and never after the fact. A new build's entry goes first, right under this title, the entries of earlier builds stay below it unchanged, and a continuation of the same build rewrites that build's entry whole in place. What was planned lives in the sibling plan, and no plugin path, plugin version or environment variable belongs anywhere in this journal. -->
+<!-- The working journal of a release's builds, one `#### build <k>` entry per build: what landed, what stayed open, and the log of every step, written for the operator during execution and never after the fact. Each build's entry lands in a file of its own beside this note, the list of builds names them from the newest to the oldest, and a continuation of the same build rewrites that build's entry whole. What was planned lives in the sibling plan, and no plugin path, plugin version or environment variable belongs anywhere in this journal. -->
 
 ## Result
 <!-- What landed and the evidence it works, each goal shown by what the product does: a behaviour test that ran, or the command itself, never the existence of a test of a given name. A few sentences, then each check in plain words — what it checked and how it ended —, never a bare tool name, an internal step name or raw command output in place of a result. What was tried and failed lives in Unresolved problems. -->

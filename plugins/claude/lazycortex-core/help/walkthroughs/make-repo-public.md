@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Make a repo public safely and keep it audited: audit, fix secrets, set your public author identity, create the waiver file, flip visibility, re-audit."
-last_regen: 2026-12-20
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How the flow works"
   request: "End-to-end participant exchange when /lazy-repo.mark-public runs: user invokes the skill, skill checks git and GitHub visibility (preflight), determines scope (whole-repo vs. subtree), dispatches four parallel security scans (secrets, PII, infra, local paths) via /lazy-guard.check-public, presents unified findings table, loops per FAIL for resolution (encrypt/template/redact) and per WARN for fix/waive/skip, writes .guard-public.json with public_author and accepted waivers activating the pre-commit hook, then in whole-repo mode flips visibility via gh repo edit. Five participants: User, /lazy-repo.mark-public, /lazy-guard.check-public, Security Scan Agents, GitHub."
@@ -9,16 +9,17 @@ diagram_spec:
 source_skills:
   - lazy-repo.mark-public
   - lazy-guard.check-public
-source_sha: 3fadd77433a2100975275f22c7c7e8cb8e544c9d
+source_sha: f20de49f0dbc27a2ad1ab8c23ac1963199dcf037
 surface_sha: b19ebbf4620e3d9bcfd2f66d23b44eccef06dd43c09b411a3bbbc299b94da9e4
+code_sha: 4bf6b0b7e4508f8ee26e57c97e8bfc7f6dc610486fd9becd6d3333f5fb026fd7
 ---
 # Making a Repo Public Safely
 
-You are about to make a private repository public. Before flipping the visibility switch you need to know what is hiding in those files — API keys, internal hostnames, personal email addresses, hardcoded paths that only exist on your machine, and your real name buried in a manifest. `/lazy-repo.mark-public` walks you through all of it in one session: security audit, guided resolution, waiver file creation, and an optional GitHub visibility flip. Literal secrets are blocked on every commit, in every repo, from the moment `lazycortex-core` is installed — that protection needs no setup from this walkthrough. What this walkthrough sets up is the second layer: catching PII, internal infrastructure details, and hardcoded local paths before they reach a public repo, and creating your public author identity record — protection that activates only once `.guard-public.json` exists.
+You are about to make a private repository public. Before flipping the visibility switch you need to know what is hiding in those files — API keys, internal hostnames, personal email addresses, hardcoded paths that only exist on your machine, and your real name buried in a manifest. `/lazy-repo.mark-public` walks you through all of it in one session: security audit, guided resolution, waiver file creation, and an optional GitHub visibility flip. Once `lazycortex-core` is enabled, a commit that Claude Code runs is blocked in any repo when its staged lines match a secret pattern — that protection needs no setup from this walkthrough. What this walkthrough sets up is the second layer: a warning about PII, internal infrastructure details, and hardcoded local paths staged for a public repo, plus your public author identity record. The warning activates only once `.guard-public.json` exists.
 
 ## Outcome
 
-After completing this walkthrough you have a `.guard-public.json` committed at the repo root, every secret resolved (encrypted, templated, or redacted), your public author identity recorded so it auto-waives future author-field findings, and — in whole-repo mode — the repository flipped to public on GitHub. The PII/infrastructure/local-paths pre-commit hook is active from the moment `.guard-public.json` lands: it watches for `git commit` anywhere you run it — a bare `git commit`, a chained command like `git add … && git commit … && git push`, or a flag form like `git -C <dir> commit` — and scans staged changes automatically, blocking on new findings that are not waived. This is a separate, additional layer: the secrets-blocking hook is already active in every repo regardless of `.guard-public.json`, and stays active even if you later delete the file.
+After completing this walkthrough you have a `.guard-public.json` committed at the repo root, every secret resolved (encrypted, templated, or redacted), your public author identity recorded so it auto-waives future author-field findings, and — in whole-repo mode — the repository flipped to public on GitHub. A pre-commit warning is active from the moment `.guard-public.json` lands: when Claude Code runs a `git commit` — a bare one, a chained command like `git add … && git commit … && git push`, or a flag form like `git -C <dir> commit` — the hook scans the staged changes and reports findings that are not waived. It warns and does not block: the commit still goes through. The secrets-blocking hook is a separate layer that is already active in every repo regardless of `.guard-public.json`, and stays active even if you later delete the file.
 
 ## What you need
 
@@ -63,7 +64,7 @@ Findings come back in three severities:
 - **WARN** (PII, infrastructure, local paths) — email addresses, internal hostnames, Tailscale or public IPs, hardcoded `/Users/…` paths, home-subdirectory refs like `~/Dropbox/`, author identity in manifests. You decide whether to fix or waive each one.
 - **INFO** — lower-confidence signals such as personal names in git config inside dotfiles. Shown for awareness; auto-waive or skip as you prefer.
 
-Before scanning, the audit builds its file list from the tracked files: when public scopes are set it keeps only files inside them, and it always drops encrypted `*.age` files, paths listed as globally skipped (vendored or third-party code), and binary files. The report opens with how many files were scanned and how many each filter excluded, plus how many waivers were loaded. Findings already covered by a waiver are counted but not listed unless you ask.
+Before scanning, the audit builds its file list from the tracked files. It does not read past commits, so a secret that was committed earlier and later removed stays in git history without showing up here. When public scopes are set it keeps only files inside them, and it always drops encrypted `*.age` files, paths listed as globally skipped (vendored or third-party code), and binary files. The report opens with how many files were scanned and how many each filter excluded, plus how many waivers were loaded. Findings already covered by a waiver are counted but not listed unless you ask.
 
 Verification gate: review the findings table before moving on. If a finding looks like a false positive, flag it — the skill can waive it in the next step.
 
@@ -77,25 +78,33 @@ Verification gate: review the findings table before moving on. If a finding look
 
 You pick one and the skill applies it. The next step will not proceed until every FAIL is resolved.
 
-**For each WARN finding** you choose: fix it, waive it, or skip it for now. Waiving adds an entry to `.guard-public.json` with your justification. Skipping leaves the finding unresolved, and the skill holds it against the visibility flip in step 6. A waiver can carry an optional expiry date; after that day it stops applying. After the fixes are applied, the audit re-scans so you see the updated summary.
+**For each WARN finding** you choose: fix it, waive it, or skip it for now. Waiving adds an entry to `.guard-public.json` with your justification. Skipping leaves the finding unresolved, and the skill holds it against the visibility flip in step 6. A new waiver with the same check, scope, and pattern as a recorded one replaces it, so renewing a waiver does not create a duplicate. A waiver can carry an optional expiry date; after that day it stops applying. After the fixes are applied, the audit re-scans so you see the updated summary.
 
-**Author identity findings (check B4)**: if the same name appears in multiple manifests, setting a `public_author` record once is better than writing one waiver per file. When you confirm your intended public name, the skill records it as a top-level `public_author` block in `.guard-public.json`. That single record auto-waives every B4 finding whose captured match equals your public name — including in files added later — without scattering individual waiver entries across the file.
+**Author identity findings (check B4)**: if the same name appears in multiple manifests, setting a `public_author` record once is better than writing one waiver per file. When you confirm your intended public name, the skill records it as a top-level `public_author` block in `.guard-public.json`. That single record auto-waives every B4 finding whose captured match equals your public name (or your public email, if you recorded one) — including in files added later — without scattering individual waiver entries across the file.
 
 ### 5 — Create `.guard-public.json`
 
-The skill writes the waiver file to the repo root in one pass: every accepted waiver from the previous step, your public scopes (subtree-public mode) or a whole-repo marker (whole-repo mode), and any vendored or third-party directories the audit identified as safe to skip. Waivers and skip paths merge into what the file already holds, so re-running never drops earlier entries. It then commits the file for you with the message `chore: mark repo public (lazy-guard)`; the step counts as done only when git reports the commit. You never write or edit this file by hand.
+The skill writes the waiver file to the repo root in one pass: every accepted waiver from the previous step, your public scopes (subtree-public mode) or a whole-repo marker (whole-repo mode), and any vendored or third-party directories the audit identified as safe to skip. Waivers and skip paths merge into what the file already holds, so re-running keeps your earlier entries. The public scopes are different: the scopes you pass replace the recorded ones, and a whole-repo run clears them. If the existing file is not valid JSON, the write is refused and the file is left untouched. It then commits the file for you with the message `chore: mark repo public (lazy-guard)`; the step counts as done only when git reports the commit. You never write or edit this file by hand.
 
 Your public author identity lives in the same file as a record separate from the waiver list. It governs every author-field finding under the declared scopes automatically — no per-file waiver entry needed.
 
-Creating this file activates the PII/infrastructure/local-paths pre-commit hook: from this point forward, that hook scans staged changes and blocks on new PII, infrastructure, or local-path findings that are not waived, whenever a `git commit` shows up in a command you run — not just a bare `git commit` at the start. It also catches `git commit` buried in a chained command (`git add … && git commit … && git push`) and `git commit` invoked with flags before the subcommand (`git -C <dir> commit`), so there is no accidental gap between "the hook is on" and "the command I actually type gets scanned". This is on top of, not instead of, the secrets-blocking hook — that one runs in every repo unconditionally and does not depend on this file existing. To disable the PII/infrastructure/local-paths scanning, delete `.guard-public.json` via a tracked commit; secrets scanning stays on regardless. To add new accepted exceptions later, re-run `/lazy-guard.check-public` and choose the waiver option for any finding you want to accept — the skill appends the entry.
+Creating this file activates the PII/infrastructure/local-paths warning. From this point on, the hook fires when Claude Code runs a `git commit`, whether it stands alone, sits inside a chained command, or carries flags before the subcommand. It does not see commits you type in your own terminal. Keep these limits in mind:
 
-Verification gate: confirm `.guard-public.json` is committed and the hook is active before continuing.
+- The hook warns about new findings that are not waived; it never blocks the commit. Run `/lazy-guard.check-public` to review what it reported.
+- It covers a narrower set than the full audit: email addresses, service user IDs, Tailscale IPs, and absolute `/Users/…` or `/home/…` paths. Author fields, other public IPs, internal hostnames, and `~/…` folder references are found only by the audit.
+- It reads what is already staged at the moment the command starts. Changes that the same command stages, or commits by path without staging them first, are not scanned.
+- A line that holds a template expression, a shell variable assignment, an example or `noreply` address, or a `Co-Authored-By:` trailer is skipped entirely. The secrets hook skips the same lines.
+- Public scopes and skip paths narrow only this warning. The secrets hook checks every staged file (encrypted `*.age` files aside), though your waivers apply to it too.
+
+To turn the warning off, delete `.guard-public.json` via a tracked commit; secrets scanning does not depend on the file. To add new accepted exceptions later, re-run `/lazy-guard.check-public` and choose the waiver option for any finding you want to accept — the skill appends the entry.
+
+Verification gate: confirm `.guard-public.json` is committed before continuing.
 
 ### 6 — Go public on GitHub (whole-repo mode only)
 
 This step is skipped entirely in subtree-public mode — the skill prints the active `public_scopes` and you are done.
 
-In whole-repo mode, after all FAIL findings are resolved, the skill asks for your confirmation before changing visibility. If you confirm, it runs `gh repo edit --visibility public` on your behalf.
+In whole-repo mode, after all FAIL findings are resolved and no WARN finding is left skipped, the skill asks for your confirmation before changing visibility. If you confirm, it runs `gh repo edit --visibility public` on your behalf.
 
 If you prefer to flip visibility yourself later, say no — the repo is audit-clean and ready whenever you are. The skill prints the exact command to run.
 
@@ -103,7 +112,7 @@ If `gh` is not on PATH or is unauthenticated, install the GitHub CLI and run `gh
 
 ### 7 — Post-flight
 
-The skill reports one outcome line per step, so a step that was skipped shows up as skipped rather than silently missing. It confirms the pre-commit hook is active and reminds you to run `/lazy-guard.check-public` periodically or after major configuration changes. In subtree-public mode it confirms which `public_scopes` the hook is protecting on every commit.
+The skill reports one outcome line per step, so a step that was skipped shows up as skipped rather than silently missing. It confirms the pre-commit hook is active and reminds you to run `/lazy-guard.check-public` periodically or after major configuration changes. In subtree-public mode it reminds you that the warning covers only files under the declared `public_scopes`.
 
 ## After you're done
 

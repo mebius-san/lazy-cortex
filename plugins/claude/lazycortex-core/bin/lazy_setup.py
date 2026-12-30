@@ -113,12 +113,16 @@ _K_ROOT = "root"
 # read plugin sources there, so an operator's dirty plugin source never blocks a headless run.
 # The one root an operator can move, the spec content root, is read from the repo's settings
 # on every call and added to these.
+# The operator folder's notes are listed one by one: the whole `pilot/` folder would also take in
+# the requests and notes the operator writes there.
 
 # waiver: repo-relative roots the install chain owns, not reusable domain keys
 WRITE_SCOPE = (
     ".claude/", ".obsidian/", ".githooks/", ".experts/", ".logs/", ".runtime/", ".state/", "cli/",
     "docs/guidelines/", ".gitignore", ".gitattributes", ".lazyignore", "pyproject.toml", "project.toml",
-    "package.json", "package-lock.json", "eslint.config.mjs", "tsconfig.json")
+    "package.json", "package-lock.json", "eslint.config.mjs", "tsconfig.json", "pilot/pilot.md",
+    "pilot/requests/requests.md", "pilot/deploys/deploys.md", "pilot/deploys/plan.md",
+    "pilot/products/products.md", "pilot/rules/rules.md", "pilot/rules/goals.md", "pilot/rules/general.md")
 # waiver: the lazycortex settings file and the spec plugin's content-root key (lazycortex-specs `spec_paths`)
 _LAZY_SETTINGS_REL, _SPEC_SECTION, _SPEC_ROOT_KEY = ".claude/lazy.settings.json", "spec", "vault_root"
 # waiver: the spec plugin's default content root (lazycortex-specs `spec_paths.DEFAULT_VAULT_ROOT`)

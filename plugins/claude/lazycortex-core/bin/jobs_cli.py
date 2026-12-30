@@ -16,7 +16,11 @@ import time
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import JobCollectKey, JobMarker  # pylint: disable=import-error
+from constants import JobCollectKey, JobMarker, JobStatus  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import job_parallel  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import queue_block  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from expert_runtime import list_jobs  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -65,6 +69,10 @@ def cmd_list_jobs(argv: list[str]) -> int:
   Guarantees:
     - A listed bundle's `age_sec` is measured from the first marker present in the order `DONE`, `DEAD`,
       `READY`; a bundle carrying none of them reports `-1`.
+    - A queued job the pump does not serve because of a halt or a dirty tree carries `blocked_by`, the reason; no
+      other entry carries it.
+    - An entry of a job queued with a `parallel` object carries it as `parallel`, as recorded, an empty object
+      included; no other entry carries the key.
 
   Args:
     argv: Argument vector after the subcommand name (`--expert`, `--status`, `--with-dedup-key`, `--cwd`);
@@ -82,6 +90,14 @@ def cmd_list_jobs(argv: list[str]) -> int:
   # A listed bundle's `age_sec` MUST be measured from the first marker present in the order `DONE`,
   # `DEAD`, `READY`; a bundle carrying none of them MUST report `-1`.
 
+  # Contract:
+  # A queued entry MUST carry `blocked_by` when a standing halt or a dirty tree keeps the pump from serving it:
+  # the halt's reason, or `uncommitted_changes` with no halt. No other entry carries it.
+
+  # Contract:
+  # An entry of a job queued with a `parallel` object MUST carry it as `parallel`, as recorded, an empty object
+  # included. No other entry carries the key.
+
   # the verb's command line: the two listing filters, the dedup-key switch and the repo-root override
   # waiver: argparse CLI signature and help strings, not domain keys
   parser = argparse.ArgumentParser(prog = "lazycortex-core list-jobs")
@@ -96,15 +112,28 @@ def cmd_list_jobs(argv: list[str]) -> int:
   args = parser.parse_args(argv)
 
   # the queue is read once, narrowed by whichever filters were given
+  repo = query_repo_root(args.cwd)
   entries = list_jobs(
-    query_repo_root(args.cwd), expert = args.expert or None, status = args.status or None,
+    repo, expert = args.expert or None, status = args.status or None,
     with_dedup_key = args.with_dedup_key,
   )
 
   # one clock reading for the whole listing so ages are comparable across entries
   now = time.time()
   for entry in entries:
-    entry[JobCollectKey.AGE_SEC] = _compute_age_sec(Path(entry[JobCollectKey.PATH]), now)
+    jdir = Path(entry[JobCollectKey.PATH])
+    entry[JobCollectKey.AGE_SEC] = _compute_age_sec(jdir, now)
+
+    # a job allowed to run beside another one shows what it declared it changes, an empty declaration included
+    if (mark := job_parallel.read_mark(jdir)) is not None:
+      entry[JobCollectKey.PARALLEL] = mark
+
+  # a queued job that nothing will serve now says why; a job marked as triage is served all the same
+  queued = [ entry for entry in entries if entry[JobCollectKey.STATUS] == JobStatus.QUEUED ]
+  if queued and (reason := queue_block.query_block_reason(repo)) is not None:
+    for entry in queued:
+      if not queue_block.is_halt_exempt(Path(entry[JobCollectKey.PATH])):
+        entry[JobCollectKey.BLOCKED_BY] = reason
 
   # the stamped listing is the verb's whole output
   print(json.dumps(entries))

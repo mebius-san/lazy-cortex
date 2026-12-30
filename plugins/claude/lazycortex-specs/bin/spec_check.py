@@ -26,6 +26,21 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import asset_settle  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_folders  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_size  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import proposal_callouts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -61,12 +76,18 @@ STAGE_TAG_MIRROR = "stage-tag-mirror"
 ATTACHMENT_STAGE_MIRROR = "attachment-stage-mirror"
 GATE_BLOCK_UNLABELLED = "gate-block-unlabelled"
 CHECKBOX_OUTSIDE_GATE = "checkbox-outside-gate"
+PROPOSAL_UNMATERIALIZED = "proposal-unmaterialized"
+FOLDER_BESIDE_DOCUMENT = "folder-beside-document"
 STATE_NOT_DEFERRED = "state-not-deferred"
 STATE_DEFERRED_LIVE = "state-deferred-live"
 STATE_NOT_IN_REVIEW = "state-not-in-review"
 STATE_IN_REVIEW_IDLE = "state-in-review-idle"
 STATE_NOT_DONE = "state-not-done"
 STATE_DONE_UNRELEASED = "state-done-unreleased"
+ASSET_PLACE_MISMATCH = "asset-place-mismatch"
+OVERSIZE = "oversize"
+OVERSIZE_UNKNOWN = "oversize-unknown"
+SIZE_WAIVER_INVALID = "size-waiver-invalid"
 
 # The kinds that report an asset's `spec_state` disagreeing with its documents or gates.
 STATE_KINDS = frozenset({
@@ -198,8 +219,11 @@ def _find_all_attachment_findings(path: Path, rel: str, values: dict) -> list[di
 
   Returns:
     A single `attachment-stage-mirror` finding, or an empty list when there is nothing to report.
+
+  Raises:
+    OSError: When the attachment's owner document or its surroundings cannot be read.
   """
-  owner = path.parent / values[AttachmentKey.OWNER_DOC]
+  owner = doc_paths.find_owner(path, values[AttachmentKey.OWNER_DOC])
 
   # guard: an attachment in its own review catches up on its finalize wake, and a missing owner mirrors nothing
   if values.get(SpecKey.REVIEW_ACTIVE) == _TRUE or not owner.is_file():
@@ -304,6 +328,9 @@ def _find_all_state_findings(repo: Path, path: Path, rel: str, values: dict) -> 
 
   Returns:
     The state findings of the asset, empty when its state agrees with what can be read mechanically.
+
+  Raises:
+    OSError: When the asset's folder or one of its documents cannot be read.
   """
 
   # Domain(spec.lifecycle):
@@ -347,10 +374,9 @@ def _find_all_state_findings(repo: Path, path: Path, rel: str, values: dict) -> 
   # the stage of every stage-bearing sibling, and whether any sibling is under review
   stages: dict[str, str] = {}
   reviewed = False
-  for name in sorted(os.listdir(path.parent)):
-    sibling = path.parent / name
+  for sibling in doc_paths.list_documents(path.parent):
     # guard: only a sibling markdown document can carry a stage or a review
-    if sibling == path or not name.endswith(_MD) or name.startswith(_HIDDEN) or not sibling.is_file():
+    if sibling == path or sibling.name.startswith(_HIDDEN) or not sibling.is_file():
       continue
 
     # the sibling's frontmatter, read once for its review flag and its stage
@@ -363,7 +389,7 @@ def _find_all_state_findings(repo: Path, path: Path, rel: str, values: dict) -> 
       continue
 
     # the stage the document carries, empty when it has none
-    stages[name] = str(sibling_values.get(StageKey.STAGE, ""))
+    stages[sibling.relative_to(path.parent).as_posix()] = str(sibling_values.get(StageKey.STAGE, ""))
 
   # the state against the parked documents, the reviews and the released gate
   state = str(values.get(SpecStateKey.STATE) or "")
@@ -398,6 +424,65 @@ def _find_all_state_findings(repo: Path, path: Path, rel: str, values: dict) -> 
   return found
 
 
+def _find_all_proposal_findings(path: Path, rel: str) -> list[dict[str, str]]:
+  """
+  Report each asset proposal of an accepted document that its coordinator has not handled.
+
+  Args:
+    path: The document to check.
+    rel: The document path relative to the scanned root.
+
+  Returns:
+    One finding per proposal still owed an action, each under the file it stands in, the document or a part of it;
+    empty when there is none.
+
+  Raises:
+    OSError: If the document, one of its parts or the folder-note of its folder cannot be read.
+  """
+  # each finding names the file the proposal stands in, its form, the asset it proposes or points at, and its line
+  return [
+      _build_finding(( Path(rel).parent / Path(entry[proposal_callouts.DOC]).relative_to(path.parent) ).as_posix(),
+                     PROPOSAL_UNMATERIALIZED,
+                     f"the accepted document still carries the asset proposal `{entry[proposal_callouts.FORM]}` of "
+                     f"`{entry.get(proposal_callouts.SLUG) or entry.get(proposal_callouts.TARGET) or 'no asset'}` "
+                     f"at line {entry[proposal_callouts.LINE]}")
+      for entry in proposal_callouts.find_all_owed(path)
+  ]
+
+
+def _find_all_folder_findings(path: Path, rel: str) -> list[dict[str, str]]:
+  """
+  Report a document with a folder of its own name beside it.
+
+  A lone request with such a folder is reported the same way.
+
+  Args:
+    path: The document to check.
+    rel: The document path relative to the scanned root.
+
+  Returns:
+    A single `folder-beside-document` finding, or an empty list when no such folder stands there.
+
+  Raises:
+    OSError: When a file cannot be read.
+    spec_paths.VaultRootError: When the content root cannot be resolved from the settings.
+  """
+  folder = path.with_suffix("")
+
+  # guard: a document inside its folder, and one with no folder of its name, are both in order
+  if not folder.is_dir() or not ( doc_folders.needs_folder(path) or doc_paths.is_document(path) ):
+    return []
+
+  # guard: a shelf of assets is nobody's material, so one of the two names has to change
+  if doc_folders.is_shelf(folder):
+    return [ _build_finding(rel, FOLDER_BESIDE_DOCUMENT,
+                            f"the folder `{folder.name}/` beside the document holds assets of its own; rename the "
+                            f"document or the folder") ]
+  return [ _build_finding(rel, FOLDER_BESIDE_DOCUMENT,
+                          f"the folder `{folder.name}/` lies beside the document; the document belongs inside it as "
+                          f"`{folder.name}/{path.name}`") ]
+
+
 def _is_true(values: dict, key: str) -> bool:
   """
   Tell whether a frontmatter boolean reads as true.
@@ -412,13 +497,86 @@ def _is_true(values: dict, key: str) -> bool:
   return str(values.get(key, "")).strip().lower() == _TRUE
 
 
+def _find_all_place_findings(repo: Path, note: Path, rel: str) -> list[dict[str, str]]:
+  """
+  Find a bug or a change that lies in another folder than the one its marks name.
+
+  Args:
+    repo: The settings root of the repository.
+    note: The asset's status note.
+    rel: The note's path as the finding names it.
+
+  Returns:
+    One finding naming the right folder, or none.
+
+  Raises:
+    OSError: If the note cannot be read.
+    ValueError: If the note is not UTF-8 text, or the settings are needed to judge the asset's type and cannot be
+      read.
+  """
+  # guard: a status note that does not stand for its own folder marks no asset folder
+  if note.stem != note.parent.name:
+    return []
+  here = note.parent.resolve()
+  place = asset_settle.find_place(repo, here)
+  return [] if place == here else [ _build_finding(rel, ASSET_PLACE_MISMATCH, f"belongs in `{place.parent.name}/`") ]
+
+
+def _find_all_size_findings(repo: Path, path: Path, rel: str) -> list[dict[str, str]]:
+  """
+  Collect the findings about the size of one document or part.
+
+  Args:
+    repo: The settings root of the repository.
+    path: The file to check.
+    rel: The file path relative to the scanned root.
+
+  Returns:
+    The size above the limit that no waiver covers and the waiver that is not valid, or a single finding that the
+    limit cannot be read; empty for a file of a finished asset.
+
+  Raises:
+    OSError: If a file cannot be read.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A large file of a finished asset is left alone
+  # A file above the size limit of its document type is reported while its asset is alive, because its next edit will
+  # have to shorten or divide it. The documents of a released or cancelled asset are never edited again, so their
+  # size is reported to nobody.
+
+  home = doc_paths.home(path)
+  note = home / f"{home.name}{_MD}"
+  gates = spec_frontmatter.parse(spec_paths.read_text(note))[0] if note.is_file() else {}
+
+  # guard: nobody edits the documents of a finished asset
+  if any(str(gates.get(gate, "")).strip().lower() == _TRUE for gate in ( Gate.RELEASED, Gate.SPEC_CANCELLED )):
+    return []
+  try:
+    record = doc_size.measure(repo, path)
+  except ValueError as error:
+    return [ _build_finding(rel, OVERSIZE_UNKNOWN, f"the size limit cannot be read: {error}") ]
+
+  # the excess first, then what is wrong with the waiver
+  found: list[dict[str, str]] = []
+  if record.is_over and not record.waived:
+    can = "is never" if record.split == spec_doc_types.DocSplit.NONE else "can be"
+    found.append(_build_finding(rel, OVERSIZE, f"{record.size} bytes, above the limit of {record.limit}; "
+                                               f"a document of this type {can} split into parts"))
+  if record.waiver_error is not None:
+    found.append(_build_finding(rel, SIZE_WAIVER_INVALID, record.waiver_error))
+  return found
+
+
 def _scan_file(repo: Path, root: Path, path: Path) -> list[dict[str, str]]:
   """
   Collect the findings of one markdown file.
 
-  Gate findings apply when the file's `spec_role` is status, product or catalog. State findings apply when it is an
-  asset's status note. Stage and attachment findings apply only when its `spec_doc_type` is declared with
-  `stages: true`.
+  Gate findings apply when the file's `spec_role` is status, product or catalog. State and place findings apply when
+  it is an asset's status note. The folder finding applies to every typed document and every request. Proposal
+  findings apply to every document that carries a `spec_doc_type`, size findings to every such document and to every
+  part of one. Stage and attachment findings apply only when its
+  `spec_doc_type` is declared with `stages: true`.
 
   Args:
     repo: The settings root of the repository.
@@ -427,11 +585,19 @@ def _scan_file(repo: Path, root: Path, path: Path) -> list[dict[str, str]]:
 
   Returns:
     The findings of the file, empty when it is consistent.
+
+  Raises:
+    OSError: If the file, or another file its checks depend on, cannot be read.
+    ValueError: If a status note's asset type cannot be judged because the settings cannot be read.
+    spec_paths.VaultRootError: If the content root cannot be resolved from the settings.
   """
   text = spec_paths.read_text(path)
   values, _end = spec_frontmatter.parse(text)
   rel = path.relative_to(root).as_posix()
   found: list[dict[str, str]] = []
+
+  # a document and a folder of its name never stand side by side
+  found.extend(_find_all_folder_findings(path, rel))
 
   # a coordination folder-note's launch-checkbox blocks
   if values.get(SpecKey.ROLE) in _NOTE_ROLES:
@@ -440,9 +606,14 @@ def _scan_file(repo: Path, root: Path, path: Path) -> list[dict[str, str]]:
   # an asset status note's state against its documents and gates
   if values.get(SpecKey.ROLE) == SpecValue.ROLE_STATUS:
     found.extend(_find_all_state_findings(repo, path, rel, values))
+    found.extend(_find_all_place_findings(repo, path, rel))
 
-  # the document's declared type
+  # the document's declared type, and the proposals an authored document still carries
   doc_type = spec_doc_types.doc_type_of(path)
+  if doc_type:
+    found.extend(_find_all_proposal_findings(path, rel))
+  if doc_type or values.get(AttachmentKey.OWNER_DOC):
+    found.extend(_find_all_size_findings(repo, path, rel))
 
   # guard: only a document of a staged type carries a stage to check
   if not doc_type or not _is_staged_type(repo, path.relative_to(repo).as_posix(), doc_type):
@@ -462,12 +633,19 @@ def scan_spec_tree(root: Path) -> list[dict[str, str]]:
   Hidden files and directories are skipped. The repository settings root is located from the given directory.
   Files are visited in sorted order, so the findings come in a stable order.
 
+  Guarantees:
+    - A lone document and the note of its own folder yield the same stage, attachment and state findings.
+
   Args:
     root: The spec directory to scan.
 
   Returns:
     All findings, with paths relative to `root`.
   """
+
+  # Contract:
+  # A lone document and the note of its own folder MUST yield the same stage, attachment and state findings.
+
   root = root.resolve()
   repo = spec_paths.find_settings_root(root).resolve()
   found: list[dict[str, str]] = []

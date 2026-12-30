@@ -28,7 +28,7 @@ Write one object per release the text describes, in the order of the text:
 ```
 
 - `release` — the release's number as the operator wrote it. "The next one" after 10 is 11.
-- `lines` — the numbers of every line that describes this release, its heading included. A line that describes two releases stands in both lists. A line leaves the plan when the last release it describes is published, so a line about the plan as a whole belongs to no list.
+- `lines` — the numbers of every line that describes this release, its heading included. A line that describes two releases stands in both lists. A line leaves the plan when the last release it describes is closed, so a line about the plan as a whole belongs to no list.
 - `rules` — what goes into the release. An asset enters when any one rule takes it. The keys of one rule hold together:
   - `asset` — one asset, by its folder path relative to the product, when the text names a concrete asset. Find the folder by the operator's words among the product's assets, reading summaries where a name alone does not settle it.
   - `type` — a kind of asset: "all bugs" is `{"type": "bug"}`. Never list today's bugs instead: a bug approved tomorrow has to join by the same rule.
@@ -38,7 +38,7 @@ Write one object per release the text describes, in the order of the text:
 
 An asset named outright beats a kind, and the release standing higher in the text wins between equals, so a kind needs no `except` for an asset another release names. A release the text only mentions with nothing in it gets an empty `rules` list.
 
-A paragraph about a release already published is translated like any other: `write` removes it from the text.
+A paragraph about a release already closed is translated like any other: `write` removes it from the text.
 
 ## 4. Store it
 

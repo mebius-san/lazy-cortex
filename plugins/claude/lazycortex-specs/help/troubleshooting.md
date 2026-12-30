@@ -1,14 +1,13 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
   - lazy-spec.coverage
   - lazy-spec.create-asset
   - lazy-spec.create-from-code
-  - lazy-spec.create-request
   - lazy-spec.drive
   - lazy-spec.flip-gate
   - lazy-spec.install
@@ -16,23 +15,23 @@ source_skills:
   - lazy-spec.product-config
   - lazy-spec.record-decision
   - lazy-spec.refresh-sources
-  - lazy-spec.request-classify
-  - lazy-spec.request-find-candidates
   - lazy-spec.resolve-dependency
   - lazy-spec.set-stage
   - lazy-spec.sync-with-code
-  - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 33c02e3cf6346aafb72f2fbf4e399d03c4d45e22
-surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
+source_sha: 6d647a5f51881f12a754616b398dba5fac37566c
+surface_sha: 19615436178b64629b5a7cc4515a2fc71e7c2e21a5b52701bcfa98326887e563
+code_sha: 17bb93b020ff9f9e3f3164aaa36d94ede0d5f4f60509c40ee7e1bec9f945516b
 ---
 # Troubleshooting
+
+In the commands below, `<specs-cli>` stands for the specs plugin's `bin/lazycortex-specs` file, under the install path that `~/.claude/plugins/installed_plugins.json` records for the plugin. Every verb runs through the interpreter, as shown: the file carries no exec bit and is not on `PATH`.
 
 ## `/lazy-spec.install` aborts: plugin not installed
 
 **Symptom**: The install skill aborts immediately, saying `lazycortex-specs@lazycortex` has no entry in `~/.claude/plugins/installed_plugins.json`.
 
-**Likely cause**: The plugin isn't enabled in this Claude Code environment yet — `enabledPlugins` in `settings.json` has no entry for it.
+**Likely cause**: The plugin has never been installed on this machine, so the install record holds nothing for it.
 
 **Fix**: Add `"lazycortex-specs@lazycortex": true` to `enabledPlugins` in your `settings.json`, restart Claude Code, then re-run `/lazy-spec.install`.
 
@@ -50,9 +49,9 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ## `/lazy-spec.install` reports `refreshed` for a routine you already registered
 
-**Symptom**: A repeat install run reports `refreshed` (rather than `unchanged`) for one of the plugin's routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-incoming`, `lazy-spec.request-apply`, or `lazy-spec.upstream-tick`), even though you already ran install before.
+**Symptom**: A repeat install run reports `refreshed` (rather than `unchanged`) for one of the plugin's routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, or `lazy-spec.runtime-gc`), even though you already ran install before.
 
-**Likely cause**: Re-running `/lazy-spec.install` no longer leaves an existing routine alone — every registration step calls the routine registrar in reconcile mode. Install-managed keys (the routine type, its path mask or `path_filter`, its frontmatter filter, its `command:` worker) are rewritten to the current shipped shape on every run; the keys that are genuinely yours — `interval_sec`, `timeout_sec`, `priority`, `cron`, `branch`, `hooks_enabled`, `ignore_halt`, and a hand-set `group` — are left exactly as they stand. `refreshed` means one of the managed keys had drifted from what the plugin currently ships (an older filter shape, a narrower glob, a stale worker) and reconcile corrected it; `unchanged` means nothing needed correcting. `lazy-spec.collect` is the postman routine that delivers a finished expert job's terminal marker back into the asset's status folder-note. `lazy-spec.upstream-tick` runs the unattended `upstream/` fetch/detect pass on a schedule — install only registers it once at least one source is configured under `spec.upstream`, skipping silently otherwise.
+**Likely cause**: Re-running `/lazy-spec.install` no longer leaves an existing routine alone — every registration step calls the routine registrar in reconcile mode. Install-managed keys (the routine type, its path mask or `path_filter`, its frontmatter filter, its `command:` worker) are rewritten to the current shipped shape on every run; the keys that are genuinely yours — `interval_sec`, `timeout_sec`, `priority`, `cron`, `branch`, `hooks_enabled`, `ignore_halt`, and a hand-set `group` — are left exactly as they stand. `refreshed` means one of the managed keys had drifted from what the plugin currently ships (an older filter shape, a narrower glob, a stale worker) and reconcile corrected it; `unchanged` means nothing needed correcting. `lazy-spec.collect` is the postman routine that delivers a finished expert job's terminal marker back into the asset's status folder-note.
 
 **Fix**: Nothing to do — a `refreshed` outcome on a managed key is install catching the routine up, not discarding your customization. If you deliberately changed one of the install-managed keys itself (not the operator ones above), that override does not survive reconcile; it is rewritten back to the shipped shape on every run.
 
@@ -74,7 +73,7 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Likely cause**: The coordinator of assets is now the expert `spec.asset-coordinator`, with the agent `lazy-spec.asset-coordinator`, and its two routines are `lazy-spec.asset-coordinator-watch` and `lazy-spec.asset-coordinator-deletes`. A repository set up earlier still names the old ones in its settings, in the signatures of open questions, and in queued jobs. Re-running `/lazy-spec.install` alone leaves the old entries where they are.
 
-**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate`. The migration step `034-rename-asset-coordinator` renames the settings keys, signs the open callouts anew, and moves the routine state and job markers. It never commits, so read the diff and commit it yourself.
+**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate`. The migration step `034-rename-asset-coordinator` renames the settings keys, signs the open callouts anew, and moves the routine state and job markers. `/lazy-core.migrate` commits each applied step on its own, so read that commit afterwards.
 
 ---
 
@@ -84,7 +83,7 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Likely cause**: A running job blocks the rename, and nothing is written in that case. `not-this-host` means the daemon runs on another machine, so its state and queued jobs did not move.
 
-**Fix**: For a running job, let the daemon finish it or cancel it with `/lazy-expert.cancel-job`, then run `/lazy-core.migrate` again. For `not-this-host`, commit and push the change, let the daemon's checkout pull it, then run `/lazy-core.migrate` there.
+**Fix**: For a running job, let the daemon finish it or cancel it with `/lazy-expert.cancel-job`, then run `/lazy-core.migrate` again. For `not-this-host`, push the migration's commit, let the daemon's checkout pull it, then run `/lazy-core.migrate` there.
 
 ---
 
@@ -120,21 +119,11 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ## `/lazy-spec.install` refuses to reconcile a routine, asking `merge-shipped` or `keep-local`
 
-**Symptom**: An install run stops on one routine (most often `lazy-spec.asset-coordinator-watch` or `lazy-spec.request-apply`) with a `RoutineConfigError`-driven question naming a shape conflict, offering `merge-shipped` or `keep-local`.
+**Symptom**: An install run stops on one routine (most often `lazy-spec.asset-coordinator-watch`) with a `RoutineConfigError`-driven question naming a shape conflict, offering `merge-shipped` or `keep-local`.
 
 **Likely cause**: Reconcile can rewrite individual managed keys, but it cannot merge across a genuine shape change — the recorded entry's `type` differs from what's shipped now, or it still carries an older shape (e.g. the `expert:` + `request:` pair where the shipped routine now uses `command:`). That only happens on a checkout whose routine was registered before a later plugin release changed the routine's shape.
 
 **Fix**: Pick `merge-shipped` to unregister the old entry and re-register the shipped shape, carrying your operator keys (schedule, branch, etc.) over from the removed entry — this is the normal choice. Pick `keep-local` only if you deliberately want to keep running the old shape; the conflict question resurfaces on every install run until you resolve it one way or the other. For `lazy-spec.asset-coordinator-watch` you can instead run `/lazy-routine.unregister lazy-spec.asset-coordinator-watch` and re-run `/lazy-spec.install`, which registers the shipped shape fresh.
-
----
-
-## The request review class has no writer for the request body
-
-**Symptom**: A request opens for review but nothing writes its body, and `/lazy-spec.install` earlier finished without naming an interpreter expert for the request class's `main` slot.
-
-**Likely cause**: No interpreter expert was registered under `experts` when install ran, so install left `main` out of the request class. The interpreter is the project's one `common.interpreter`, which `/lazy-experts.install` registers once for all products; an older install may instead have left a `<domain>.interpreter`, which the slot also accepts.
-
-**Fix**: Register the interpreter with `/lazy-experts.install`, then re-run `/lazy-spec.install`. On every run, when the class has no `main` and an interpreter is on record, install writes it in and reports `refreshed`.
 
 ---
 
@@ -148,16 +137,6 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ---
 
-## `/lazy-spec.install` reports `incoming-refused`
-
-**Symptom**: The install run reports `incoming-refused:<reason>` and does not register the `lazy-spec.request-incoming` routine. The rest of the install goes on.
-
-**Likely cause**: The incoming folder, where other repositories leave requests, could not be prepared. Most often the `spec.request_incoming_dir` setting names a refused place: the `requests/` folder itself, a folder around it, or a place in its archive.
-
-**Fix**: Read the reason. Point `spec.request_incoming_dir` at another place, or remove the setting to use the default `requests/.incoming` under the spec catalog, then re-run `/lazy-spec.install`.
-
----
-
 ## `/lazy-spec.install` reports a failed template sync
 
 **Symptom**: The install run reports a template as `failed`, or the template registry status as `collision` or `error`, with a message. The run goes on with the next step.
@@ -165,6 +144,36 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 **Likely cause**: The release plan template could not be copied into the project's templates or registered there, so a new `releases/plan.md` has no template to start from.
 
 **Fix**: Read the message the run reports, settle what it names, then re-run `/lazy-spec.install`.
+
+---
+
+## A request or upstream command answers that nothing was done
+
+**Symptom**: A routine or a command for requests or for the upstream mirror prints `nothing done, install or update the lazycortex-pilot plugin`. Commands such as `/lazy-spec.create-request` or `/lazy-spec.upstream-run` no longer exist.
+
+**Likely cause**: Requests and the upstream mirror now belong to the `lazycortex-pilot` plugin. A repository set up earlier still names the old commands in its settings, and they only work by handing over to that plugin.
+
+**Fix**: Install or update `lazycortex-pilot`, then run `/lazy-core.setup`. Its commands are `/lazy-pilot.create-request`, `/lazy-pilot.request-classify`, `/lazy-pilot.request-find-candidates` and `/lazy-pilot.upstream-run`. On a repository without that plugin, `/lazy-spec.install` reports `request-attachments: skipped-no-pilot`, which is expected.
+
+---
+
+## The `lazy-spec.request-incoming` routine fails after an update
+
+**Symptom**: The daemon reports a failing `lazy-spec.request-incoming` routine, or the settings still carry `spec.request_incoming_dir` and an empty `requests/.incoming` folder.
+
+**Likely cause**: The plugin no longer takes requests from an incoming folder, so the command that routine runs is gone.
+
+**Fix**: Run `/lazy-core.setup` or `/lazy-core.migrate`. The migration step `036-drop-request-incoming` removes the routine, the setting and the empty folder. A folder that still holds a file is left in place and named in the result. Requests and their archive are not touched.
+
+---
+
+## A document waits for review and no writer ever picks it up
+
+**Symptom**: A seeded or submitted document keeps its Waiting marker, and `/lazy-spec.install` reported fewer review classes than you expected.
+
+**Likely cause**: `/lazy-spec.install` leaves a review class out while the expert that writes that document is not registered. `/lazy-spec.product-config` writes no review class.
+
+**Fix**: Register the missing expert with `/lazy-experts.install`, then re-run `/lazy-spec.install`, which appends the missing class. For a reviewer of one product only, add a `<kind>@<key>` class with `/lazy-review.configure`.
 
 ---
 
@@ -178,25 +187,13 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ---
 
-## `/lazy-spec.product-config` aborts pointing at `lazycortex-experts`
-
-**Symptom**: The wizard reaches the expert-assignment step and aborts with a message saying a chosen expert name is not registered.
-
-**Likely cause**: The use-case-writer, designer, system-designer, architect, ui-designer, planner, developer, tester, data-writer, researcher, or editor persona you selected for one of the built-in review roles is not a key in the `experts` settings section. This happens when the persona has not been composed yet or the name was mistyped.
-
-**Fix**: Compose the missing persona via `lazycortex-experts` first, then re-run `/lazy-spec.product-config`. Do not type a free-form name that does not exist in the registry — the skill validates every name against `settings-get experts`.
-
----
-
 ## `/lazy-spec.product-config` does not ask about settings a nested product already has
 
-**Symptom**: You registered a product whose `spec_path` sits inside another product's folder, and the wizard skipped questions it asks for a top-level product (asset types, language, mode, review experts), recording them as `inherited`.
-
-`<specs-cli>` stands for the specs plugin's `bin/lazycortex-specs` file — the install path that `~/.claude/plugins/installed_plugins.json` records for the plugin, or `plugins/claude/lazycortex-specs/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
+**Symptom**: You registered a product whose `spec_path` sits inside another product's folder, and the wizard skipped questions it asks for a top-level product (asset types, language, mode), recording them as `inherited`.
 
 **Likely cause**: Products may nest, and the innermost product owns its tree. A `spec_path` under another product's `spec_path` is legal: the wizard resolves the ancestor chain and, for every step whose value the parent already carries, records `inherited` instead of asking. Nothing was skipped by mistake.
 
-**Fix**: If the inherited value is what you want, nothing to do. To give the nested product its own value, re-run `/lazy-spec.product-config` in edit mode on it and declare the value there; an own value wins over the inherited one. For review experts, declaring them generates the product's own review classes, which win over the ancestor's by depth.
+**Fix**: If the inherited value is what you want, nothing to do. To give the nested product its own value, re-run `/lazy-spec.product-config` in edit mode on it and declare the value there; an own value wins over the inherited one.
 
 ---
 
@@ -204,9 +201,9 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Symptom**: The wizard rejects the path at Step 2, saying the final path segment collides with a reserved name.
 
-**Likely cause**: The folder leaf of `spec_path` is one of the six names reserved for the product-root documents themselves — `vision`, `design`, `ui-design`, `tech`, `use-cases`, `decisions` — because the product's own folder-note shares that leaf's basename, which would collide with the like-named document sitting beside it at the product root (the same six names `/lazy-spec.audit` Check 0 refuses on an existing product). `ui-design` joined the reserved set once the plugin gained a product-level `ui-design.md` — the shared look for the whole product, above the per-asset `ui-design.md` documents.
+**Likely cause**: The folder leaf of `spec_path` is one of the eight names reserved for the product-root documents themselves: `vision`, `use-cases`, `design`, `ui-design`, `architecture`, `test-plan`, `tech`, `decisions`. The product's folder-note shares that leaf's basename, so it would collide with the like-named document at the product root.
 
-**Fix**: Choose a `spec_path` whose final segment isn't one of those six names, then re-run `/lazy-spec.product-config`.
+**Fix**: Choose a `spec_path` whose final segment isn't one of those eight names, then re-run `/lazy-spec.product-config`.
 
 ---
 
@@ -220,33 +217,33 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ---
 
-## `/lazy-spec.product-config` skips a declared type, leaving it with no review class
+## A release command refuses naming `release.manifest`
 
-**Symptom**: A project-declared asset type (added via `/lazy-spec.add-asset-type`) never gets its documents reviewed — no `[!question]` about it, but documents of that type sit outside the review loop indefinitely.
+**Symptom**: A release is refused with `release.manifest was renamed to release.version_files`, or `/lazy-spec.audit` FAILs the product for it.
 
-**Likely cause**: The type is declared `review: true`, but the operator never answered the `AskUserQuestion` that assigns its experts during a `/lazy-spec.product-config` run — the wizard emits no class for a type it has no expert answer for.
+**Likely cause**: The single-file setting `release.manifest` became the list `release.version_files`, and every release command refuses a product that still carries the old key.
 
-**Fix**: Re-run `/lazy-spec.product-config` and answer the expert-assignment question for that type when it appears, or declare the type `review: false` via `/lazy-spec.add-asset-type` if it genuinely should never be reviewed.
-
----
-
-## `/lazy-spec.product-config` aborts at Step 12 before writing review classes
-
-**Symptom**: After finishing the wizard — icon, experts, categories all answered — the skill aborts right before the review-class write, naming a dangling expert. No `products` or `review` settings are written.
-
-**Likely cause**: Immediately before the write, the skill re-checks every expert name the generated classes are about to carry — every `main` writer, every `validation`/`terminal` writer — against the registered experts one more time. This catches a case the earlier per-role questions don't — for example an expert removed from the registry between answering the wizard and reaching this step, or a reconciled class carrying an expert name that is no longer registered.
-
-**Fix**: Compose the missing persona via `lazycortex-experts`, then re-run `/lazy-spec.product-config`. Nothing was written on the abort, so there is no partial state to clean up.
+**Fix**: Run `/lazy-core.setup`. The migration step `037-release-version` renames the setting and keeps a product on its old numbering when the new one would give a lower version.
 
 ---
 
-## `/lazy-review.audit` reports FAIL after `/lazy-spec.product-config` writes review classes
+## A release or a build is refused: the version would be below the previous one
 
-**Symptom**: The final report includes an `audit: FAIL` line from `lazy-review.audit`, naming a schema violation in the generated classes.
+**Symptom**: A new release is not created, or a build does not start, with `version <X> would be below the product's previous version <Y>`.
 
-**Likely cause**: The expert re-verification immediately before the write (above) already rules out dangling expert names, so a post-write audit FAIL points at something else — a section-writer schema violation in the generated `experts.validation` / `experts.terminal` structure.
+**Likely cause**: A version is composed as `<first number>.<release number>.<build number>` by default, and it never goes down. The previous version is the higher of what the version files and the closed releases state.
 
-**Fix**: Read the audit output for the offending class and field, then re-run `/lazy-spec.product-config` — Step 12 regenerates the review classes fresh each time, so fixing the upstream cause (e.g. correcting a role assignment) resolves it on the next pass.
+**Fix**: Under the default numbering, re-run `/lazy-spec.product-config` in edit mode on the product and answer `delta` to the version numbering question, so the version follows the release's content. Under `delta`, raise the version files that are behind, or set a higher version on the release by a command.
+
+---
+
+## `/lazy-spec.audit` reports `no-version-file`
+
+**Symptom**: An INFO line says a product creates releases but names no `release.version_files`.
+
+**Likely cause**: The version of that product stands in the release note alone, and no build writes it into the product.
+
+**Fix**: If a file of the product states its version, re-run `/lazy-spec.product-config` and tick it at the version files question. Otherwise there is nothing to do.
 
 ---
 
@@ -262,11 +259,11 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ## `/lazy-spec.audit` reports a reserved product slug with no fix offered
 
-**Symptom**: Check 0 fails, naming the product folder leaf as `vision`, `design`, `ui-design`, `tech`, `use-cases`, or `decisions`, and the report names no repair verb for it.
+**Symptom**: Check 0 fails, naming the product folder leaf as `vision`, `use-cases`, `design`, `ui-design`, `architecture`, `test-plan`, `tech`, or `decisions`, and the report names no repair verb for it.
 
-**Likely cause**: The product folder's basename collides with the product-level `vision.md` / `design.md` / `ui-design.md` / `tech.md` / `use-cases.md` / `decisions.md` files that live at the product root — a structural naming conflict no verb resolves.
+**Likely cause**: The product folder's basename collides with a product-level document of the same name at the product root — a structural naming conflict no verb resolves.
 
-**Fix**: Rename the product's folder (and its `spec_path` entry via `/lazy-spec.product-config` edit mode) to a leaf that isn't `vision`, `design`, `ui-design`, `tech`, `use-cases`, or `decisions`, then re-run `/lazy-spec.audit`.
+**Fix**: Rename the product's folder (and its `spec_path` entry via `/lazy-spec.product-config` edit mode) to a leaf that isn't `vision`, `use-cases`, `design`, `ui-design`, `architecture`, `test-plan`, `tech`, or `decisions`, then re-run `/lazy-spec.audit`.
 
 ---
 
@@ -286,7 +283,7 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Likely cause**: `/lazy-spec.audit` is read-only in every invocation — it reports and stops, and it has no apply mode at all. Repair is a separate move you make.
 
-**Fix**: Run the route the report names beside each finding — `/lazy-spec.set-stage` for a stage/tag drift, `/lazy-spec.flip-gate` for a gate (`/lazy-spec.flip-gate <asset> spec_cancelled` for a cancelled asset with documents or reviews left behind), `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> note-set-key` / `note-drop-key` for a frontmatter key, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply` for a missing `spec_doc_type` / `spec_asset_type` / `wiki_pinned_topics` pin, a stage/tag mirror drift, level-note schema drift, a `spec_conflicted` mismatch, a `journal-frontmatter` finding on a release's build or test journal, or a `dangling-request-link` finding on a mirrored upstream unit, `/lazy-spec.sync-with-code` for a stale tech doc, `/lazy-spec.product-config` for a product or repo record, and `doctor --apply` also heals a `state-*` finding (see the entry on those below). Findings with no named verb are hand edits. `/lazy-core.doctor` runs this audit as one of its delegated checks and drives a fix/waive loop over the merged findings if you want one place to work through them.
+**Fix**: Run the route the report names beside each finding — `/lazy-spec.set-stage` for a stage/tag drift, `/lazy-spec.flip-gate` for a gate (`/lazy-spec.flip-gate <asset> spec_cancelled` for a cancelled asset with documents or reviews left behind), `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> note-set-key` / `note-drop-key` for a frontmatter key, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply` for a missing `spec_doc_type` / `spec_asset_type` / `wiki_pinned_topics` pin, a stage/tag mirror drift, level-note schema drift, a `spec_conflicted` mismatch, or a `journal-frontmatter` finding on a release's build or test journal, `/lazy-spec.sync-with-code` for a stale tech doc, `/lazy-spec.product-config` for a product or repo record, and `doctor --apply` also heals a `state-*` finding (see the entry on those below). `doctor --apply` also handles a `proposal-unmaterialized` finding. Findings with no named verb are hand edits. `/lazy-core.doctor` runs this audit as one of its delegated checks and drives a fix/waive loop over the merged findings if you want one place to work through them.
 
 ---
 
@@ -304,9 +301,39 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Symptom**: You resolved several findings, but a layout or body-shape one (a stray `docs/` subfolder, an old-shape note body, content outside the vault root) is still reported on the next run.
 
-**Likely cause**: No skill and no CLI verb moves or rewrites content to repair a layout or body-shape finding. These findings exist to tell you what to move; they are never repaired for you.
+**Likely cause**: No skill and no CLI verb moves or rewrites content that lies outside the vault root, a stray `docs/` subfolder or an old-shape note body. These findings tell you what to move. A folder beside its document and a finished bug or change out of its place are different: each has its own repair below.
 
 **Fix**: Resolve the finding by hand — move the files, rewrite the section — following the instruction the report gives for that specific finding, then re-run `/lazy-spec.audit` to confirm it clears.
+
+---
+
+## `/lazy-spec.audit` FAILs a folder beside a document of its name
+
+**Symptom**: A `folder-beside-document` finding reports a folder `<name>/` lying beside `<name>.md`.
+
+**Likely cause**: A document with further files is now a folder, and the document is that folder's note, `<name>/<name>.md`.
+
+**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> document-folder <doc>`. It prints the reason when the document has to stay for now, such as an open job or a file already in its place. After an update, `/lazy-core.setup` moves all such documents at once.
+
+---
+
+## A finished bug or change is not where you left it, or the audit reports `asset-place-mismatch`
+
+**Symptom**: A bug or change has left `bugs/<slug>/` or `changes/<slug>/`, or the audit FAILs one whose folder does not match its `spec_released` and `spec_cancelled`.
+
+**Likely cause**: A released one now lies in `released/<slug>/` and a cancelled one in `cancelled/<slug>/` under the same group folder, and a reopened one comes back. Links are rewritten with the move. A mismatch means the move could not be made yet, for example because of an open review or a running job, or has not run.
+
+**Fix**: For a moved asset there is nothing to do. For the finding, run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> runtime-gc`, which also runs daily. If another folder already holds the place, rename either one. For an older repository, run `/lazy-core.setup`.
+
+---
+
+## `/lazy-spec.audit` reports a file above its size limit
+
+**Symptom**: The audit WARNs `oversize`, or FAILs `size-waiver-invalid` or `oversize-unknown`.
+
+**Likely cause**: For `oversize`, a document grew past the limit its type declares. An invalid waiver is a `size-waiver` key with no reason, with no `max_bytes`, or on a document that can be split. `oversize-unknown` means the type's declared limit cannot be read.
+
+**Fix**: A document that can be split into parts needs nothing by hand: the coordinator starts the split when its next review opens. For any other document, put it under review with `/lazy-review.start`, where its author shortens it or says why it cannot be shorter. Remove or complete an invalid waiver, and correct the type declaration named by `oversize-unknown`.
 
 ---
 
@@ -346,7 +373,7 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Likely cause**: The note was written before these two sections existed. New releases group notes carry both, each with its tag, right after `# Coordinator rules`. The coordinator hands the two sections to the build and test jobs, so an old note without them has nowhere for you to put those rules, and the headings and tags are not yours to type by hand.
 
-**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate` — both apply the migration step `019-release-rule-sections`, which adds each missing section (a section already there is kept exactly as it is, and nothing else in the note changes). The verb never commits, so read the diff and commit it yourself. To preview the result first, run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> migrate-release-rules --check`: exit code 1 means every product's note already carries both sections.
+**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate` — both apply the migration step `019-release-rule-sections`, which adds each missing section (a section already there is kept exactly as it is, and nothing else in the note changes). The migration commits the step on its own. To preview the result first, run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> migrate-release-rules --check`: exit code 1 means every product's note already carries both sections.
 
 ---
 
@@ -366,7 +393,7 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Likely cause**: The plan was written before release plans carried an icon.
 
-**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate`. The migration step `035-release-plan-icon` adds the icon to the frontmatter of every plan that names none and leaves the plan's text as it is. It never commits, so read the diff and commit it yourself. If the step exits with code `2`, the catalog or a plan cannot be read; fix what standard error names and run it again.
+**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate`. The migration step `035-release-plan-icon` adds the icon to the frontmatter of every plan that names none and leaves the plan's text as it is. The migration commits the step on its own. If the step exits with code `2`, the catalog or a plan cannot be read; fix what standard error names and run it again.
 
 ---
 
@@ -392,11 +419,11 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ## `/lazy-spec.audit` warns about an unmaterialized asset proposal in an approved document
 
-**Symptom**: The report includes a WARN naming an `[!asset-proposal]` callout still present in a document that carries `review_result: approved` / `approved-with-concerns`, or in a report the acceptance cycle closed.
+**Symptom**: The report includes a WARN `proposal-unmaterialized`: an accepted document still holds an `[!asset-proposal]` callout its coordinator owes an action.
 
 **Likely cause**: The coordinator's materialization after acceptance never ran, or the proposal was added to the document after it was accepted. Until it runs, the proposed asset is never scaffolded and the callout is never replaced with a link.
 
-**Fix**: Wake the asset's coordinator with a `# Coordinator commands` line naming the proposal; it scaffolds, links, or reopens, and replaces the callout with a wikilink. Then re-run `/lazy-spec.audit` to confirm the WARN clears.
+**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply`, which wakes the asset's coordinator. A proposal in a system document of a product or of the catalog root is handled on the next wake of its level note; a `# Coordinator commands` line naming the proposal raises that wake.
 
 ---
 
@@ -452,11 +479,11 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ## A content asset's design is never picked up by the `content-design` review class
 
-**Symptom**: A content asset's `design.md` is reviewed by the wrong experts, or a fresh install or product wizard run leaves no review class for content designs.
+**Symptom**: A content asset's `design.md` is reviewed by the wrong experts, or a fresh install leaves no review class for content designs.
 
-**Likely cause**: Either the document still carries the old `design` type (see the previous entry), or the `content-design` class was never written to `review.classes` because `/lazy-spec.install` and `/lazy-spec.product-config` have not been re-run since the type shipped. The class needs a designer and an editor, and its validator is the data writer, so a missing persona also leaves it unassigned.
+**Likely cause**: Either the document still carries the old `design` type (see the previous entry), or the `content-design` class was never written to `review.classes` because `/lazy-spec.install` has not been re-run since the type shipped. The class needs a designer and an editor, and its validator is the data writer, so a missing persona also leaves it unassigned.
 
-**Fix**: Re-run `/lazy-spec.install`, which appends the `content-design` class when no existing entry carries it, then re-run `/lazy-spec.product-config` and answer the expert-assignment questions for the designer, data-writer, and editor roles. Fix any stale `spec_doc_type` the audit reports.
+**Fix**: Register the designer, data writer and editor with `/lazy-experts.install`, then re-run `/lazy-spec.install`, which appends the `content-design` class when no existing entry carries it. Fix any stale `spec_doc_type` the audit reports.
 
 ---
 
@@ -487,6 +514,16 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 **Likely cause**: An asset with that slug is already in the product.
 
 **Fix**: Pick another slug, or work the existing asset instead of creating a new one.
+
+---
+
+## `/lazy-spec.create-asset` ends `refused:logical` because of a finished asset or a reserved slug
+
+**Symptom**: The skill ends `refused:logical` with `is taken by a finished asset` or `is reserved for the folder of finished assets`.
+
+**Likely cause**: A released or cancelled bug or change already has that slug, or the slug is `released` or `cancelled`.
+
+**Fix**: Pick another slug. In the first case you can instead reopen the finished one.
 
 ---
 
@@ -580,105 +617,11 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ---
 
-## `/lazy-spec.create-request` aborts with nothing to capture
-
-**Symptom**: The skill aborts saying it has no idea to capture.
-
-**Likely cause**: You ran the skill without giving it a raw idea, and didn't supply one when the wizard asked.
-
-**Fix**: Re-invoke `/lazy-spec.create-request` and give it a sentence or two describing the idea before the wizard's clarifying questions run.
-
----
-
-## `/lazy-spec.create-request` finds no `requests/` folder
-
-**Symptom**: The vault-wide `requests/` inbox does not exist when you capture an idea.
-
-**Likely cause**: Nothing has created the inbox in this vault yet. Requests live in one vault-wide inbox, not in per-product folders.
-
-**Fix**: Create the `requests/` folder at the vault root and capture the idea again; the inbox is the only location the skill uses.
-
----
-
-## A folder request with attachments is never opened
-
-**Symptom**: You put a request in `requests/<name>/` with its files, and it never gets frontmatter or a review. `/lazy-spec.audit` may stay silent about it.
-
-**Likely cause**: The settings were written by an earlier version that knew only single-file requests. The `lazy-spec.request-open` and `lazy-spec.request-apply` routines and the `request` review class then never match a folder request. The other possibility is the folder's shape: the note must be named after the folder, `requests/<name>/<name>.md` (see the next entry).
-
-**Fix**: Run `/lazy-core.setup` or `/lazy-core.migrate`, which apply the migration step `032-request-folders`. It adds the folder form to the routines and review classes and never commits, so read the diff and commit it.
-
----
-
-## `/lazy-spec.audit` reports a request folder without its note, or one name taken twice
-
-**Symptom**: The audit WARNs that a folder in `requests/` holds no `<name>.md`, or FAILs a name held by both `requests/<name>.md` and `requests/<name>/<name>.md`.
-
-**Likely cause**: A folder request is read only through the note that carries the folder's name, so a differently named note is never opened as a request. A request name has to be unique across the file form and the folder form.
-
-**Fix**: For the WARN, name the note after its folder. For the FAIL, rename one of the two requests. These are your own files, so rename them yourself, then re-run `/lazy-spec.audit`.
-
----
-
-## A request delivered from another repository never appears in `requests/`
-
-**Symptom**: Another repository left a folder in the incoming folder, and no new request shows up. The folder may still sit there, may have moved to `_quarantine/errors/` inside the incoming folder, or may be gone.
-
-**Likely cause**: It depends on where the folder is.
-
-1. It still sits in the incoming folder. It does not yet match its `.folder-manifest.json`, or it supplements a request that itself still waits there, or the `lazy-spec.request-incoming` routine is not registered.
-2. It is in `_quarantine/errors/`. The delivery could not be taken, and an incident carries the reason. Examples are a missing note `<name>/<name>.md`, no `request_id` in its frontmatter, an unknown `request_supplement_to`, a supplement to a single-file request, or a file that git ignores.
-3. It is gone. The catalog already holds that `request_id`, so nothing is created. A supplement to a request not applied yet creates no new request either: its files land in a subfolder of that request.
-
-**Fix**: For a waiting folder, have the sender finish the delivery, writing the manifest last, or run `/lazy-spec.install` to register the routine. For a quarantined folder, fix what the incident names and move the folder back into the incoming folder, or delete it. Either move closes the incident. For a repeated delivery there is nothing to do.
-
----
-
-## `/lazy-spec.audit` reports a problem with the incoming folder
-
-**Symptom**: The audit reports a FAIL or a WARN about the incoming folder: it is missing, git does not ignore it, it sits in a refused place, or its routine watches another folder.
-
-**Likely cause**: Install has not run since the incoming folder appeared, or `spec.request_incoming_dir` changed afterwards. A folder inside the repository that git does not ignore is a FAIL, because the first delivery would halt the runtime.
-
-**Fix**: Run `/lazy-spec.install`, which creates the folder, adds it to `.gitignore` when needed, and points the routine at it. For a refused place, change or remove `spec.request_incoming_dir` first.
-
----
-
-## An applied request is no longer in `requests/`
-
-**Symptom**: After a request is applied, accepted or rejected, it has left `requests/`. Its name may also differ, for example with a `-2` suffix.
-
-**Likely cause**: This is by design. Applying a request moves it to `requests/archive/`, a folder request with everything in it. It takes the name from the routing decision's `request name=<slug>` line when there is one, and a name already held in the archive gets the first free numeric suffix. Links to the request are rewritten in the same commit.
-
-**Fix**: Nothing to do. Look in `requests/archive/`. Nothing processes the archive again.
-
----
-
-## Requests applied before the update still lie in `requests/`
-
-**Symptom**: Accepted or rejected requests sit beside open ones in `requests/`, and apply never returns to them.
-
-**Likely cause**: An earlier version applied them in place, before the archive existed.
-
-**Fix**: Run `/lazy-core.setup` or `/lazy-core.migrate`, which apply the migration step `033-request-archive`. It moves each applied request into `requests/archive/` and rewrites the links to it. A draft, and an applied request you put back under review, stay where they are. The step never commits, so read the diff and commit it.
-
----
-
-## `/lazy-spec.request-classify` stops or returns `unknown`
-
-**Symptom**: Classification aborts naming a file path, or answers `unknown`.
-
-**Likely cause**: Three cases. A file path was given that does not exist, and the skill deliberately does not fall back to an empty body. The request body has no readable content after the frontmatter, which yields `unknown` so the caller asks for content. Or the project settings are unreadable or missing, in which case the skill falls back to the shipped asset types (`feature`, `change`, `bug`, `content`, `research`) plus the closed meta classes and still answers.
-
-**Fix**: Correct the path, add real content to the request body, or restore the project settings (re-run `/lazy-spec.install`) so project-declared asset types take part in classification.
-
----
-
 ## `/lazy-spec.record-decision` refuses to record, supersede, obsolete, or promote a decision
 
 **Symptom**: The `decide` primitive refuses with one of: `no such record: D-NNN`, `no such doc`, or `spec_role '<x>' is not a living doc`.
 
-**Likely cause**: The first two are a mismatched target — the id you gave `supersede` or `obsolete` doesn't exist in that file's `## D-NNN` headings, or the path you gave `promote` doesn't exist at all. The third means you pointed `promote` at a document whose role isn't `design` / `bug` / `tech` / `architecture` — a plan never promotes (a plan only decomposes decisions already accepted elsewhere) and a report never promotes (it carries decision-candidates, not decisions).
+**Likely cause**: The first two are a mismatched target — the id you gave `supersede` or `obsolete` doesn't exist in that file's `## D-NNN` headings, or the path you gave `promote` doesn't exist at all. The third means you pointed `promote` at a document whose role isn't `vision` / `design` / `bug` / `tech` / `architecture` — a plan never promotes (a plan only decomposes decisions already accepted elsewhere) and a report never promotes (it carries decision-candidates, not decisions).
 
 **Fix**: Re-check the id against the file's own headings, or the path itself, for the first two. For the third, put the decision statement in the correct living doc and promote from there — never force a promote against a plan or a report.
 
@@ -736,11 +679,11 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ## `/lazy-spec.flip-gate` refuses to cancel or restore a release
 
-**Symptom**: The cancel is refused because the release is published, or either direction is refused because the release sits under `releases/archive/`; or the un-cancel is refused because another release of the same owner is open.
+**Symptom**: The cancel is refused because the release is already closed, or either direction is refused because the release sits under `releases/archive/`; or the un-cancel is refused because another release of the same owner is open.
 
-**Likely cause**: A published release is frozen and an archived one is closed history. Only one release is open per product at a time, so a cancelled release cannot be reopened beside another open one.
+**Likely cause**: A closed release is frozen and an archived one is finished history. Only one release is open per product at a time, so a cancelled release cannot be reopened beside another open one.
 
-**Fix**: For a published or archived release there is nothing to cancel or restore — changes go into the next release. For the open-release conflict, cancel or publish the open release first, then un-cancel.
+**Fix**: For a closed or archived release there is nothing to cancel or restore — changes go into the next release. For the open-release conflict, cancel or close the open release first, then un-cancel.
 
 ---
 
@@ -764,9 +707,19 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ---
 
+## Ticking `Publish` on a release does nothing
+
+**Symptom**: A release note's `# Gates` still shows a `Publish` row, and ticking it starts nothing.
+
+**Likely cause**: The row that closes a release is now `Close release`. A note that hung the old row before the update keeps it.
+
+**Fix**: Run `/lazy-core.setup` or `/lazy-core.migrate`. The migration step `040-release-close-row` renames the row and keeps its tick, so the coordinator then acts on a ticked one.
+
+---
+
 ## `/lazy-spec.drive` refuses to start: a daemon is live
 
-**Symptom**: The skill refuses immediately with `refused-daemon-live`, naming a signal (a running process, a launchd job, or a recent runtime log) that means the runtime daemon could still act on this checkout.
+**Symptom**: The skill refuses immediately with `refused-daemon-live`, naming a signal (a running process, the daemon's system unit, or a recent runtime log) that means the runtime daemon could still act on this checkout.
 
 **Likely cause**: `/lazy-spec.drive` drives one asset through its ladder by hand, in the same session, with no daemon in the loop — running it while the daemon is also live risks a job being dispatched twice, once by the daemon and once by the drive session, and the daemon's clean-tree invariant would conflict with the drive session's own uncommitted state.
 
@@ -904,6 +857,16 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ---
 
+## `/lazy-spec.set-stage` refuses to move a cancelled document
+
+**Symptom**: A document at `cancelled` cannot be moved to the stage you asked for.
+
+**Likely cause**: `draft` is the only stage you can set on a cancelled document by hand.
+
+**Fix**: Set it to `draft` first, then move it on. If the whole asset was cancelled, restore it with `/lazy-spec.flip-gate <asset> spec_cancelled --off` instead.
+
+---
+
 ## `/lazy-spec.set-stage` refuses: `--restamp` is valid only with `approved`
 
 **Symptom**: The skill refuses, saying `--restamp` is valid only with `approved`.
@@ -948,7 +911,7 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Symptom**: Commits objectively implementing an open release's included assets are on the default branch, but the sync wizard never surfaces a `spec_develop_done` proposal for the release.
 
-**Likely cause**: `spec_plan_done` doesn't read `true` yet. The skill checks this itself before proposing (`/lazy-spec.flip-gate` no longer double-checks a gate's readiness on its own — see "I flipped a gate out of order" above), so an unmet plan gate silently withholds the proposal rather than surfacing one that would land wrong. A design-only asset never gets this proposal: it has no `spec_develop_done` of its own, and a design-only asset whose code already works is marked done by the sync itself (see the entry on created documents above).
+**Likely cause**: `spec_plan_done` doesn't read `true` yet. The skill checks this itself before proposing (`/lazy-spec.flip-gate` no longer double-checks a gate's readiness on its own — see "I flipped a gate out of order" above), so an unmet plan gate silently withholds the proposal rather than surfacing one that would land wrong. A design-only asset never gets this proposal: it has no `spec_develop_done` of its own, and a design-only asset whose code already works is marked done by the sync itself (see the entry on created documents below).
 
 **Fix**: Settle the release's plan — the build's architecture revision must be settled, and the release's `code-plan.md` must reach `spec_stage: approved` or `cancelled`, or the owner's `# Coordinator rules` must waive the code plan. A missing `code-plan.md` does not settle the plan on its own; without that waiver the gate stays open (and `/lazy-spec.audit` reports a true `spec_plan_done` over an absent code plan as a FAIL). Then flip the release's `spec_plan_done` yourself via `/lazy-spec.flip-gate`, or let `spec.asset-coordinator` derive and flip it on its next wake. Re-run `/lazy-spec.sync-with-code` afterward.
 
@@ -978,9 +941,9 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 **Symptom**: After a sync run, an asset the run created (or a document it created inside an asset) exists, but no coordinator wake or review picks it up, and the asset's documents read `approved` while its note reads `spec_design_done: true`, `spec_released: true` and `spec_state: done`.
 
-**Likely cause**: This is by design. Every document the run creates is written at `spec_stage: draft`, and because its code already exists, the run then marks the new asset done: its stage-bearing documents move to `approved` (a `cancelled` one stays), `spec_design_done` and `spec_released` close, the asset's `# History` records `lazy-spec.sync-with-code · released: the code implements this asset` in place of a release tag, and `spec_state` reads `done`. No release, version or tag is created. An asset the scan reports as `[PARTIAL]` (only part of what its documents describe works), a cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are not marked; they keep the statuses they had (the run gives a note-less folder its status note and then comes back to mark it or record why it stays). Editing an existing document never changes its stage until its asset is marked.
+**Likely cause**: This is by design. Every document the run creates is written at `spec_stage: draft`, and because its code already exists, the run then marks the new asset done: its stage-bearing documents move to `approved` (a `cancelled` one stays), `spec_design_done` and `spec_released` close, the asset's `# History` records, in place of a release tag, a fixed line in the note's language saying that the code implements the asset, and `spec_state` reads `done`. No release, version or tag is created. An asset the scan reports as `[PARTIAL]` (only part of what its documents describe works), a cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are not marked; they keep the statuses they had (the run gives a note-less folder its status note and then comes back to mark it or record why it stays). Editing an existing document never changes its stage until its asset is marked.
 
-**Fix**: Nothing to do for a `[DONE]` asset. For a `[PARTIAL]` asset, finish the code and run `/lazy-spec.sync-with-code` again. If a document could not be approved, the run reports the verb's `reason` and leaves that asset's gates alone; settle the reason (see the `/lazy-spec.set-stage` entries) and sync again.
+**Fix**: Nothing to do for a `[DONE]` asset. A finished bug or change moves to `released/` once you have committed the run. For a `[PARTIAL]` asset, finish the code and run `/lazy-spec.sync-with-code` again. If a document could not be approved, the run reports the verb's `reason` and leaves that asset's gates alone; settle the reason (see the `/lazy-spec.set-stage` entries) and sync again.
 
 ---
 
@@ -1034,56 +997,6 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 
 ---
 
-## `/lazy-spec.upstream-run` returns every count as `0`
-
-**Symptom**: The manual pass runs but reports zero mirrored, zero detected, zero of everything.
-
-**Likely cause**: No `<repo-key>` entry exists yet under `spec.upstream` in `lazy.settings.json`, or a configured mount's `units` glob matches nothing in the source's current tree.
-
-**Fix**: Add a source entry for the upstream repo (see the plugin's upstream configuration reference), or widen the mount's `units` glob so it actually matches files in the source tree.
-
----
-
-## `/lazy-spec.upstream-run` reports an entry in `errors`
-
-**Symptom**: The pass completes, but one source shows up under `errors` in the result.
-
-**Likely cause**: That source's `url` or `branch` was unreachable, or an existing local clone's `origin` no longer matches the configured `url` — a clone is never re-pointed automatically once it drifts from config.
-
-**Fix**: Fix connectivity to the unreachable source, or reconcile the clone's remote by hand (`git remote set-url origin <url>` inside the clone) to match what's configured. Every other configured source still ran normally in the same pass.
-
----
-
-## `/lazy-spec.upstream-run` exits `1` and names `writes_failed`
-
-**Symptom**: The pass exits `1` and its summary names `writes_failed`, with a message under `errors`.
-
-**Likely cause**: The `upstream/` folder's own note (`root-note`) or the resume position (`cursor`) could not be written — usually a read-only or full disk.
-
-**Fix**: Free the path and run the pass again. The note is seeded on the next run; until the cursor is written, every pass starts from the same unit.
-
----
-
-## `/lazy-spec.upstream-run` exits `1` and names `units_failed` or `sources_failed`
-
-**Symptom**: The pass exits `1` and its summary names `units_failed` or `sources_failed`.
-
-**Likely cause**: One unit or one source raised an error; its message under `errors` names it. The other units and sources were still handled in the same pass.
-
-**Fix**: Read the named message and fix its cause. The next pass retries the failed unit or source on its own.
-
----
-
-## `/lazy-spec.upstream-run` shows a unit stuck at `new` with no checkbox
-
-**Symptom**: A mirrored upstream unit stays marked `new` indefinitely and never grows a launch checkbox to act on.
-
-**Likely cause**: The unit's mirrored root note (`source/<unit>.md`) is a status note without `spec_released: true` — a deliberate gate that withholds the checkbox until the upstream asset is published.
-
-**Fix**: Check the unit's own folder-note `# Actions` section for the actual state. Nothing to do until the upstream asset is published; this is expected gating, not a stuck run.
-
----
-
 ## `/lazy-spec.resolve-dependency` refuses with a malformed dependency entry
 
 **Symptom**: The primitive refuses, naming a dependency entry that lacks a required key.
@@ -1121,66 +1034,6 @@ surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 **Likely cause**: A product-relative path (e.g. a bare `csv-export`, or `bugs/crash`) is ambiguous on its own — the same path can exist under more than one product.
 
 **Fix**: Pass the product key alongside the anchor, or give the full vault-relative path instead (e.g. `Server/products/api/csv-export`).
-
----
-
-## `/lazy-spec.request-find-candidates` refuses when the request's class is unknown
-
-**Symptom**: The candidate search refuses, saying the request hasn't been classified yet.
-
-**Likely cause**: Classification runs before candidate search in the request-routing flow — an `unknown` class means that step hasn't settled.
-
-**Fix**: Let the routing pass classify the request first, then let candidate search run again on the classified request.
-
----
-
-## `/lazy-spec.request-find-candidates` refuses naming an unregistered product
-
-**Symptom**: The candidate search refuses, naming a product key that isn't registered, alongside the list of products that are.
-
-**Likely cause**: The request names (or was tagged with) a product compound-key that has no record in `lazy.settings.json[products]` — a typo, or a product nobody has registered yet.
-
-**Fix**: Register the product via `/lazy-spec.product-config` if it genuinely doesn't exist yet, or correct the product reference on the request, then let the routing pass search candidates again.
-
----
-
-## A request's apply pass fails: attach target doesn't resolve to a folder-note
-
-**Symptom**: Once you confirm the routing, the request stays at its pre-apply state and the apply worker's error names an attach target that "does not resolve to a folder-note".
-
-**Likely cause**: The routing decision's `attach <path>` line names a repo-relative path that either doesn't exist or is neither a `<slug>/<slug>.md` folder-note nor a system document of a level — `vision.md`, `design.md` or `tech.md` at the content root or a product root, or `use-cases.md` / `ui-design.md` at a product root, which apply stamps directly — a stale or hand-typed path in the `routing-decision` block.
-
-**Fix**: Edit the `routing-decision` block in the request's `# Routing` section to the correct folder-note or system-document path, then re-confirm the routing.
-
----
-
-## The routing offers both attach and change for the same asset
-
-**Symptom**: The routing `[!question]` on a request's `# Routing` section lists two options for one existing asset — attach the request to it, or spawn a change that names it via `targets=` — and an apply run that once refused an attach to an implemented feature no longer does.
-
-**Likely cause**: This is the intended behaviour. Whether a request revises an existing asset's own documents or travels through a separate change asset is your decision, not the routing coordinator's, so the question offers both for every existing asset the request would modify; the coordinator may only say which one it recommends. Implementation lives in the product's release, never in the asset, so apply no longer refuses an attach because of implementation signals.
-
-**Fix**: Tick the option you want for each asset — `attach` to have the asset's own documents revised (the documents its `drop=` names are deleted, the design is reviewed again, and no gate is flipped), or the change-spawn to leave them as they are until the change's design cascades into them. See [requests](requests.md).
-
----
-
-## A request's apply pass refuses: attach target is halted
-
-**Symptom**: The apply worker refuses, saying the attach target is halted and automation is refused until an operator resolves it.
-
-**Likely cause**: The target asset carries `spec_halted: true` from an earlier, unrelated failure (a dead job, an import drift, …) — every automated action on a halted asset is refused until a human clears it.
-
-**Fix**: Resolve whatever halted the asset first (see its `# Gates` `[!failure]` callout for the reason), then re-confirm the routing once the asset is no longer halted.
-
----
-
-## A request's apply pass refuses: attach target is cancelled
-
-**Symptom**: The apply worker refuses the attach because the target asset is cancelled.
-
-**Likely cause**: A cancelled asset takes no new requests.
-
-**Fix**: Either restore the asset with `/lazy-spec.flip-gate <asset> spec_cancelled --off` and confirm the routing again, or edit the `routing-decision` block in the request's `# Routing` section to name a different target.
 
 ---
 

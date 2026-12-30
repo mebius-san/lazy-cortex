@@ -3,9 +3,10 @@
 // eslint.config.mjs, never this copy: the next install run replaces it.
 //
 // The rules encode the formatting and language rules of lazy-js.coding-guidelines.md that a linter can prove.
-// The line length limit, blank-line counts (the blank lines after the imports among them), separator lines,
-// the placement of braces, the wrapping shape of a signature and the comment rules belong to the jscf phase of
-// chk-js and are deliberately absent here, so no finding is reported twice.
+// The line length limit, the exact blank-line counts (the blank lines after the imports among them), separator
+// lines, the placement of braces, the wrapping shape of a signature and the comment rules belong to the jscf
+// phase of chk-js and are deliberately absent here. Two subjects are checked by both phases, so one place in the
+// code can be reported twice: indentation, and a run of blank lines longer than MAX_BLANK_LINES.
 
 import stylistic from "@stylistic/eslint-plugin";
 import globals from "globals";

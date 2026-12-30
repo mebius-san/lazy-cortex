@@ -81,7 +81,7 @@ Outcome: `collected`.
 
 ## Phase 4 — Collect exclude_paths
 
-**A spec catalog's excludes are not asked.** When the settings loaded in Phase 1 carry a `spec` section and one of this scope's `paths` globs starts with `<spec.vault_root>/` (default `specs`), skip the question: print one line — *"scope `<id>` covers the spec catalog; its excludes (request inbox, plan and report working papers) are seeded by `/lazy-spec.install`, nothing to collect here"* — hold the current `exclude_paths` unchanged (new mode: no key) and state outcome `derived`.
+**A spec catalog's excludes are not asked.** When the settings loaded in Phase 1 carry a `spec` section and one of this scope's `paths` globs starts with `<spec.vault_root>/` (default `specs`), skip the question: print one line — *"scope `<id>` covers the spec catalog; its excludes (plan and report working papers) are seeded by `/lazy-spec.install`, nothing to collect here"* — hold the current `exclude_paths` unchanged (new mode: no key) and state outcome `derived`.
 
 Otherwise ask. The `Found` line lists only what is on record; never propose candidate globs derived from reading the tree — an operator who accepts an invented exclusion silently drops nodes from the wiki.
 
@@ -134,7 +134,7 @@ Outcome: `derived` (new mode) / `collected` (edit mode).
 
 ## Phase 7 — Collect filter
 
-The per-scope `filter` excludes a node from the wiki on the fly (the node is not curated, not indexed, not linked while it matches). Two sub-filters: `frontmatter` — the common case is standing down on documents currently under review; `folder_note` — a note named after its own folder (`sync/sync.md`) renders as the folder itself under the folder-notes convention, so it is a structural navigation node, not a document to curate.
+The per-scope `filter` excludes a node from the wiki on the fly (the node is not curated, not indexed, not linked while it matches). Two sub-filters: `frontmatter` — the common case is standing down on documents currently under review; `folder_note` — a note named after its own folder (`sync/sync.md`) renders as the folder itself under the folder-notes convention, so it is a structural navigation node, not a document to curate. A spec document that lies in a folder of its own name with its attachments (`design/design.md`, `spec_doc_type` in the frontmatter) is a document, never a folder note: the predicate keeps it.
 
 `folder_note: false` is not asked — it is the structural default for every scope. Seed it whenever the key is absent (new scope, or an edit-mode scope whose filter predates it); never overwrite an operator's explicit `true`, which selects folder notes exclusively.
 
@@ -446,7 +446,7 @@ Outcome: `derived` (new mode) / `kept` (edit mode) + `dictionary-<created|alread
 
 Seed the array with every build-journal glob, and show them as the default — the dictionary directory needs no entry, since a term file is never a term source:
 
-- `**/code-report.md`, `**/test-report.md` — the release build journals, appended dozens of times per implementation, setting no terminology. When a product declares its own reviewed document type `append_only: true` under `products[<key>].doc_types`, offer its glob in the same seed; a stage-bearing report such as the `research` type's `research-report` is content and is never offered for exclusion.
+- `**/code-report.md`, `**/test-report.md` — the release build journals, appended dozens of times per implementation, setting no terminology. The parts of a split report follow the report: the glob that excludes it excludes them. When a product declares its own reviewed document type `append_only: true` under `products[<key>].doc_types`, offer its glob in the same seed; a stage-bearing report such as the `research` type's `research-report` is content and is never offered for exclusion.
 
 Add `<upstream-mirror-glob>/**` to the seed when the repo carries an upstream mirror tree whose files fall under the collected `paths` — mirrored foreign markdown would otherwise fill the dictionary with another studio's vocabulary, and the audit would then report term repairs against mirrors that must not be edited.
 

@@ -1,29 +1,30 @@
 ---
 chapter_type: walkthrough
 summary: "Register a dot-namespaced periodic routine with the runtime daemon and remove it cleanly when it is no longer needed."
-last_regen: 2026-12-20
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How registration and pickup flow"
-  request: "Sequence diagram showing the user running /lazy-routine.register, the skill writing lazy.settings.json, the daemon picking up the new routine on its next cycle without restart, and the user later running /lazy-routine.unregister to remove it. Include the built-in protection check for lazy-expert.pump."
+  request: "Sequence diagram showing the user running /lazy-routine.register, the skill writing the routine to a settings file (the shared lazy.settings.json for an expert routine or a plugin-declared command, the local lazy.settings.local.json for any other command), the daemon reading the routines on its next pass without restart and dispatching the new one, and the user later running /lazy-routine.unregister, which removes it from both files. The daemon performs no protection check when it dispatches. The only protection is at removal: the removal command refuses the built-in routines lazy-expert.pump and lazy-runtime.doctor, with or without --force."
 source_skills:
   - lazy-routine.register
   - lazy-routine.unregister
-source_sha: af2cec610e67efd656786250852436704318a125
-surface_sha: 1b42b134ebdec06d0717fc1210e09407546f401c680f43815dc80cc7edeb8ebe
+source_sha: f20de49f0dbc27a2ad1ab8c23ac1963199dcf037
+surface_sha: a79ad7548384574ca5b5e3600438cfc491b1f0495c209179bf4d490be641f7da
+code_sha: 9be491afd777a1a35dd22d09e49d7f35673eb3a51579efc4c45b1f6f887213e8
 ---
 # Register a periodic routine with the runtime daemon
 
-The runtime daemon runs registered plugin routines in serial order on a schedule you control — no two routines ever contend over the working tree or git state. This walkthrough covers the full round-trip: add a routine for your plugin, confirm the daemon picks it up on its next cycle without a restart, and remove it cleanly when the work is done. The two skills are `/lazy-routine.register` (a type-aware wizard that validates and writes to `lazy.settings.json`) and `/lazy-routine.unregister` (an idempotent removal that protects the built-in `lazy-expert.pump` and `lazy-runtime.doctor` routines from accidental deletion).
+The runtime daemon runs registered routines in serial order on a schedule you control — no two routines ever contend over the working tree or git state. This walkthrough covers the full round-trip: add a routine, confirm the daemon picks it up on its next cycle without a restart, and remove it cleanly when the work is done. The two skills are `/lazy-routine.register` (a type-aware wizard that validates and writes the routine to your project's settings) and `/lazy-routine.unregister` (an idempotent removal that refuses to delete the built-in `lazy-expert.pump` and `lazy-runtime.doctor` routines).
 
 ## Outcome
 
-After this walkthrough you know how to register any of the five routine types, verify the daemon picks the new routine up without a restart, and remove it cleanly. At the end of the register path the routine's name appears in the `routines` map in `.claude/lazy.settings.json` and the daemon is scheduling it automatically. At the end of the unregister path the entry is gone and the daemon skips it from the next cycle forward.
+After this walkthrough you know how to register any of the five routine types, verify the daemon picks the new routine up without a restart, and remove it cleanly. At the end of the register path the routine's name appears in the `routines` section of one of two settings files, and the daemon is scheduling it automatically. At the end of the unregister path the entry is gone and the daemon skips it from the next cycle forward.
 
 ## What you need
 
-- `lazycortex-core` installed in the project with the expert runtime enabled (`/lazy-core.install` complete, then `/lazy-core.daemon-setup` so a background daemon drives this checkout).
+- `lazycortex-core` installed in the project with the expert runtime enabled (`/lazy-core.install` complete, then `/lazy-core.daemon-setup` so a background daemon drives this checkout). Without a daemon you can still run routines by hand with `/lazy-runtime.tick`.
 - `.claude/lazy.settings.json` already bootstrapped and writable — re-run `/lazy-core.install` if it is absent.
-- A dot-namespaced routine name in `<plugin>.<verb>` form (e.g. `lazy-review.tick`, `acme-lint.sweep`). A third `.<scope>` segment is allowed for a routine registered once per scope (e.g. `lazy-wiki.mirror-sync.<scope-id>`).
+- A dot-namespaced routine name in `<plugin>.<verb>` form (e.g. `lazy-review.tick`, `acme-lint.sweep`). A third `.<scope>` segment is allowed for a routine registered once per scope (e.g. `lazy-wiki.mirror-sync.<scope-id>`). For a routine of your own, the first part is a word for what the routine is about (e.g. `notes.backup`), never something starting with `lazy-`.
 - For `inbox`-type routines: the inbox directory should be gitignored — the wizard checks and offers to add it if not.
 
 ## The journey
@@ -34,22 +35,37 @@ Before running the wizard, decide which of the five types matches what your rout
 
 Every type also takes one of two dispatch shapes:
 
-- `command` — spawn a subprocess on each fire, with PID-based dedup for per-item types so a slow consumer is not re-spawned for the same item.
-- `expert` + `request` — dispatch one job to a named expert via the expert-runtime queue.
+- `command` — run a program on each fire. Use it when the work is always the same steps.
+- `expert` + `request` — dispatch a job to a named expert via the expert-runtime queue. Use it when the work needs reading and judgement.
 
 The validator enforces exactly-one of the two dispatch shapes. Choose the type, then you will be asked for the type-specific fields followed by the dispatch shape question.
 
-- **subprocess** — fire on a fixed interval (e.g. every 300 seconds). Required: `interval_sec`. Optional: `timeout_sec` (caps how long a spawned command may run). Good for lint sweeps, data refreshes, and any periodic invocation.
-- **inbox** — watch a directory and fire once per file found. With `expert + request` the file's path is passed to the expert (`{file}` template + `dedup_key`) — the inbox stays the single source of truth. A succeeded job drains its input on the next tick; a failed job is left parked as a dead letter, and its dedup key blocks re-dispatch until you clear it. When the expert reports the reserved `deferred` outcome instead — work it cannot finish until something outside the runtime changes — the bundle is parked the same way, but ages out on its own: once it has waited `deferred_retry_sec`, the next tick offers the same untouched file back to the queue, no manual triage needed. With `command`, the file stays in the inbox until the consumer command moves or deletes it. Required: `inbox_dir`, `interval_sec`. Optional: `deferred_retry_sec` (seconds a deferred bundle stays parked before retry; default one day), `timeout_sec`.
-- **schedule** — fire once per cron boundary (5-field cron expression). Required: `cron`. Use when wall-clock timing matters more than a fixed cadence.
-- **git** — watch local HEAD for new commits, new files, changed files, deleted files, or renamed files; fire once per item. Required: `watch`, `interval_sec`. The `branch` and `remote` fields are vestigial — the watch always targets local HEAD regardless of their values, and remote sync is the daemon's own job. The wizard may surface them for schema compatibility; leave them blank or skip them. `repo_dir` defaults to `.` — change it only when the routine should watch a different checkout than the one the daemon runs in. Optional: `filter` (the same composite frontmatter block `md-scan` takes, for watched paths worth narrowing by frontmatter), `path_filter` (a git pathspec narrowing the watch before any item exists — one pattern or a list, exclude magic such as `:(exclude)<glob>` included), `watch_runtime_trees` (default false; true lets the watch see the runtime's own tracked trees, which are otherwise subtracted from every watch), `pair_renames` (default false; true makes a `new_files`, `changed_files`, or `deleted_files` watch drop renamed files instead of seeing each as a deletion plus an addition — for a routine family that handles renames through its own `renamed_files` routine), `group` (the unit of work, default `"all"` — every changed path of a tick is folded into one run carrying `dir: "."` and the `paths` list, for `command` and `expert` routines alike; `"file"` fires once per changed file, `"dir"` once per parent directory, and a list of directory globs once per matched directory, the deepest matching glob winning). A commit whose message ends with the git trailer `Lazy-Watch: skip` never produces an item for any `git` routine, regardless of `watch` mode or `group` setting — its changes are dropped, a path it last touched is re-attributed to the newest ordinary commit that changed it the same way, and the watch cursor still advances past it. Use the trailer on your own commits (a comment sweep, a formatting pass, a mechanical rename) when no `git` routine should react to them.
-- **md-scan** — scan markdown files matching vault-relative globs, filter by frontmatter values, and fire once per match. Files are edited in place by the consumer — no move. Required: `paths` (list of globs), `interval_sec`. A plain glob (e.g. `requests/*.md`) matches only direct children of that directory; a glob containing `**` (e.g. `requests/**/*.md`) matches recursively across any number of nested directories, including zero — use it for a coarse scope-root sieve and let the `filter` narrow it down. Optional: `filter` (composite filter block, e.g. `{"frontmatter": {"key": {"in": [...], "not_in": [...]}}}`) — a `null` value in the `in` list matches files where the key is absent or explicitly null, which is useful for picking up files that have never been processed; an absent `filter` matches all files. Also optional: `timeout_sec`.
+A `command` is a list: the program first, then each argument as a separate string. The program is a full path, a `~/` path, a name on `PATH`, or the name of an installed plugin. A path relative to the checkout is refused. It is not a shell line, so `|`, `>`, `&&`, `*` and `$NAME` have to live in a script that you name instead. Keep your own scripts outside the project, because an expert's job can rewrite files inside it.
 
-Three fields apply to every type, asked after the type-specific fields and the dispatch shape:
+- **subprocess** — fire on a fixed interval (e.g. every 300 seconds). Required: `interval_sec`. Optional: `timeout_sec` (caps how long a spawned command may run; 300 seconds when absent). Good for lint sweeps, data refreshes, and any periodic invocation.
+- **inbox** — watch a directory and fire once per item found. Required: `inbox_dir`, `interval_sec`. Optional: `filter`, `folder_glob` (name masks that let a folder count as one item, once it carries a complete `.folder-manifest.json`), `deferred_retry_sec`, `timeout_sec`.
+  - With `expert + request`, the item's path is passed to the expert (`{file}` in the request) and the item is never copied. A succeeded job removes its item. A transient failure waits about an hour and is retried. Any other failure moves the item to `_quarantine/errors/` inside the inbox and opens an incident; so does a fifth transient failure in a row. Move the item back to have it processed again.
+  - When the expert reports the reserved `deferred` outcome — work it cannot finish until something outside the runtime changes — the item stays in place and is offered again once it has waited `deferred_retry_sec` (default one day).
+  - With `command`, the program gets the item's path and owns the item: the routine never removes it on success. A program that exits non-zero sends the item to quarantine.
+- **schedule** — fire once per cron boundary (5-field cron expression). Required: `cron`. Use when wall-clock timing matters more than a fixed cadence. Missed boundaries collapse into one fire.
+- **git** — watch local HEAD for new commits, new files, changed files, deleted files, or renamed files. Required: `watch`, `interval_sec`, `branch`. The `branch` field has to be present but has no effect: the watch always targets local HEAD, and remote sync is the daemon's own job. The optional `remote` field has no effect either. `repo_dir` defaults to `.` — change it only when the routine should watch a different checkout than the one the daemon runs in. Other optional fields:
+  - `filter` — the same composite filter block `md-scan` takes, for watched paths worth narrowing by frontmatter.
+  - `path_filter` — a git pathspec narrowing the watch before any item exists: one pattern or a list, exclude magic such as `:(exclude)<glob>` included.
+  - `watch_runtime_trees` — default false; true lets the watch see the runtime's own tracked trees, which are otherwise subtracted from every watch.
+  - `pair_renames` — default false; true makes a `new_files`, `changed_files`, or `deleted_files` watch drop renamed files instead of seeing each as a deletion plus an addition, for a routine family that handles renames through its own `renamed_files` routine.
+  - `group` — the unit of work. The default `"all"` folds every changed path of a tick into one run carrying `dir: "."` and the `paths` list. `"file"` fires once per changed file, `"dir"` once per parent directory, and a list of directory globs once per matched directory, the deepest matching glob winning.
+
+  A commit whose message ends with the git trailer `Lazy-Watch: skip` never produces an item for any `git` routine. Its changes are dropped, and the watch cursor still advances past it. Use the trailer on your own commits (a comment sweep, a formatting pass, a mechanical rename) when no `git` routine should react to them.
+- **md-scan** — scan markdown files matching vault-relative globs, filter by frontmatter values, and fire once per match. Files are edited in place by the consumer — no move. Required: `paths` (list of globs), `interval_sec`. A plain glob (e.g. `requests/*.md`) does not reach into subdirectories; a glob containing `**` (e.g. `requests/**/*.md`) matches across any number of nested directories, including zero — use it for a coarse scope-root sieve and let the `filter` narrow it down. Optional: `filter` (composite filter block, e.g. `{"frontmatter": {"key": {"in": [...], "not_in": [...]}}}`) — a `null` value in the `in` list matches files where the key is absent or explicitly null, which is useful for picking up files that have never been processed; an absent `filter` matches all files. Also optional: `timeout_sec`, `can_commit_in_repo` (default true; false stops the expert from changing or committing files), and `change_gate` (`command` shape only; default true, which skips a file when nothing changed since its last clean run).
+
+Several more fields apply to every type, asked after the type-specific fields and the dispatch shape:
 
 - `hooks_enabled` (list of lazycortex hook short names) — which hooks may run inside this routine's own subprocesses. Defaults to empty, which keeps every lazycortex hook silent — the guard that stops a tree-writing hook from dirtying the worktree behind an autonomous commit. Set it only when the routine's command genuinely needs a specific hook to fire.
 - `ignore_halt` (bool, default false) — let the routine tick while the daemon is halted. It also skips the post-tick working-tree check for that routine, so reserve it for routines whose entire job is clearing the stuck state.
-- `git_author` (`{name, email}`) — the bot identity stamped on any commits the routine's own `command:` consumer makes (exported as `GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL`). Set it whenever the routine's command commits on its own; the canonical form is `{name: <routine-family>, email: <routine-family>@bot.invalid}` — never the operator's own identity, and never a domain other than `@bot.invalid`, since loop-detection and operator-vs-bot checks key on it. Leave it unset and the routine's commits carry the daemon process's own identity.
+- `git_author` (`{name, email}`) — the bot identity stamped on any commits the routine's own `command:` consumer makes (exported as `GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL`). Set it whenever the routine's command commits on its own; the canonical form is `{name: <routine-family>, email: <routine-family>@bot.invalid}`. An address outside `@bot.invalid` is refused. Leave it unset and the routine's commits carry the daemon process's own identity.
+- `parallel` (`{"paths": [...], "keys": [...]}`, `expert` + `request` only) — marks the routine's jobs as allowed to run beside another one and names what they will change. The mark does not affect the launch yet.
+- `provider` and `model` — where the routine's jobs run and on which tier (`fable`, `opus`, `sonnet`, `haiku`). Absent means the expert's own values.
+- `run_when` (list of rules) — spend conditions on the week's subscription window under which the routine may queue work, e.g. `[{"pace_below_percent": 100}]` to run only while spend is behind an even pace. Every condition of one rule must hold, and one rule that holds is enough. Without the key the routine always runs.
 
 ### Step 2 — Run the register wizard
 
@@ -58,19 +74,26 @@ Run `/lazy-routine.register`. The wizard asks for a name, then the type, then th
 For a `subprocess` routine the minimal exchange looks like:
 
 ```
-Name:         lazy-review.tick
+Name:         notes.backup
 Type:         subprocess
-Command:      ["python3", "bin/review_tick.py"]
-interval_sec: 300
+Command:      ["~/bin/backup-notes", "--daily"]
+interval_sec: 86400
 ```
 
-For an `inbox` routine the wizard additionally checks whether `inbox_dir` is gitignored. If it is not, it asks whether to add `<inbox_dir>/` to `.gitignore` now (recommended), continue anyway and commit the moves yourself, or abort the registration — accept the recommended option. The `.gitignore` change is left uncommitted for you to commit when ready. Inbox routines remove a file from the directory once its dispatched job succeeds; a tracked inbox directory would then dirty the working tree and trip the daemon's halt protection. If your expert can report the reserved `deferred` outcome for this routine's work, set `deferred_retry_sec` to match how long you expect the blocking condition to take to resolve — the default of one day is a sensible starting point for anything that waits on a human or an external process.
+Where the routine lands depends on its command:
+
+- A routine that asks an expert, or whose command an installed plugin declares as a routine command, goes to `.claude/lazy.settings.json`, which is shared through git.
+- Any other command, such as the script above, goes to `.claude/lazy.settings.local.json`, which stays on this machine. The daemon runs commands with your rights, so it does not run a command of your own from the shared file.
+
+Because the local file does not travel by git, register your own command in the checkout the daemon runs in. When you register it elsewhere, the wizard tells you.
+
+For an `inbox` routine the wizard additionally checks whether `inbox_dir` is gitignored. If it is not, it asks whether to add `<inbox_dir>/` to `.gitignore` now (recommended), continue anyway and commit the moves yourself, or abort the registration — accept the recommended option. The `.gitignore` change is left uncommitted for you to commit when ready. Inbox routines move and remove files in the directory, so a tracked inbox directory would dirty the working tree and trip the daemon's halt protection. If your expert can report the reserved `deferred` outcome for this routine's work, set `deferred_retry_sec` to match how long you expect the blocking condition to take to resolve — the default of one day is a sensible starting point for anything that waits on a human or an external process.
 
 For an `md-scan` routine the wizard asks for the glob list, the optional frontmatter filter dict, and the dispatch shape. Use a `**` segment in a glob (e.g. `requests/**/*.md`) when the routine should sieve an entire directory tree rather than one flat directory. A `null` value in the filter's `in` list matches files where the key is absent — useful for picking up files that have never been processed (e.g. `{"frontmatter": {"request_status": {"in": [null, "draft"], "not_in": []}}}`).
 
-For a `git` routine, supply `watch` (one of `new_commits` / `new_files` / `changed_files` / `deleted_files` / `renamed_files`) and `interval_sec`. The `branch` and `remote` fields are accepted by the schema for compatibility but have no effect on which changes the watch observes — skip them. The `group` key sets the unit of work and defaults to `"all"`: every changed path of a tick is folded into one run carrying `dir: "."` and the `paths` list, whichever dispatch shape the routine uses. Set `"file"` for one run per changed file, `"dir"` for one per parent directory, or a list of directory globs (e.g. all the parts of one asset living under `specs/*/*`) for one run per matched directory. Whatever `watch` or `group` you pick, a commit carrying the `Lazy-Watch: skip` trailer at the end of its message stays invisible to this routine — no run fires for it, and the watch cursor moves past it as if it never happened. Add that trailer to your own commits when you want a mechanical or narration-only change to bypass every `git` routine watching the repo.
+For a `git` routine, supply `watch` (one of `new_commits` / `new_files` / `changed_files` / `deleted_files` / `renamed_files`), `interval_sec` and `branch` (any branch name; it does not change what is watched). The `group` key sets the unit of work and defaults to `"all"`: every changed path of a tick is folded into one run carrying `dir: "."` and the `paths` list, whichever dispatch shape the routine uses. Set `"file"` for one run per changed file, `"dir"` for one per parent directory, or a list of directory globs (e.g. all the parts of one asset living under `specs/*/*`) for one run per matched directory. Whatever `watch` or `group` you pick, a commit carrying the `Lazy-Watch: skip` trailer at the end of its message stays invisible to this routine — no run fires for it, and the watch cursor moves past it as if it never happened. Add that trailer to your own commits when you want a mechanical or narration-only change to bypass every `git` routine watching the repo.
 
-After the type-specific fields and the `command`/`expert`+`request` question, the wizard asks about the three shared fields — `hooks_enabled`, `ignore_halt`, `git_author`. Accept the defaults (all unset) unless your routine's command needs a specific hook, needs to keep ticking through a daemon halt, or commits under its own bot identity.
+After the type-specific fields and the `command`/`expert`+`request` question, the wizard collects the shared fields. Accept the defaults (all unset) unless your routine needs a specific hook, needs to keep ticking through a daemon halt, commits under its own bot identity, or should run on another provider, model or spend condition.
 
 The `group` setting is rejected together with `new_commits`, a boolean `group` value fails validation, and the retired `group_globs` key is no longer accepted — use `group` with a list of directory globs instead.
 
@@ -81,36 +104,42 @@ The skill validates the `<plugin>.<verb>` (or `<plugin>.<verb>.<scope>`) naming 
 After the wizard completes it prints:
 
 ```
-registered routine `<name>` (type=<type>, <key params>)
+registered routine `<name>` in `<file>` (type=<type>, <key params>)
 ```
 
-To double-check, run `/lazy-core.doctor` to inspect the current routine registry, or attempt to re-run `/lazy-routine.register` with the same name — it refuses with "already registered", which confirms the entry exists.
+For a command of your own it adds that the routine is kept on this machine only.
+
+To double-check, run `/lazy-core.doctor`, which names every routine that will not run and says why. You can also re-run `/lazy-routine.register` with the same name — it refuses with "already registered", which confirms the entry exists.
 
 Registration never overwrites silently. To change an existing routine's shape you have two options: run `/lazy-routine.unregister` first and register again, or re-run `/lazy-routine.register` with `--force` to overwrite the entry in place. A plugin's install skill uses a third form, `--managed <key>,<key>`, which reconciles only the keys that plugin owns (its request template, path mask, filter block, protocol list) and leaves every other key — your answers — exactly as they stand. Keys the old entry never carried are filled in. In this mode the closing line reads `<outcome> routine <name> (managed: <keys>)`, where the outcome is `registered`, `refreshed`, or `unchanged`.
 
+If the shared file already holds the name with settings your own command cannot be combined with, the registration is refused. Run `/lazy-routine.unregister <name>` and register again.
+
 ### Step 4 — Let the daemon pick it up
 
-No restart is needed. The daemon re-reads `lazy.settings.json` at the start of every sleep cycle. On the next cycle after registration it begins scheduling the new routine according to its `interval_sec` or `cron` expression.
+No restart is needed. The daemon re-reads the settings on every pass of its loop. A new `subprocess` routine runs at once and then every `interval_sec`.
 
-If the daemon is not yet running, start it:
+If no daemon drives this checkout yet, set one up with `/lazy-core.daemon-setup`, or run the due routines by hand with `/lazy-runtime.tick`.
 
-```
-./run.sh
-```
-
-If the daemon has halted on a dirty working tree, run `/lazy-runtime.recover` to walk through cleanup and clear the halt block before starting.
+If the daemon has halted on a dirty working tree, run `/lazy-runtime.recover` to walk through cleanup and clear the halt block.
 
 ### Step 5 — Verify the routine fires
 
-For `subprocess` routines, watch for the command's output in the daemon's log (the standard output of `./run.sh`). For `inbox`, `git`, and `md-scan` routines the daemon dispatches agent jobs — run `/lazy-expert.list-jobs` to confirm jobs are appearing after the first cycle fires. For an `inbox` routine whose expert can defer, `/lazy-expert.list-jobs` also shows a `deferred` job status while a bundle waits out its `deferred_retry_sec` window — its input file is untouched in the inbox during that wait.
+Every run of a routine leaves a line in `.logs/lazy-core/runtime/<date>.jsonl` with the routine's name, its exit code and the end of what it printed. A failed run also opens an incident for the routine.
+
+For `expert` routines, run `/lazy-expert.list-jobs` to confirm jobs are appearing after the first fire. For an `inbox` routine whose expert can defer, the listing also shows a `deferred` job status while an item waits out its `deferred_retry_sec` window — the item is untouched in the inbox during that wait.
+
+A new `git` routine records the current HEAD on its first run and dispatches nothing. It reacts to commits made after that.
+
+A command that may not run from the shared file leaves only that routine out, with an incident; the others keep running.
 
 ### Step 6 — Remove the routine when no longer needed
 
-Run `/lazy-routine.unregister <name>` (e.g. `/lazy-routine.unregister lazy-review.tick`).
+Run `/lazy-routine.unregister <name>` (e.g. `/lazy-routine.unregister notes.backup`).
 
-The skill checks the settings file, prints a confirmation, and removes the entry. Unregistering a routine that does not exist is a no-op — it prints an INFO message and exits cleanly without an error.
+The skill checks the settings, removes the entry from the shared file and the local one, whichever hold it, and prints a confirmation. Unregistering a routine that does not exist is a no-op — it prints an INFO message and exits cleanly without an error.
 
-Two built-in routines are protected from accidental removal: `lazy-expert.pump`, which processes expert jobs, and `lazy-runtime.doctor`, which repairs stuck jobs and daemon halts. Attempting to unregister either one without `--force` aborts with an explanation. Only pass `--force` if you intentionally want that work to stop; with `--force` the skill prints a warning and proceeds. Re-register the routine or re-run `/lazy-core.install` to restore it.
+Two built-in routines cannot be removed: `lazy-expert.pump`, which processes expert jobs, and `lazy-runtime.doctor`, which repairs stuck jobs and daemon halts. The removal command refuses both, even when you pass `--force` to the skill. Only uninstalling the plugin removes them.
 
 A routine name is required; the skill aborts without one. If the removal fails because `.claude/lazy.settings.json` is unwritable, check that the file exists and is not read-only, and run `/lazy-core.install` if it is absent.
 
@@ -126,26 +155,30 @@ The routine is no longer in `routines` and the daemon skips it from the next cyc
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant user as User
-  participant skill as lazy-routine.register
-  participant settings as lazy.settings.json
+  participant registerSkill as /lazy-routine.register
+  participant unregisterSkill as /lazy-routine.unregister
+  participant sharedSettings as lazy.settings.json
+  participant localSettings as lazy.settings.local.json
   participant daemon as Daemon
 
-  user->>skill: run /lazy-routine.register
-  skill->>settings: write new routine entry
-  settings-->>skill: write confirmed
-  skill-->>user: registration complete
-  Note over daemon: next scheduled cycle
-  daemon->>settings: read routines on cycle tick
-  settings-->>daemon: routine list including new entry
-  alt routine targets lazy-expert.pump
-    daemon->>daemon: run built-in protection check
-    daemon-->>daemon: guard confirms safe to dispatch
-  else other routine kind
-    daemon->>daemon: dispatch routine normally
+  user->>registerSkill: run /lazy-routine.register
+  alt expert routine or plugin-declared command
+    registerSkill->>sharedSettings: write routine
+  else any other command
+    registerSkill->>localSettings: write routine
   end
-  daemon-->>daemon: pick up new routine, no restart needed
-  user->>skill: run /lazy-routine.unregister
-  skill->>settings: remove routine entry
-  settings-->>skill: removal confirmed
-  skill-->>user: unregistration complete
+
+  Note over daemon: next pass, no restart
+  daemon->>sharedSettings: read routines
+  daemon->>localSettings: read routines
+  daemon->>daemon: dispatch new routine
+  Note over daemon: no protection check at dispatch
+
+  user->>unregisterSkill: run /lazy-routine.unregister
+  alt built-in routine lazy-expert.pump or lazy-runtime.doctor
+    unregisterSkill-->>user: refuse removal, with or without --force
+  else any other routine
+    unregisterSkill->>sharedSettings: remove routine
+    unregisterSkill->>localSettings: remove routine
+  end
 ```

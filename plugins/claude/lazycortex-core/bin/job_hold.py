@@ -32,8 +32,8 @@ if TYPE_CHECKING:
 CAUSE_AGENT_UNAVAILABLE = "agent_unavailable"
 # What a job's own dispatch decided, which the expert's current settings never replace
 _PER_JOB_KEYS = (
-  JobConfigKey.CAN_COMMIT_IN_REPO, JobConfigKey.HALT_EXEMPT, JobConfigKey.ALLOW_NO_COMMIT, JobConfigKey.ROUTINE,
-  JobConfigKey.PLUGIN_VERSIONS,
+  JobConfigKey.CAN_COMMIT_IN_REPO, JobConfigKey.HALT_EXEMPT, JobConfigKey.ALLOW_NO_COMMIT, JobConfigKey.PARALLEL,
+  JobConfigKey.ROUTINE, JobConfigKey.DISPATCHED_BY, JobConfigKey.PLUGIN_VERSIONS,
 )
 
 
@@ -86,14 +86,14 @@ def settle_agent(
     find_agent: Resolves an agent reference to its file, raising `ReferenceError` when there is none.
 
   Returns:
-    The configuration and the agent file. The configuration is that of the expert's current settings, with the job's
-    own decisions kept, when the job's record does not serve and the settings list the expert with an agent; else it
-    is `cfg`. When the settings list the expert and name no agent for it in that case, the file is None and the
-    configuration's agent is None.
+    The configuration and the agent file. The configuration is that of the current settings of the expert and of the
+    routine that queued the job, with the job's own decisions kept, when the job's record does not serve and the
+    settings list the expert with an agent; else it is `cfg`. When the settings list the expert and name no agent for
+    it in that case, the file is None and the configuration's agent is None.
 
   Raises:
     JobHeldError: When neither the job's record nor the current settings lead to an agent file.
-    ProviderConfigError: When the current settings choose an undeclared or invalid provider for the expert.
+    ProviderConfigError: When the current settings choose an undeclared or invalid provider for the job.
     ModelLimitsConfigError: When the expert's spend limit in the current settings is malformed.
     SessionTimeoutConfigError: When the expert's time limit in the current settings is malformed.
     ValueError: When the current settings give the expert a commit identity outside the bot domain, or a malformed
@@ -114,8 +114,8 @@ def settle_agent(
 
   # Contract:
   # A configuration taken from the expert's current settings MUST keep every decision the job's own dispatch
-  # recorded: the commit permission, the halt exemption, the commitless allowance, the scheduled routine and the
-  # plugin versions of a reflect job.
+  # recorded: the commit permission, the halt exemption, the commitless allowance, the `parallel` object, the
+  # scheduled routine and the plugin versions of a reflect job.
 
   # Domain(runtime.job-execution):
   # # A job waits for the agent of its expert
@@ -158,7 +158,8 @@ def settle_agent(
   # the job takes the expert's settings of now and keeps what its own dispatch decided
   if is_listed:
     kept = { key: cfg[key] for key in _PER_JOB_KEYS if key in cfg }
-    cfg = { **compose_expert_config(repo, expert, entry), **kept }
+    fresh = compose_expert_config(repo, expert, entry, dispatched_by = cfg.get(JobConfigKey.DISPATCHED_BY))
+    cfg = { **fresh, **kept }
     runtime_state.atomic_write_text(jdir / JobFile.CONFIG, json.dumps(cfg, indent = 2))
   _release(repo, expert, jdir, held)
   return cfg, agent_path

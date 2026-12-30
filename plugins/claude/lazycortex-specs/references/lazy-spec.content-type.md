@@ -17,7 +17,7 @@ This file is the law of the wake on which `spec.asset-coordinator` works an asse
 
 ## The gates
 
-The asset carries `spec_design_done`, `spec_released` and `spec_cancelled`; what closes and reopens each is `lazy-spec.gate-rules.md` § 3. Here the start document is `design.md`, so its approval closes `spec_design_done`. `spec_released` is never this coordinator's to close: the release that carries the asset in its `spec_includes` closes it when it is published. Between the two the asset reads `awaiting-release`, and `in-release` once an open release's `spec_includes` carries it.
+The asset carries `spec_design_done`, `spec_released` and `spec_cancelled`; what closes and reopens each is `lazy-spec.gate-rules.md` § 3. Here the start document is `design.md`, so its approval closes `spec_design_done`. `spec_released` is never this coordinator's to close: it closes when the operator closes the release that carries the asset in its `spec_includes`. Between the two the asset reads `awaiting-release`, and `in-release` once an open release's `spec_includes` carries it.
 
 The data is written inside the product's release build, which the release implementer leads for the product as a whole (`lazy-spec.release-type.md`, "The build"); nothing on the asset note records the build itself.
 
@@ -41,7 +41,7 @@ Neither `Write architecture` nor a plan checkbox ever hangs on this type: there 
 > tick to create the document and open its review
 ```
 
-No `Start data entry` or `Start testing` row hangs anywhere: the data is written and tested inside a release build. The rows of the release note (`Write code-plan`, `Write test-plan`, `Rebuild`, `Publish`) are declared by `lazy-spec.release-type.md` — they are not here.
+No `Start data entry` or `Start testing` row hangs anywhere: the data is written and tested inside a release build. The rows of the release note (`Write code-plan`, `Write test-plan`, `Rebuild`, `Close release`) are declared by `lazy-spec.release-type.md` — they are not here.
 
 ## Data conformance to the design
 

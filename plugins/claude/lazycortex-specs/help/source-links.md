@@ -1,15 +1,16 @@
 ---
 chapter_type: block
 summary: "Build root links from spec documents to the product's code files and resolve product dependencies, so every spec link opens the file it names."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How the two skills compose"
   request: "Show how lazy-spec.source-url and lazy-spec.resolve-dependency work: lazy-spec.source-url takes a repo-relative path, returns a root link [name](/path) for a file or the backticked path for a folder; lazy-spec.resolve-dependency classifies an entry as product or external, reads the product record from lazy.settings.json[products] for a product entry and returns a spec wikilink, and returns the spec_url and dev_url of an external entry as-is. Output is a link or a dep record."
 source_skills:
   - lazy-spec.resolve-dependency
   - lazy-spec.source-url
-source_sha: ac03c4bacb199efd6c4709a12a2ac6fc5c990a3b
+source_sha: d675387891318f645dbfcd564820d3d8c2053507
 surface_sha: fbacc766d14ab45991b66e74896152a2ba4258a163a6533201b6488bd477f0e1
+code_sha: ef42d30cf0937e011d528e59134ef16c0d49db024eed89805a9337b45e3d7803
 ---
 # Source links — root links and dependencies
 
@@ -17,13 +18,14 @@ A product's code lives in the same repository as its spec catalog, so a spec doc
 
 `/lazy-spec.source-url` builds the link: give it a repo-relative path without a leading slash (a path ending in `/`, or one that is a directory in the working tree, counts as a folder) and it returns `[<basename>](/<path>)` for a file, or the path in backticks for a folder. `/lazy-spec.resolve-dependency` turns one entry of a product's `dependencies` array — another product, or an external tool — into a record with a spec link and, for an external tool, its source URL.
 
-Neither skill is meant to be typed on its own. Every `spec.*` skill and agent that writes a code link calls `/lazy-spec.source-url`, and `/lazy-spec.product-config` calls `/lazy-spec.resolve-dependency` for each dependency entry. You meet their output in your spec documents and in the wizard's questions.
+Neither skill is meant to be typed on its own. Every `spec.*` skill and agent that writes a code link calls `/lazy-spec.source-url`, and `/lazy-spec.product-config` calls `/lazy-spec.resolve-dependency` when its import scan finds a dependency on another product. You meet their output in your spec documents and in the wizard's questions.
 
 ## When you'd use this
 
 - A spec document carries a code link that opens nothing, or a folder link that made Obsidian create an empty note, and you want to know what the right form is.
 - `/lazy-spec.audit` reports a root link to a folder, a root link to a missing file, or a link with a line fragment, and you want to fix it by hand. The audit does not report forge links into this repository: the catalog migration rewrites those into root links.
-- You're running `/lazy-spec.product-config` and it asks about dependencies — the wizard calls `/lazy-spec.resolve-dependency` to classify each entry, so knowing the two entry shapes (`product:`, `external:`) helps you answer accurately.
+- `/lazy-spec.audit` reports a source link in a document that may not carry one, and you want to know where it belongs.
+- You're running `/lazy-spec.product-config` and it asks about dependencies. Knowing the two entry shapes (`product:`, `external:`) helps you answer accurately.
 
 ## How it fits together
 
@@ -39,7 +41,7 @@ Source links belong in `tech.md` (a product's or the project-wide one), in `code
 
 **Naming a folder** — write its path in backticks, `` `src/chapter/` ``, without a link.
 
-**Adding or editing a product dependency** — run `/lazy-spec.product-config` in edit mode to extend the `dependencies` array. The wizard accepts both entry shapes (`product:`, `external:`) and calls `/lazy-spec.resolve-dependency` to validate each entry before writing. A dependency on code of this repository is a `product:` entry naming the product that owns that code. You do not edit the `products` section by hand.
+**Adding or editing a product dependency** — run `/lazy-spec.product-config` in edit mode to extend the `dependencies` array. For a product with source code, the wizard scans its imports and asks you `add` or `skip` for each dependency it finds. It adds what you accept to the existing list and removes nothing. It lists third-party packages but does not add them by default. A design-only product gets no scan. A dependency on code of this repository is a `product:` entry naming the product that owns that code. You do not edit the `products` section by hand.
 
 ## When resolution stops
 

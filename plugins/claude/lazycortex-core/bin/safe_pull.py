@@ -8,8 +8,9 @@ operator's working copies. A bare `git pull` there races whatever that
 checkout is doing — a session's partial commit, parked staged content —
 and a lost index update leaves residue the git guard then refuses over.
 This primitive pulls only when it is provably safe: it waits out a held
-`index.lock`, refuses to touch a checkout with staged content, and
-merges only a strict fast-forward.
+`index.lock`, refuses to touch a checkout with staged content, merges
+only a strict fast-forward, and never takes a commit that tracks a file
+rights are read from.
 
 CLI: `safe-pull <repo-dir> <remote> <ref> [--timeout-sec N]`. Every
 guarded outcome exits `0` (the hook contract is best-effort); only
@@ -25,6 +26,9 @@ import json
 import subprocess
 import time
 from pathlib import Path
+
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from rights_commits import RightsFileCommitError, refuse_rights_files  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -46,6 +50,7 @@ _OUT_ERROR = "error"
 _REASON_LOCK = "index_lock_held"
 _REASON_DIRTY = "index_dirty"
 _REASON_NOT_BEHIND = "not_behind"
+_REASON_RIGHTS_FILE = "rights_file_tracked"
 
 
 def _emit(payload: dict) -> None:
@@ -82,6 +87,8 @@ def main(argv: list[str]) -> int:
   Guarantees:
     - Every guarded outcome (`pulled`, `noop`, `skipped`) exits `0`; a non-zero exit
       happens only when the arguments themselves are unusable.
+    - A commit that tracks a file rights are read from is NEVER merged: the checkout stays untouched and the outcome
+      is `skipped` with reason `rights_file_tracked`, naming the commit and the path.
 
   Args:
     argv: CLI arguments after the subcommand token —
@@ -96,6 +103,10 @@ def main(argv: list[str]) -> int:
   # Every guarded outcome (pulled, noop, skipped) exits 0; a non-zero exit happens
   # only when the arguments themselves are unusable. A caller may treat this call as
   # best-effort and never needs to branch its own control flow on the exit code.
+
+  # Contract:
+  # A commit that tracks a file rights are read from is NEVER merged: the checkout stays untouched and the outcome is
+  # `skipped` with reason `rights_file_tracked`, naming the commit and the path.
 
   parser = argparse.ArgumentParser(prog = _PROG)
   # waiver: argparse CLI signature — argument names and help copy, not domain keys
@@ -117,13 +128,12 @@ def main(argv: list[str]) -> int:
 
   # Domain(runtime.git-safety):
   # # A pull into another session's checkout only ever fast-forwards
-  # Pulling new commits into a checkout some other session might be using at the same moment
-  # is safe only when three conditions all hold: nothing is mid-write to that checkout's
-  # index, nothing is already staged there waiting for its own session to commit, and the
-  # incoming history is a strict continuation of what the checkout already has. Any one of
-  # those failing leaves the checkout untouched and reports the attempt as skipped rather
-  # than as an error, because the next push retries it and the working session's own state is
-  # never the one put at risk.
+  # Pulling new commits into a checkout some other session might be using at the same moment is safe only when four
+  # conditions all hold: nothing is mid-write to that checkout's index, nothing is already staged there waiting for
+  # its own session to commit, the incoming history is a strict continuation of what the checkout already has, and
+  # neither what the checkout holds nor what arrives tracks a file rights are read from. Any one of those failing
+  # leaves the checkout untouched and reports the attempt as skipped rather than as an error, because the next push
+  # retries it and the working session's own state is never the one put at risk.
 
   # wait out a held index lock — someone is committing or staging; never pull through them
   lock = repo / _GIT_DIR / _INDEX_LOCK
@@ -166,9 +176,17 @@ def main(argv: list[str]) -> int:
     _emit({ "outcome": _OUT_SKIPPED, "reason": _REASON_NOT_BEHIND })
     return 0
 
-  # the merge itself may still lose a freshly taken lock — a failed ff is a skip, not an error
+  # guard: a commit that tracks a file rights are read from would replace or delete the operator's own
+  try:
+    refuse_rights_files(repo, *( ref for ref in ( head, fetched ) if ref ))
+  except RightsFileCommitError as error:
+    _emit({ "outcome": _OUT_SKIPPED, "reason": _REASON_RIGHTS_FILE, "commit": error.commit, "path": error.path })
+    return 0
+
+  # the merge itself may still lose a freshly taken lock — a failed ff is a skip, not an error; it goes to the very
+  # commit judged above, because another fetch may have moved the name since
   # waiver: git CLI vocabulary, not a domain constant
-  merge = _git(repo, "merge", "--ff-only", "FETCH_HEAD")
+  merge = _git(repo, "merge", "--ff-only", fetched)
   if merge.returncode != 0:
     _emit({ "outcome": _OUT_SKIPPED, "reason": "merge_failed" })
     return 0

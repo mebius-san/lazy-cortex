@@ -1,5 +1,6 @@
 """
-The one definition of a spec request: which paths are requests, which names are taken, and what is attached.
+What a request is in a catalog whose requests still lie in it, the layout released before requests got a plugin of
+their own: which paths are requests and which names are taken.
 """
 from __future__ import annotations
 
@@ -21,23 +22,11 @@ if str(_BIN) not in sys.path:
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
-# The requests folder directly under the spec content root, and its own folder-note, which is no request.
+# The requests folder directly under the spec content root.
 REQUESTS_DIR = "requests"
-REQUESTS_NOTE = "requests.md"
 
 # The subfolder of the requests folder where applied requests lie.
 ARCHIVE_DIR = "archive"
-
-# The incoming folder inside the requests folder, where other repositories leave requests, when none is configured.
-INCOMING_DIR = ".incoming"
-# One-off operator message -- names the setting, the refused value and why
-_INCOMING_REFUSAL = (
-    "spec.request_incoming_dir {value!r} in .claude/lazy.settings.json {reason}; name a folder of its own, "
-    "outside the requests and their archive"
-)
-_REASON_NO_HOME = "names a home directory that does not exist"
-_REASON_ENCLOSES = "is the requests folder itself or a folder that encloses it"
-_REASON_ARCHIVE = "lies in the archive of applied requests"
 
 # The names no request takes: the archive folder's own, and the one whose file is the requests folder's note.
 _RESERVED_NAMES = frozenset({ REQUESTS_DIR, ARCHIVE_DIR })
@@ -45,6 +34,40 @@ _RESERVED_NAMES = frozenset({ REQUESTS_DIR, ARCHIVE_DIR })
 _MD_SUFFIX = ".md"
 # The prefix of a hidden file or folder: system and tool droppings, never something the operator attached.
 _HIDDEN_PREFIX = "."
+
+
+# ----------------------------------------------------------------------------------------
+class RequestFormat:
+  """
+  Words of a request file that more than one reader of requests looks for.
+
+  Attributes:
+    STATUS_ACCEPTED: The accepted terminal `request_status` value.
+    STATUS_REJECTED: The rejected terminal `request_status` value.
+    ROUTING_H1: Heading marking a request's routing section.
+    ROUTING_DECISION_OPEN: Opening marker of an embedded routing-decision comment.
+    ROUTING_DECISION_CLOSE: Closing marker of an embedded HTML comment.
+    REQUEST_STATUS: Frontmatter key naming a request's lifecycle status.
+    DECISION_DESC_SEP: Token separating a routing-decision line's target spec from its free-text description.
+    DECISION_VERB_SPAWN_PRODUCT: The routing-decision verb registering a whole design-only product.
+  """
+
+  # The accepted terminal `request_status` value.
+  STATUS_ACCEPTED = "accepted"
+  # The rejected terminal `request_status` value.
+  STATUS_REJECTED = "rejected"
+  # Heading marking a request's routing section.
+  ROUTING_H1 = "# Routing"
+  # Opening marker of an embedded routing-decision comment.
+  ROUTING_DECISION_OPEN = "<!-- routing-decision"
+  # Closing marker of an embedded HTML comment.
+  ROUTING_DECISION_CLOSE = "-->"
+  # Frontmatter key naming a request's lifecycle status.
+  REQUEST_STATUS = "request_status"
+  # Token separating a routing-decision line's target spec from its free-text description.
+  DECISION_DESC_SEP = "::"
+  # The routing-decision verb registering a whole design-only product.
+  DECISION_VERB_SPAWN_PRODUCT = "spawn-product"
 
 
 def requests_dir(start: Path) -> Path:
@@ -79,66 +102,6 @@ def archive_dir(start: Path) -> Path:
   return requests_dir(start) / ARCHIVE_DIR
 
 
-def incoming_dir(start: Path) -> Path:
-  """
-  Locate the incoming folder of the catalog a directory belongs to, where other repositories leave requests.
-
-  Guarantees:
-    - A configured folder is never the requests folder, never encloses it and never lies in its archive; a setting
-      that would break this is refused.
-
-  Args:
-    start: The directory the catalog is looked up from.
-
-  Returns:
-    The configured folder, or `.incoming` inside the requests folder when none is configured; a symlink is returned
-    as it is, and the folder need not exist.
-
-  Raises:
-    spec_paths.VaultRootError: When the catalog's content root cannot be resolved from the settings, or when the
-      configured folder names a home directory that does not exist, is the requests folder, encloses it, or lies in
-      its archive.
-  """
-
-  # Domain(spec.requests):
-  # # The incoming folder is no part of the catalog
-  # Another repository hands a request over by leaving it in an incoming folder, which version control does not
-  # track, so a delivery that is still being written never disturbs the catalog. The folder lies inside the requests
-  # folder unless the operator names another place, and that place may be outside the repository. Whatever waits in
-  # it, and whatever was refused and set aside in it, is not a request yet: it becomes one only when it is accepted.
-  # The folder is always one of its own. It is never the requests folder, never a folder around it, and never a part
-  # of the archive, because then the requests themselves would read as deliveries.
-
-  # Contract:
-  # A configured folder is never the requests folder, never encloses it and never lies in its archive; a setting
-  # that would break this is refused.
-
-  # the catalog's requests folder and what the operator configured
-  settings_root = spec_paths.find_settings_root(start)
-  requests = spec_paths.spec_content_root(settings_root) / REQUESTS_DIR
-  value = spec_paths.request_incoming_value(settings_root)
-
-  # guard: nothing configured means the place inside the requests folder
-  if value is None:
-    return requests / INCOMING_DIR
-
-  # an absolute path stands as it is, any other is taken from the settings root
-  try:
-    folder = settings_root / Path(value).expanduser()
-  except RuntimeError as error:
-    raise spec_paths.VaultRootError(_INCOMING_REFUSAL.format(value = value, reason = _REASON_NO_HOME)) from error
-
-  # guard: a folder that holds the requests would turn every one of them into a delivery
-  place = folder.resolve()
-  if requests.resolve().is_relative_to(place):
-    raise spec_paths.VaultRootError(_INCOMING_REFUSAL.format(value = value, reason = _REASON_ENCLOSES))
-
-  # guard: the archive holds applied requests and nothing else
-  if place.is_relative_to((requests / ARCHIVE_DIR).resolve()):
-    raise spec_paths.VaultRootError(_INCOMING_REFUSAL.format(value = value, reason = _REASON_ARCHIVE))
-  return folder
-
-
 def is_request(path: Path) -> bool:
   """
   Tell whether a path is one of the catalog's requests.
@@ -148,7 +111,6 @@ def is_request(path: Path) -> bool:
       other than the folder's own note, and the markdown file of a direct, non-hidden subfolder other than the
       archive that carries the subfolder's name.
     - Nothing in the archive is an open request.
-    - Nothing in the incoming folder is a request, wherever the settings place that folder.
 
   Args:
     path: The path to judge.
@@ -166,13 +128,13 @@ def is_request(path: Path) -> bool:
   # a markdown file lying directly in that folder, or a subfolder that holds a note of the subfolder's own name, with
   # whatever the operator attached beside the note. Nothing else is a request: not the requests folder's own note,
   # not a markdown file named differently from the folder it lies in, not a note nested deeper, and nothing in a
-  # hidden folder.
-  # A name belongs to one request across both forms: a file and a folder of one name never stand side by side as two
-  # requests, so a new request never takes a name that either form already holds. A folder without a note of its own
-  # name beside a single-file request holds what that request's experts returned, and is not a second request.
-  # A request that has been applied lies in the archive inside the requests folder and is no longer an open one:
-  # nothing in the archive is taken up for work again. The names `archive` and `requests` are reserved, the first for
-  # the archive and the second for the requests folder's own note, so no request takes either of them.
+  # hidden folder. A name belongs to one request across both forms: a file and a folder of one name never stand side
+  # by side as two requests, so a new request never takes a name that either form already holds. A folder without a
+  # note of its own name beside a single-file request holds what that request's experts returned, and is not a second
+  # request. Such a request is still waiting to become a folder request. A request that has been applied lies in the
+  # archive inside the requests folder and is no longer an open one: nothing in the archive is taken up for work
+  # again. The names `archive` and `requests` are reserved, the first for the archive and the second for the requests
+  # folder's own note, so no request takes either of them.
 
   # Contract:
   # A path is a request in exactly two places of the catalog's own requests folder: a markdown file directly in it
@@ -182,9 +144,6 @@ def is_request(path: Path) -> bool:
 
   # Contract:
   # Nothing in the archive is an open request.
-
-  # Contract:
-  # Nothing in the incoming folder is a request, wherever the settings place that folder.
 
   return _is_request_of(path, requests_dir(_nearest_dir(path.parent.resolve())))
 
@@ -230,9 +189,6 @@ def _is_request_of(path: Path, folder: Path) -> bool:
 
   Returns:
     True for a request of either form directly in the folder.
-
-  Raises:
-    spec_paths.VaultRootError: When the incoming folder cannot be resolved from the settings.
   """
   # guard: only a markdown file can be a request
   if path.suffix != _MD_SUFFIX:
@@ -240,10 +196,6 @@ def _is_request_of(path: Path, folder: Path) -> bool:
 
   # the folder may be reached through a symlink, so both sides are compared resolved
   parent = path.parent.resolve()
-
-  # guard: a delivery that waits in the incoming folder is no request yet
-  if parent.is_relative_to(incoming_dir(_nearest_dir(folder)).resolve()):
-    return False
   folder = folder.resolve()
   if parent == folder:
     return path.stem != folder.name
@@ -263,7 +215,6 @@ def list_requests(folder: Path) -> list[Path]:
     - A folder that does not exist answers with an empty list, never an error.
     - The archive is listed only when it is the folder asked about; listing the requests folder never answers
       anything in the archive.
-    - Nothing in the incoming folder is ever in it.
 
   Args:
     folder: The requests folder or its archive.
@@ -273,7 +224,6 @@ def list_requests(folder: Path) -> list[Path]:
 
   Raises:
     OSError: When an existing folder cannot be read.
-    spec_paths.VaultRootError: When the incoming folder cannot be resolved from the settings.
   """
 
   # Contract:
@@ -285,7 +235,7 @@ def list_requests(folder: Path) -> list[Path]:
 
   # Contract:
   # The archive is listed only when it is the folder asked about; listing the requests folder MUST never answer
-  # anything in the archive, and neither listing ever answers anything in the incoming folder.
+  # anything in the archive.
 
   # guard: a catalog without a requests folder holds no request
   if not folder.is_dir():
@@ -293,13 +243,8 @@ def list_requests(folder: Path) -> list[Path]:
 
   # each entry is a request file, a folder with its note, or no request at all
   found: list[Path] = []
-  incoming = incoming_dir(folder).resolve()
   for name in sorted(os.listdir(folder)):
     entry = folder / name
-
-    # guard: the incoming folder holds deliveries, whatever the operator named it
-    if entry.resolve() == incoming:
-      continue
     note = entry / f"{name}{_MD_SUFFIX}" if _is_request_dir(entry) else entry
     if note.suffix == _MD_SUFFIX and name != f"{folder.name}{_MD_SUFFIX}" and note.is_file():
       found.append(note)
@@ -365,52 +310,6 @@ def pick_free_name(folder: Path, slug: str, held: frozenset[str] = frozenset()) 
   return name
 
 
-def list_attachments(request: Path) -> list[Path]:
-  """
-  List the files attached to a request.
-
-  Guarantees:
-    - The answer holds every file below a folder request except the request's own note, at any depth, ordered by
-      path. A hidden file and anything below a hidden folder are never in it.
-    - A request that is a single file has no attachments, whatever lies beside it.
-
-  Args:
-    request: The request's markdown file.
-
-  Returns:
-    The attachment paths; empty when the request has none.
-
-  Raises:
-    spec_paths.VaultRootError: When the catalog's content root cannot be resolved from the settings.
-  """
-
-  # Domain(spec.requests):
-  # # What counts as an attachment
-  # Every file in a request's own folder is an attachment except the request's note, however deep it lies, further
-  # markdown files included. Hidden files and everything inside a hidden folder are droppings of the system and its
-  # tools rather than something the operator attached. A request that is a single file has no attachments, because
-  # the files around it are not attached to it.
-
-  # Contract:
-  # The answer holds every file below a folder request except the request's own note, at any depth, ordered by path.
-  # A hidden file and anything below a hidden folder are never in it.
-
-  # Contract:
-  # A request that is a single file MUST have no attachments, whatever lies beside it.
-
-  # guard: a request file stands among other requests, and what lies beside it is not its own
-  root = request.parent
-  if request.stem != root.name or root.resolve() == requests_dir(root).resolve():
-    return []
-
-  # walk the request's own folder, leaving hidden entries and the note itself out
-  found: list[Path] = []
-  for current, dirs, files in os.walk(root):
-    dirs[:] = [ name for name in dirs if not name.startswith(_HIDDEN_PREFIX) ]
-    found.extend(Path(current) / name for name in files if not name.startswith(_HIDDEN_PREFIX))
-  return sorted(path for path in found if path != request)
-
-
 def _is_request_dir(path: Path) -> bool:
   """
   Tell whether a path is a directory that may belong to a request.
@@ -448,76 +347,3 @@ def _nearest_dir(path: Path) -> Path:
     The path or its closest ancestor that is a directory; the path itself when none is.
   """
   return next(( folder for folder in ( path, *path.parents ) if folder.is_dir() ), path)
-
-
-def list_noteless_folders(folder: Path) -> list[Path]:
-  """
-  List the subfolders of a requests folder that no request can be read from.
-
-  Guarantees:
-    - A folder without a note of its own name is left out when a request file of that name stands beside it, for it
-      holds what that request's experts returned. A hidden folder is never in the answer either.
-    - A folder that does not exist answers with an empty list, never an error.
-    - The archive is never in the answer as a subfolder of the requests folder; its own subfolders are answered only
-      when it is the folder asked about.
-    - The incoming folder is never in the answer.
-
-  Args:
-    folder: The requests folder or its archive.
-
-  Returns:
-    The subfolders that lack a note, ordered by name.
-
-  Raises:
-    OSError: When an existing folder cannot be read.
-    spec_paths.VaultRootError: When the incoming folder cannot be resolved from the settings.
-  """
-
-  # Contract:
-  # A folder without a note of its own name is left out when a request file of that name stands beside it, for it
-  # holds what that request's experts returned. A hidden folder is never in the answer either.
-
-  # Contract:
-  # A folder that does not exist MUST answer with an empty list, never an error.
-
-  # Contract:
-  # The archive is never answered as a subfolder of the requests folder; its own subfolders are answered only when it
-  # is the folder asked about. The incoming folder is never answered.
-
-  # guard: a catalog without a requests folder holds no subfolder
-  if not folder.is_dir():
-    return []
-
-  # a folder beside a request file of its name holds what that request's experts returned, so it needs no note
-  incoming = incoming_dir(folder).resolve()
-  return [
-      entry for entry in ( folder / name for name in sorted(os.listdir(folder)) )
-      if _is_request_dir(entry) and not (entry / f"{entry.name}{_MD_SUFFIX}").is_file()
-      and not (folder / f"{entry.name}{_MD_SUFFIX}").is_file() and entry.resolve() != incoming
-  ]
-
-
-def list_duplicate_names(folder: Path) -> list[str]:
-  """
-  List the request names that two requests share.
-
-  Guarantees:
-    - A name is a duplicate only when two requests hold it, a file and a folder with its note. A folder without a
-      note beside a request file of its name makes no duplicate.
-
-  Args:
-    folder: The requests folder to inspect.
-
-  Returns:
-    The duplicate names, sorted and without repeats.
-
-  Raises:
-    OSError: When an existing folder cannot be read.
-  """
-
-  # Contract:
-  # A name is a duplicate only when two requests hold it, a file and a folder with its note. A folder without a note
-  # beside a request file of its name makes no duplicate.
-
-  names = [ request.stem for request in list_requests(folder) ]
-  return sorted({ name for name in names if names.count(name) > 1 })

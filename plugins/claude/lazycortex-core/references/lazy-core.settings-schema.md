@@ -69,20 +69,35 @@ Sections are **owned by individual plugins** and migrate independently. There is
 |---|---|
 | `sandbox` (the whole section) | the confinement of every job: its switches, path lists, network allowlist and excluded commands |
 | `daemon.git.worktree_bootstrap_cmd` | the shell command the pump runs in a fresh job worktree |
-| `daemon.supervisor` (the whole block) | how the supervisor unit starts the daemon (`dev_mode`, `login_shell`, `env_files`, …) |
+| `daemon.git.post_push_hook` | the shell command the daemon runs after a push that advanced origin |
+| `daemon.git.allowed_hooks` | the git hooks of the checkout that run on the daemon's own commits |
+| `daemon.supervisor` (the whole block) | how the supervisor unit starts the daemon (`dev_mode`, `login_shell`, `env_files`, `start_at_boot`, …) |
 | `daemon.token_env` | the variable holding the daemon's OAuth token |
 | `providers` (the whole section) | the endpoints and token variables expert jobs spawn against |
+| `live_session` (the whole section) | whether a test job may start a live Claude session outside its sandbox, and what that session may reach |
+| `external_dirs.root` | where the declared external directories are linked from |
+| `external_dirs.confirmed` | which declared external directories jobs may write |
 
-The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them still recorded in the tracked file is ignored; `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-localize --cwd <repo-root>` moves it into the local overlay of the checkout and of the daemon checkout `daemon.run_here` names for this host, never overwriting a value an overlay holds, and then removes it from the tracked file of this checkout only (core migration steps `001-local-only-daemon-keys` and `004-local-only-sandbox-section`, run by `/lazy-core.setup`). `settings-localize --check` prints `{"tracked": [...]}` and exits 0 while any such key is recorded, 1 when none is; `/lazy-core.audit` D20 reports each one.
+One more key counts from the local overlay with an exception: `routines.<name>.command`. In the tracked file it runs only when an installed plugin declared that command as a routine; any other command runs only from the overlay, and there it replaces the tracked one whole. The rules and a full example: `lazy-core.routine-commands.md`.
 
-**Which sections are versioned.** Only the keys listed in `CURRENT_VERSIONS` (`bin/lazy_settings.py`) — `migrate_all` iterates that constant and nothing else, so a key absent from it is never stamped with an `_version` on disk and can never acquire a migration ladder. `load_section` itself is indifferent: it reads and merges any top-level key it is handed, versioned or not. Three live sections are read that way without appearing in the constant:
+The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them recorded in the tracked file enables nothing, and no code copies it into an overlay: a job could write it there, and a copy would turn its text into the operator's consent. Only the operator enables such a key, in the local overlay of the checkout that needs it — the daemon's checkout for whatever governs jobs.
+
+- `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-ignored --cwd <repo-root>` prints `{"ignored": [...], "file": ...}`, the dotted names without their values, and exits 0 while any such key is recorded, 1 when none is, 2 when the file does not parse. `/lazy-core.setup`, `lazy-core.autosetup` and `/lazy-core.audit` D20 report what it names. One value is printed: when the tracked file records `daemon.git.post_push_hook`, the object also carries `commands`, `{"daemon.git.post_push_hook": <the recorded command>}`, so the operator can set the command in the overlay by hand.
+- `settings-ignored --drop` removes those keys from the tracked file of this checkout and prints `{"dropped": [...], "file": ..., "overlay": ..., "note": ...}`, with the same `commands` when it removed `daemon.git.post_push_hook`; it never writes an overlay. Core migration step `006-drop-ignored-local-only-keys` runs it once per checkout, superseding steps 001 and 004, which used to move the values. A removed value stays in the git history of the file only when it was committed.
+
+**A routine never writes these files.** The daemon marks every process it starts for a routine with `LAZYCORTEX_ROUTINE_PROCESS`, and its children inherit the mark; only a live session started for a test gets a clean environment, with a sandbox of its own. In a marked process the core CLI refuses to write, move or copy over a file that grants rights: the local overlay and `.claude/settings.local.json` of any checkout, the settings files in the user's Claude config directory, and the sandbox file `.runtime/sandbox.settings.json`. It also refuses `sandbox-sync` with an extra grant. A command that a plugin declared comes from the tracked file, so without this a job could use one to set the overlay. The expert pump keeps the writes a job needs: rebuilding the sandbox file from its own sources, turning plugin auto-update off, stripping the `additionalDirectories` entries macOS asks consent for, and copying the two local settings files into a fresh job worktree. Turning auto-update off also copies a marketplace that the tracked `.claude/settings.json` declares and the local file does not name. The local entry wins over the tracked one, so each copy is recorded in the overlay under `autoupdate_lock.marketplaces`: it is renewed when the tracked entry changes and removed when that goes, and an entry that differs from the record is the operator's and stays. In a checkout locked before there was a record, an entry equal to the tracked one counts as a copy.
+
+**A section read from the machine-wide file alone.** `provider_accounts` in `~/.claude/lazy.settings.json` holds the accounts API providers spend under, see **The `provider_accounts` section** below. A section of that name in a project's files is not read.
+
+**Which sections are versioned.** Only the keys listed in `CURRENT_VERSIONS` (`bin/lazy_settings.py`) — `migrate_all` iterates that constant and nothing else, so a key absent from it is never stamped with an `_version` on disk and can never acquire a migration ladder. `load_section` itself is indifferent: it reads and merges any top-level key it is handed, versioned or not. Five live sections are read that way without appearing in the constant:
 
 | Key | Read by | Shape |
 |---|---|---|
-| `providers` | `provider_env.resolve_provider` | `{<name>: {base_url, token_env, models}}`, read only from the local overlay — see `lazy-core.expert-runtime-schema` § Providers |
+| `providers` | `provider_env.resolve_provider` | `{<name>: {base_url, token_env, models, billing, account, codex_home}}`, read only from the local overlay — see `lazy-core.expert-runtime-schema` § Providers |
 | `hooks` | `hook_gate` | `{disabled: [<hook short name>, ...]}` — see `lazy-core.expert-runtime-schema` § Lazycortex hooks |
 | `models` | `model_limits.validate`, `model_limits.resolve_max_budget_usd` | `{max_budget_usd, providers: {<name>: {max_budget_usd, tiers: {<tier>: {max_budget_usd}}}}}` — see **The `models` section** below |
 | `sandbox` | `sandbox_scope.load_declared` | Claude Code's own `sandbox` object (`network.allowedDomains` above all), laid over the expert-spawn sandbox file; read only from the local overlay — see `lazy-core.expert-runtime-schema` § Sandbox |
+| `live_session` | `live_session_access.SessionAccess.load` | `{enabled, plugins, network, filesystem, key_env, repo_mark}`, read only from the local overlay — see `lazy-core.expert-runtime-schema` § Live sessions |
 
 **The `agent` field of an expert.** `experts.<expert>.agent` names the agent the expert's jobs run, in one of three forms that `expert_pump.parse_agent_plugin` and `reference_resolver` read:
 
@@ -94,10 +109,40 @@ The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them 
 
 **The `provider` field of an expert.** `experts.<expert>.provider` is read through `provider_env.resolve_expert_provider` only:
 
+- Job queued by a routine that sets `provider` or `model`: the routine's value goes before the expert's (`lazy-core.routine-types-schema`).
 - Field absent or empty: the expert runs on the Claude subscription.
 - `"claude"`: the expert runs on the Claude subscription; the name is reserved, so no `providers` entry can carry it, and a local-file value of `claude` overrides a tracked provider name.
 - Any other name: the expert runs on that `providers` entry, and its `model`, when set, is one of the four tier aliases.
 - Expert on the Claude subscription: `model` may be a full model name.
+
+**The `provider_accounts` section.** One record per account of an API provider, kept once per machine in `~/.claude/lazy.settings.json`, so the projects that spend under one account share its limit and prices:
+
+```json
+{
+  "provider_accounts": {
+    "<account>": {
+      "weekly_limit_usd": 50,
+      "week_resets_at": "2026-01-05T00:00:00+03:00",
+      "prices_usd_per_mtok": {
+        "<model>": { "input": 1.0, "cache_read": 0.1, "cache_write": 1.0, "output": 4.0 }
+      }
+    }
+  }
+}
+```
+
+- `<account>`: letters, digits, `.`, `_` and `-`, a letter or a digit first. `providers.<name>.account` names it.
+- `weekly_limit_usd`: dollars per week, above 0. It needs `week_resets_at` and a price for each of the provider's four models. Absent: the account only counts its spend.
+- `week_resets_at`: any one moment the week resets, ISO 8601 with an offset. Weeks of seven days are counted from it both ways.
+- `prices_usd_per_mtok`: dollars per million tokens, keyed by the model name as the provider's `models` writes it. A model carries all four prices.
+- No key has a default. An unknown key is refused; keys starting with `_` are ignored.
+- Written by `/lazy-core.providers`, with numbers the operator gives.
+
+**Verbs of providers and accounts.** Each takes the form of § 1:
+
+- `provider-validate <name> --entry <json>` and `provider-account-validate <name> --entry <json>`: print a JSON list of errors and write nothing; `[]` and exit 0 when the entry is valid, exit 1 otherwise. The second judges the account alone, not whether it prices a provider's models.
+- `provider-usage [--cwd <repo-root>]`: prints one row per provider, `claude` first: `provider`, `billing`, `account`, `unlimited` (an API with no weekly limit), `spent_percent` (percent by window name, empty while unknown), `held_until` (epoch seconds, or null when no job waits) and `error` (why the provider, its account or its boundary cannot be used, or null). Exits 1 when a row carries an error. It reads what is on record and asks no provider.
+- `settings-provider-spend [--check] [--cwd <repo-root>]`: replaces the retired `warning_utilization_threshold` with `stop_at_percent.claude` in both settings files and writes `billing: "api"` on each overlay provider that names no kind. Prints `{"changes": {...}, "dropped": {...}}` by file. `--check` writes nothing and exits 1 when there is nothing to change; an unreadable file exits 2.
 
 **The `models` section.** Per-session spend limits, one number per session (`claude -p --max-budget-usd`):
 
@@ -114,10 +159,10 @@ The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them 
 }
 ```
 
-- Unit: dollars, as Claude Code estimates them; tokens of a third-party provider's model are counted at Claude prices.
+- Unit: dollars, as Claude Code estimates them; tokens of a third-party provider's model are counted at Claude prices. An account's weekly limit is counted apart, at the account's own prices.
 - Order of the pick, first level that names a number wins: `experts.<expert>.max_budget_usd`, then `models.providers.<provider>.tiers.<tier>.max_budget_usd`, then `models.providers.<provider>.max_budget_usd`, then `models.max_budget_usd`.
 - Tier level: applies only when the session's `model` is one of the four tier aliases; a full model name skips it.
-- Provider name: the expert's `provider`, `claude` when it has none.
+- Provider name: the one the job runs on, `claude` when neither the routine nor the expert names one.
 - No key at any level: the session has no limit.
 - `claude`: reserved; may appear in `models.providers` with no `providers` record. Any other name in `models.providers` must exist in the `providers` section.
 - Valid value: a positive finite number; a string, `0`, a negative number, a bool, `null` and a list are refused.

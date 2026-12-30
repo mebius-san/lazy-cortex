@@ -6,7 +6,7 @@ execution-discipline-waiver: "thin dispatcher — work lives in bin/finalize.py 
 ---
 # lazy-review.finalize
 
-The finalize-commit is the audit-trail terminator: after it, the document looks like an ordinary markdown file again, with `review_result: approved` — the one `review_*` key the strip leaves standing — and a `# History` log to prove the lifecycle.
+The finalize-commit is the audit-trail terminator: after it, the document looks like an ordinary markdown file again, with `review_result: approved` — the one `review_*` key the strip leaves standing — and a `# History` of what was turned down or taken out, when the review recorded any. `# Review log` goes with the rest of the markup; for a document split into parts the history lies in `history.md` beside it and rides the same commit.
 
 Normally the dispatcher fires this branch automatically once every final writer has confirmed; this skill is the operator's hand-crank for the rare case where they want to close out a doc manually.
 

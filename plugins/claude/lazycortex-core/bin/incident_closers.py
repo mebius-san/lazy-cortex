@@ -12,8 +12,12 @@ import runtime_state  # pylint: disable=import-error
 from install_cli import compute_repo_id  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  JOBS_BASE, EnvVar, IncidentActor, IncidentKey, IncidentResolution, IncidentState,
+  JOBS_BASE, EnvVar, IncidentActor, IncidentKey, IncidentResolution, IncidentState, SettingsFile, SettingsKey,
 )
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from lazy_settings import load_section  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from provider_env import CLAUDE_PROVIDER, ProviderBilling, ProviderKey  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -32,6 +36,13 @@ _CHECKOUT_PREFIXES = (
   "daemon:", "daemon-registry:", "pump:", "claude-launch:", "worktree:sweep/", "worktree:sweep-locked/",
   "rate-limit-flags:",
 )
+# Incident-key prefix of a held provider, and of one whose spent percent could not be read, each followed by the
+# checkout's directory name and the provider
+_HOLD_PREFIX = "provider-hold:"
+_USAGE_PREFIX = "provider-usage:"
+# Incident-key prefix of a failed step of the pump, and the place of the provider in the key when it names one
+_PUMP_PREFIX = "pump:"
+_PROVIDER_PART = 2
 # Incident-key prefix of a halt, followed by the checkout's directory name
 _HALT_PREFIX = "halt:"
 # Incident-key prefix of a failed supervisor reload, followed by the checkout's unit id
@@ -130,6 +141,8 @@ def close_gone_subjects(repo: Path, routines: Container[str], experts: Container
 
   Guarantees:
     - An incident of a routine or expert that the arguments do not name is closed as `unregistered`.
+    - A provider's incident is closed as `gone` once the settings no longer list the provider or the checkout goes by
+      another name, and an unread usage also once the provider is no longer a subscription.
     - An incident whose key names nothing this pass can judge is left alone, and so is a halt's while a halt stands.
 
   Notes:
@@ -142,6 +155,10 @@ def close_gone_subjects(repo: Path, routines: Container[str], experts: Container
 
   Returns:
     The number of incidents closed.
+
+  Raises:
+    ValueError: If a provider's incident waits and a settings file is not valid JSON or not a JSON object.
+    OSError: If a provider's incident waits and a settings file cannot be read.
   """
 
   # Contract:
@@ -156,9 +173,10 @@ def close_gone_subjects(repo: Path, routines: Container[str], experts: Container
   # # An incident ends with the thing it names
   # An incident closes when the step that failed succeeds. When the thing it names is gone, that step never runs
   # again and nothing else would look at the incident. So an incident of a routine or an expert that left the
-  # settings closes, and so does one of a queue folder that is gone or can be listed again. A checkout that was
-  # renamed writes its incidents under its new name, so those under any other name close too. A standing halt is
-  # the exception: it is reported once, so its incident keeps the old name until the halt is lifted.
+  # settings closes, and so does one of a provider the settings no longer list and one of a queue folder that is
+  # gone or can be listed again. A checkout that was renamed writes its incidents under its new name, so those under
+  # any other name close too. A standing halt is the exception: it is reported once, so its incident keeps the old
+  # name until the halt is lifted.
 
   # both spellings of a checkout reached through a link are its own
   names = { repo.name, repo.resolve().name }
@@ -178,6 +196,13 @@ def close_gone_subjects(repo: Path, routines: Container[str], experts: Container
       resolution = _judge_queue(repo / JOBS_BASE / queue)
     elif (checkout := _read_name(key, _CHECKOUT_PREFIXES, _PATH_SEP)) is not None:
       resolution = None if checkout in names else IncidentResolution.GONE
+
+      # a pump step kept per provider names it after the cause, and ends with the provider
+      provider = key.split(_PATH_SEP, _PROVIDER_PART)[_PROVIDER_PART:]
+      if resolution is None and key.startswith(_PUMP_PREFIX) and provider:
+        resolution = _judge_provider(repo, f"{checkout}{_PATH_SEP}{provider[0]}", names, is_usage = False)
+    elif (held := _read_name(key, ( _HOLD_PREFIX, _USAGE_PREFIX ), None)) is not None:
+      resolution = _judge_provider(repo, held, names, is_usage = key.startswith(_USAGE_PREFIX))
     elif (halted := _read_name(key, ( _HALT_PREFIX, ), None)) is not None:
       resolution = None if is_halted or halted in names else IncidentResolution.GONE
     elif (unit := _read_name(key, ( _UNIT_PREFIX, ), None)) is not None:
@@ -228,6 +253,36 @@ def _read_name(key: str, prefixes: tuple[str, ...], separator: str | None) -> st
     return None
   name = key[len(prefix):]
   return name if separator is None else name.partition(separator)[0]
+
+
+def _judge_provider(repo: Path, name: str, checkouts: set[str], *, is_usage: bool) -> str | None:
+  """
+  Judge whether the incident of a checkout's provider still names something that is there.
+
+  Args:
+    repo: Repository root whose settings are read.
+    name: The part of the incident key naming the checkout and the provider.
+    checkouts: The names the checkout goes by.
+    is_usage: True for an incident of an unread usage, False for one of a held provider.
+
+  Returns:
+    The `gone` resolution when the incident has nothing left to speak of, else None.
+
+  Raises:
+    ValueError: If a settings file is not valid JSON or not a JSON object.
+    OSError: If a settings file cannot be read.
+  """
+  checkout, _, provider = name.partition(_PATH_SEP)
+  section = load_section(repo / SettingsFile.REL, SettingsKey.PROVIDERS)
+  entry = section.get(provider)
+
+  # guard: the checkout goes by another name now, or the settings no longer list the provider
+  if checkout not in checkouts or (provider != CLAUDE_PROVIDER and not isinstance(entry, dict)):
+    return IncidentResolution.GONE
+
+  # only a subscription is asked how much of it is spent, so a provider turned into an API has no such question
+  is_asked = isinstance(entry, dict) and entry.get(ProviderKey.BILLING) == ProviderBilling.SUBSCRIPTION
+  return IncidentResolution.GONE if is_usage and not is_asked else None
 
 
 def _judge_queue(folder: Path) -> str | None:

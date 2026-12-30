@@ -1,7 +1,7 @@
 ---
 name: lazy-obsidian.iconize-config
 description: "Use when the iconize resolver misses a value — a role, step, or request status with no icon — or when the operator wants to change or drop one. Wizard over the vault's local `.claude/iconize/obsidian-icon-map.json`; the canonical way to seed a registry entry instead of hand-editing that JSON. Requires `lazy-obsidian.iconize-install` to have run first."
-allowed-tools: Read, Write, Edit, Bash(mkdir -p *), Bash(git rev-parse*), Bash(date *), AskUserQuestion, Agent
+allowed-tools: Read, Write, Edit, Bash(mkdir -p *), Bash(git rev-parse*), Bash(date *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), AskUserQuestion, Agent
 argument-hint: "[registry-name] — e.g. roles | steps | requests.classification | requests.status_color"
 ---
 # Configure iconize-sync icon-map
@@ -108,7 +108,7 @@ One `AskUserQuestion` per field:
    AskUserQuestion: header "Icon colour", question "Colour for `<registry path>.<key>`, or `none` for monochrome?", options `none` — "monochrome; no iconColor key", plus free text via an "Other" answer.
    ```
 
-Validate with the worker's validators (shell out to `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/iconize_sync.py" --validate-entry ...` — see Task 11b below for this helper flag).
+Validate with the worker: run `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/iconize_sync.py" --validate-entry` and pass the entry on stdin as one JSON object, `{"iconName": "<icon>", "iconColor": "<colour>"}`, with `iconColor` left out for a monochrome icon. Exit 0 means the entry is valid; exit 1 means it is not, and stderr names the reason.
 
 ### Step 4b — Edit
 
@@ -156,8 +156,8 @@ Context (print before asking):
 - Where: Step 6 — Loop or exit; target obsidian-icon-map.json
 - Found: this run so far: <added / edited / removed entries>, written in Step 5
 - Why asking: whether there is more to change is the operator's intent
-- Answers: `continue` — back to Step 2; `exit` — Report, then Step 7
-AskUserQuestion: header "More changes?", question "Change another entry in obsidian-icon-map.json, or exit?", options `continue` — "pick another registry", `exit` — "print the report and log the run".
+- Answers: `continue` — back to Step 2; `exit` — print the report and end the run
+AskUserQuestion: header "More changes?", question "Change another entry in obsidian-icon-map.json, or exit?", options `continue` — "pick another registry", `exit` — "print the report and end the run".
 ```
 
 On exit, print one report line per task in the canonical list above, each with an outcome word (e.g. `located`, `picked`, `added`, `edited`, `removed`, `written`, `exited`).
@@ -173,4 +173,4 @@ One `AskUserQuestion` per decision. Never bundle multiple fields into a single p
 ## Notes
 
 - This skill only touches registries. To change matcher logic, edit `obsidian-icon-map.json` by hand — matchers are structural and benefit from seeing the whole file at once.
-- After any registry change, remind the user to run `lazy-obsidian.iconize-sync reconcile` so `data.json` picks up the new entries.
+- After any registry change, remind the user to run `lazy-obsidian.iconize-sync reconcile` so the frontmatter of the matched notes picks up the new entries. The worker never writes `data.json`.

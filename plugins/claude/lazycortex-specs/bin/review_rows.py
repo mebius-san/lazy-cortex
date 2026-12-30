@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass
@@ -23,6 +22,9 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -104,19 +106,19 @@ class GateRow:
 
 
 # ----------------------------------------------------------------------------------------
-def _find_all_scope_files(note: Path, role: str) -> list[str]:
+def _find_all_scope_files(note: Path, role: str) -> dict[str, Path]:
   """
-  List the documents beside a note that fall in its review scope.
+  List the documents of a note's folder that fall in its review scope.
 
   Level notes cover only the level documents of their own folder, in ladder order; any other note covers every
-  other markdown file beside it, alphabetically.
+  other markdown file of its asset, a lone file or the note of its own folder, alphabetically.
 
   Args:
     note: Path of the folder note.
     role: The note's `spec_role` value.
 
   Returns:
-    File names, relative to the note's folder, in scope order.
+    Each document's file name mapped to its path, in scope order; of two files of one name, the one nearest the note.
   """
 
   # Domain(spec.notes):
@@ -125,17 +127,19 @@ def _find_all_scope_files(note: Path, role: str) -> list[str]:
   # of a product or of the catalog root, covers only the five level documents of its own folder: vision, use-cases,
   # design, ui-design and tech, taken in that ladder order. It never covers the documents of a product nested inside
   # it, because those belong to the nested product's own note. An asset status note covers every other markdown
-  # file that sits beside it, taken in alphabetical order.
+  # document of its asset, a lone file or the note of its own folder alike, taken in alphabetical order.
 
   # a level note owns exactly the ladder's documents of its own folder, in writing order
   if role in LEVEL_ROLES:
-    return [ name for name, _doc_type, _gate in LevelDoc.CHAIN if (note.parent / name).is_file() ]
+    ladder = { name: doc_paths.locate(note.parent, name) for name, _doc_type, _gate in LevelDoc.CHAIN }
+    return { name: doc for name, doc in ladder.items() if doc.is_file() }
 
-  # an asset note owns every other markdown file beside it, alphabetically
-  return sorted(
-      entry for entry in os.listdir(note.parent)
-      if entry.endswith(_MD_SUFFIX) and entry != note.name and (note.parent / entry).is_file()
-  )
+  # an asset note owns every other markdown file of its asset, alphabetically
+  found: dict[str, Path] = {}
+  for doc in sorted(doc_paths.list_documents(note.parent), key = lambda path: ( len(path.parts), path )):
+    if doc != note and doc.is_file():
+      found.setdefault(doc.name, doc)
+  return dict(sorted(found.items()))
 
 
 def _is_owed(repo: Path, doc: Path, product: str | None) -> bool:
@@ -201,7 +205,7 @@ def read_review_candidates(repo: Path, note: Path) -> list[str]:
   Guarantees:
     - The documents come back in scope order: the level ladder order (vision, use-cases, design, ui-design, tech) on
       a level note, alphabetical order on an asset note.
-    - A halted note, a cancelled asset's note and a published release's note yield an empty list; an untyped
+    - A halted note, a cancelled asset's note and a closed release's note yield an empty list; an untyped
       document, an undeclared or non-reviewed type, an append-only type, a cancelled document and a document
       already under review are never listed.
 
@@ -210,7 +214,7 @@ def read_review_candidates(repo: Path, note: Path) -> list[str]:
     note: Path of the folder note, located inside the repository.
 
   Returns:
-    File names, relative to the note's folder, in scope order. Empty when the note carries `spec_halted: true` or
+    File names of the documents, in scope order. Empty when the note carries `spec_halted: true` or
     `spec_cancelled: true`, or is a release note (`spec_asset_type: release`) carrying `spec_released: true`.
 
   Raises:
@@ -223,7 +227,7 @@ def read_review_candidates(repo: Path, note: Path) -> list[str]:
   # it never changes with how the scope is listed.
 
   # Contract:
-  # A halted note, a cancelled asset's note (`spec_cancelled: true`) and a published release's note yield an empty
+  # A halted note, a cancelled asset's note (`spec_cancelled: true`) and a closed release's note yield an empty
   # list. An untyped document, an undeclared or
   # non-reviewed type, an append-only type, a cancelled document and a document already under review are never
   # listed.
@@ -251,11 +255,11 @@ def read_review_candidates(repo: Path, note: Path) -> list[str]:
     return []
 
   # Domain(spec.notes):
-  # # A published release owes no review checkbox
-  # A published release is frozen: its plans and reports are the record of what shipped, and nothing about it is
+  # # A closed release owes no review checkbox
+  # A closed release is frozen: its plans and reports are the record of what shipped, and nothing about it is
   # reviewed again. Its note therefore hangs no open-review checkbox row, whatever documents sit beside it.
 
-  # guard: a published release is frozen, so none of its documents is offered a review
+  # guard: a closed release is frozen, so none of its documents is offered a review
   if (note_fm.get(AssetTypeKey.TYPE, "").strip() == ReleaseKey.ASSET_TYPE
       and flip_gate.is_true(note_fm, Gate.RELEASED)):
     return []
@@ -267,8 +271,8 @@ def read_review_candidates(repo: Path, note: Path) -> list[str]:
 
   # keep the scope's order, dropping every document that is not owed a row
   return [
-      name for name in _find_all_scope_files(note, flip_gate.note_role(note_fm))
-      if _is_owed(repo, note.parent / name, product)
+      name for name, doc in _find_all_scope_files(note, flip_gate.note_role(note_fm)).items()
+      if _is_owed(repo, doc, product)
   ]
 
 
@@ -306,7 +310,7 @@ def _find_all_callout_spans(section_lines: list[str], opener: str) -> list[tuple
   return spans
 
 
-def _find_all_gate_spans(section_lines: list[str]) -> list[tuple[int, int]]:
+def find_all_gate_spans(section_lines: list[str]) -> list[tuple[int, int]]:
   """
   Locate the gate callouts of a section.
 
@@ -394,7 +398,7 @@ def parse_gate_rows(section_lines: list[str]) -> list[GateRow]:
     One `GateRow` per checkbox line, in section order; a gate callout without any checkbox line contributes one
     unticked row labelled by the text after its gate mark.
   """
-  return [ row for start, end in _find_all_gate_spans(section_lines)
+  return [ row for start, end in find_all_gate_spans(section_lines)
            for row in _parse_callout_rows(section_lines, start, end) ]
 
 
@@ -546,8 +550,8 @@ def read_review_stages(repo: Path, note: Path) -> dict[str, str]:
 
   # every scope document with a stage, keyed by its name
   stages: dict[str, str] = {}
-  for name in _find_all_scope_files(note, flip_gate.note_role(note_fm)):
-    doc_fm, _end = spec_frontmatter.parse((note.parent / name).read_text(encoding = _ENCODING))
+  for name, doc in _find_all_scope_files(note, flip_gate.note_role(note_fm)).items():
+    doc_fm, _end = spec_frontmatter.parse(doc.read_text(encoding = _ENCODING))
     if stage := doc_fm.get(StageKey.STAGE, "").strip():
       stages[name] = stage
   return stages
@@ -561,7 +565,7 @@ def _row_document(label: str) -> str | None:
     label: The row's label.
 
   Returns:
-    The document a `Review`, `Write` or `Revise` row names, or `None` for a launch or publication row.
+    The document a `Review`, `Write` or `Revise` row names, or `None` for a launch or closing row.
   """
   # a review row names its document outright
   if label.startswith(GateCheckbox.REVIEW_PREFIX):
@@ -649,11 +653,11 @@ def layout_section(section_lines: list[str], stages: dict[str, str], lang: str) 
   # Domain(spec.notes):
   # # Launch rows of one verb share one callout
   # Inside each group of the gates section, the launch rows that open with the same verb — write, review, start,
-  # rebuild, publish, revise, or any other first word — sit together in one callout titled by that verb exactly as
+  # rebuild, close, revise, or any other first word — sit together in one callout titled by that verb exactly as
   # the rows write it, whatever language the note is written in. The callout lists one checkbox per
   # row in ladder order, and the callouts themselves follow the ladder position of their first row. The explanation
   # is written once, at the bottom of the callout, never per row: write, review, revise, start, build, test,
-  # rebuild and publish rows carry a fixed explanation of what a tick does, in the note's language, and any other
+  # rebuild and close rows carry a fixed explanation of what a tick does, in the note's language, and any other
   # verb keeps the distinct explanations its rows brought along. A ticked row is the operator's gesture and stays in
   # its verb's callout as a
   # ticked checkbox. An older note that kept every row in a block of its own is read the same way and folded into
@@ -663,7 +667,7 @@ def layout_section(section_lines: list[str], stages: dict[str, str], lang: str) 
 
   # the spans of every gate and conflict callout, in section order
   conflict_spans = find_all_conflict_spans(section_lines)
-  block_spans = sorted([ *_find_all_gate_spans(section_lines), *conflict_spans ])
+  block_spans = sorted([ *find_all_gate_spans(section_lines), *conflict_spans ])
 
   # every line outside the callouts, as runs of written lines; a blank line or an old sub-heading ends a run and is
   # dropped, and so does the start of a callout
@@ -799,7 +803,7 @@ def drop_rows(section: list[str], doomed: set[int], tail: list[str]) -> None:
   # build their byte-preservation promises on this.
 
   # every callout from the back, so earlier indices stay valid while later lines go
-  for start, end in reversed(_find_all_gate_spans(section)):
+  for start, end in reversed(find_all_gate_spans(section)):
     rows = _parse_callout_rows(section, start, end)
     gone = [ row.line for row in rows if row.line in doomed ]
 
@@ -837,7 +841,7 @@ def _hang_review_rows(section: list[str], added: list[str], lang: str, tail: lis
            for file in added ]
 
   # an existing review callout takes the rows below its last checkbox
-  for start, end in _find_all_gate_spans(section):
+  for start, end in find_all_gate_spans(section):
     existing = _parse_callout_rows(section, start, end)
     if any(_parse_review_file(row) is not None for row in existing) and existing[-1].line != start:
       at = existing[-1].line + 1
@@ -845,7 +849,7 @@ def _hang_review_rows(section: list[str], added: list[str], lang: str, tail: lis
       return
 
   # otherwise a new review callout goes after the last gate callout, or after the section's last written line
-  spans = _find_all_gate_spans(section)
+  spans = find_all_gate_spans(section)
   insert_at = spans[-1][1] if spans else max(idx for idx, line in enumerate(section) if line.strip()) + 1
 
   # the new callout opens on a blank line, and one more closes it when a written line follows it

@@ -156,6 +156,8 @@ _SANITIZE_ROUTINE = "lazy-review.sanitize"
 # The coordinator-watch pathspec: its key in the routine, and the magic prefix and file tail around the watch root
 # waiver: core routine-schema key and git pathspec syntax, external formats rather than domain keys
 _PATH_FILTER, _GLOB_MAGIC, _GLOB_TAIL = "path_filter", ":(glob)", "**/*.md"
+# waiver: the spec catalog's own frontmatter vocabulary, owned by lazycortex-specs
+_OWNER_DOC_KEY = "spec_owner_doc"
 
 # Per-routine list of the config keys this plugin owns — corrected to the shipped value on
 # every install, where every other key the registration carries stays the operator's answer.
@@ -377,10 +379,12 @@ def _default_settings(repo: Path, existing: dict) -> dict:
               _PATH_FILTER: f"{_GLOB_MAGIC}{glob_root}{_GLOB_TAIL}",
               "interval_sec": 60,
               "timeout_sec": 60,
+              # a part of a document under review never carries the review's own keys, only its owner's name
               "filter": {
-                  "frontmatter": {
-                      ReviewKey.ACTIVE: {"in": [True], "not_in": []},
-                  },
+                  "any_of": [
+                      { "frontmatter": { ReviewKey.ACTIVE: {"in": [True], "not_in": []} } },
+                      { "frontmatter": { _OWNER_DOC_KEY: {"in": [], "not_in": [None, ""]} } },
+                  ],
               },
               "command": ["lazycortex-review", "coordinator-dispatch"],
               # The playbook is the coordinator's law. The markdown part of the operator's channel

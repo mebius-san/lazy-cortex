@@ -18,7 +18,7 @@ from pathlib import Path, PurePath
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Iterable
 
 
 _BIN = Path(__file__).resolve().parent
@@ -38,6 +38,13 @@ import nodes as _nodes  # noqa: E402  # pylint: disable=import-error,wrong-impor
 _TAGS_KEY = "tags"
 _DICTIONARY_KEY = "dictionary"
 _DEFAULT_TAG_DICTIONARY = "docs/tags.md"
+
+# The frontmatter keys a spec document names its type with, and a part or an attachment the document it belongs to.
+_OWNER_KEY = "spec_owner_doc"
+_DOCUMENT_KEYS = ( "spec_doc_type", _OWNER_KEY )
+
+# Encoding every document is read in.
+_ENCODING = "utf-8"
 
 
 # ----------------------------------------------------------------------------------------
@@ -322,6 +329,109 @@ def _match_frontmatter_filter(flt: dict, frontmatter: dict) -> bool:
   return True
 
 
+def is_folder_note(path: Path, frontmatter: dict | None = None) -> bool:
+  """
+  Tell whether a file stands for the folder it lies in rather than being a document of its own.
+
+  Guarantees:
+    - A file whose frontmatter carries a non-empty `spec_doc_type` or `spec_owner_doc` is never a folder note.
+    - A file named after its folder that cannot be read, or carries neither key, is a folder note.
+
+  Args:
+    path: The file.
+    frontmatter: The file's parsed frontmatter; None to read it from the file when the name alone does not decide.
+
+  Returns:
+    True for a file named after its own folder that names neither a document type nor an owner document.
+  """
+
+  # Domain(wiki.terms):
+  # # A folder note and a document in its own folder
+  # A folder note is a file named after the folder it lies in. It stands for the folder, so the wiki neither
+  # classifies nor links it and puts no term links into it. A spec document that has further files lies in a folder
+  # of its own name too, but it is still a document: it names its document type, and by that the wiki treats it like
+  # any other document. The same holds for a part of a split document that has files of its own: it names the
+  # document it belongs to.
+
+  # Contract:
+  # A file whose frontmatter carries a non-empty `spec_doc_type` or `spec_owner_doc` is NEVER a folder note. A file
+  # named after its folder that cannot be read, or carries neither key, is one. Every place of the plugin that
+  # leaves folder notes alone MUST ask here.
+
+  # guard: only a file named after its own folder can stand for it
+  if path.stem != path.parent.name:
+    return False
+  values = _read_frontmatter(path) if frontmatter is None else frontmatter
+  return not any(str(values.get(key) or "").strip() for key in _DOCUMENT_KEYS)
+
+
+def is_excluded(repo: Path, rel: str, globs: Iterable[str], matcher: GlobMatcher) -> bool:
+  """
+  Tell whether exclusion globs leave a file out, by its own path or by the document it belongs to.
+
+  Guarantees:
+    - A file that names an existing owner document is left out together with that document.
+
+  Args:
+    repo: Repository root.
+    rel: Repo-relative POSIX path of the file.
+    globs: The exclusion globs.
+    matcher: Glob matcher used for the comparison.
+
+  Returns:
+    True when a glob matches the file, or a document it belongs to directly or through another part.
+  """
+
+  # Contract:
+  # A file whose frontmatter names an existing owner in `spec_owner_doc` is left out whenever a glob matches that
+  # owner, or the owner's own owner. Every place of the plugin that applies exclusion globs to documents MUST ask
+  # here.
+
+  # Domain(wiki.scope):
+  # # A part follows its document out of a scope
+  # A spec document may be split into parts that lie beside it in its folder, each naming the document it belongs
+  # to. A pattern that excludes the document excludes its parts as well, and the parts of its parts, whatever they
+  # are called. A part whose document is missing is judged by its own path alone.
+
+  # guard: nothing is excluded, so no file needs to be read
+  patterns = list(globs)
+  if not patterns:
+    return False
+  place, seen = PurePath(rel), set[PurePath]()
+
+  # each step climbs to the named owner; owners that name each other in a circle end the climb
+  while place not in seen:
+    seen.add(place)
+    if any(matcher.match(place.as_posix(), glob) for glob in patterns):
+      return True
+    owner = str(_read_frontmatter(repo / place).get(_OWNER_KEY) or "").strip()
+
+    # a part with files of its own lies in a folder of its name, one level below its owner
+    folder = place.parent.parent if place.stem == place.parent.name else place.parent
+
+    # guard: a file that belongs to no document, or whose document is gone, stands alone
+    if not owner or PurePath(owner).name != owner or not (repo / folder / owner).is_file():
+      return False
+    place = folder / owner
+  return False
+
+
+def _read_frontmatter(path: Path) -> dict:
+  """
+  Read a file's frontmatter.
+
+  Args:
+    path: The file.
+
+  Returns:
+    The parsed mapping; `{}` for a file that is missing, unreadable, not UTF-8 text, or without frontmatter.
+  """
+  try:
+    return _parse_frontmatter(path.read_text(encoding = _ENCODING))
+  except (OSError, UnicodeDecodeError):
+    return {}
+
+
 def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
   """
   Apply a composite scope filter against one node.
@@ -351,15 +461,14 @@ def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
   # waiver: routine-config schema field name, single source in the filter schema
   want = flt.get("folder_note")
   if isinstance(want, bool):
-    node_path = Path(str(path)) if path is not None else None
-    is_folder_note = node_path is not None and node_path.stem == node_path.parent.name
+    is_note = path is not None and is_folder_note(Path(str(path)), frontmatter)
 
     # want only folder-notes but this isn't one
-    if want and not is_folder_note:
+    if want and not is_note:
       return False
 
     # forbid folder-notes but this is one
-    if (not want) and is_folder_note:
+    if (not want) and is_note:
       return False
   return True
 
@@ -399,7 +508,6 @@ class ScopeResolver:
   _TOPICS_INDEX_ROLE = "topics-index"
   _MD_SUFFIX = ".md"
   _GIT_DIR = ".git"
-  _ENCODING = "utf-8"
 
   # Characters that make a glob segment a pattern rather than a literal name, and the wildcard
   # that spans whole path components.
@@ -434,7 +542,7 @@ class ScopeResolver:
     # an unreadable or malformed file is the same "no configuration" case as an absent one —
     # every caller treats the empty dict as unconfigured, never as an error to surface
     try:
-      with settings_file.open(encoding = self._ENCODING) as fh:
+      with settings_file.open(encoding = _ENCODING) as fh:
         data = json.load(fh)
     except (OSError, json.JSONDecodeError):
       return {}
@@ -702,7 +810,7 @@ class ScopeResolver:
 
     Returns:
       Sorted list of absolute `Path` objects for the scope's curated nodes — files matching a
-      `paths` glob, minus those an `exclude_paths` glob names, minus the topics index, minus
+      `paths` glob, minus those an `exclude_paths` glob leaves out, minus the topics index, minus
       whatever the scope's optional `filter` rejects, minus files whose bytes are not UTF-8 text.
     """
 
@@ -736,7 +844,7 @@ class ScopeResolver:
           break
 
         # excluded by an exclude_paths pattern
-        if any(self._matcher.match(rel, ep) for ep in exclude_globs):
+        if is_excluded(self._repo, rel, exclude_globs, self._matcher):
           break
 
         # the scope's own generated topics index is never one of its nodes
@@ -777,8 +885,8 @@ class ScopeResolver:
       cfg: A single scope-config dict (the value side of a `wiki.scopes` entry).
 
     Returns:
-      Sorted repo-relative POSIX paths of the files matching a `paths` glob, and no `exclude_paths` glob, that
-      are symbolic links leading to a file; empty when the scope holds none.
+      Sorted repo-relative POSIX paths of the files matching a `paths` glob, and left out by no `exclude_paths` glob,
+      that are symbolic links leading to a file; empty when the scope holds none.
     """
     paths_globs: list[str] = cfg.get(self._PATHS_KEY) or []
     exclude_globs = self._effective_excludes(cfg)
@@ -788,7 +896,7 @@ class ScopeResolver:
       rel for full, rel in self._list_glob_files(paths_globs)
       if full.is_symlink() and full.is_file()
       and any(self._matcher.match(rel, pat) for pat in paths_globs)
-      and not any(self._matcher.match(rel, ep) for ep in exclude_globs)
+      and not is_excluded(self._repo, rel, exclude_globs, self._matcher)
     })
 
   # ------------------------------------------------------------------
@@ -914,7 +1022,7 @@ class ScopeResolver:
     # the role marker lives in the frontmatter, so the file has to be read
     # limit: one frontmatter read per markdown candidate, cache by mtime if a walk ever drags
     try:
-      text = abs_path.read_text(encoding = self._ENCODING)
+      text = abs_path.read_text(encoding = _ENCODING)
     except (OSError, UnicodeDecodeError):
       # bytes that are not UTF-8 text are as unreadable as a missing file
       return False
@@ -936,7 +1044,7 @@ class ScopeResolver:
     # every consumer of the enumeration reads its nodes as text, so the file is decoded once here
     # limit: one whole-file read per candidate, cache by mtime if a walk ever drags
     try:
-      abs_path.read_text(encoding = self._ENCODING)
+      abs_path.read_text(encoding = _ENCODING)
     except OSError:
       # a file that cannot be read right now is not shown to be undecodable
       return False
@@ -966,12 +1074,7 @@ class ScopeResolver:
     # guard: no usable filter — accept without touching the file
     if not isinstance(flt, dict) or not flt:
       return True
-    try:
-      text = abs_path.read_text(encoding = self._ENCODING)
-    except (OSError, UnicodeDecodeError):
-      # bytes that are not UTF-8 text are as unreadable as a missing file
-      text = ""
-    return _match_filter(flt, _parse_frontmatter(text), abs_path)
+    return _match_filter(flt, _read_frontmatter(abs_path), abs_path)
 
   # ------------------------------------------------------------------
   def _effective_excludes(self, cfg: dict) -> list[str]:
@@ -989,7 +1092,7 @@ class ScopeResolver:
   # ------------------------------------------------------------------
   def _matches_scope(self, rel_posix: str, cfg: dict) -> bool:
     """
-    Return True when `rel_posix` matches at least one `paths` glob and no `exclude_paths` glob.
+    Return True when `rel_posix` matches at least one `paths` glob and no `exclude_paths` glob leaves it out.
 
     Args:
       rel_posix: Repo-relative POSIX path string.
@@ -1009,4 +1112,4 @@ class ScopeResolver:
       return False
 
     # an include match still loses to any exclude glob
-    return not any(self._matcher.match(rel_posix, ep) for ep in self._effective_excludes(cfg))
+    return not is_excluded(self._repo, rel_posix, self._effective_excludes(cfg), self._matcher)

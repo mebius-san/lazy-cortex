@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -18,6 +17,9 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -429,9 +431,9 @@ def _write_verified(path: Path, text: str, stage: str) -> None:
 
 def cascade_attachments(owner: Path, stage: str) -> list[str]:
   """
-  Mirror an owner document's stage onto its attachments.
+  Mirror an owner document's stage onto its attachments, and on to the attachments of those.
 
-  Attachments sitting in their own review (`review_active: true`) are skipped.
+  Attachments sitting in their own review (`review_active: true`) are skipped, their own attachments with them.
 
   Args:
     owner: The owner document whose folder is scanned for attachments.
@@ -447,26 +449,27 @@ def cascade_attachments(owner: Path, stage: str) -> list[str]:
   # Domain(spec.lifecycle):
   # # An attachment's stage mirrors its owner's
   # An attachment is a document that belongs to another document, its owner. It has no stage of its own: setting it
-  # directly is refused, and whenever the owner changes stage every attachment follows to the same stage. An
-  # attachment that is itself under review is left alone, because its reviewers own its state until that review ends.
+  # directly is refused, and whenever the owner changes stage every attachment follows to the same stage, an
+  # attachment of an attachment included. An attachment that is itself under review is left alone, because its
+  # reviewers own its state until that review ends.
 
+  # each candidate's own frontmatter says whose attachment it is; one sitting in its own review is not this cascade's
+  owners: dict[Path, Path] = {}
+  for path in doc_paths.list_documents(doc_paths.home(owner)):
+    if path != owner and path.is_file():
+      values, _end = spec_frontmatter.parse(spec_paths.read_text(path))
+      if values.get(AttachmentKey.OWNER_DOC) and values.get(SpecKey.REVIEW_ACTIVE) != _TRUE:
+        owners[path] = doc_paths.find_owner(path, values[AttachmentKey.OWNER_DOC])
+
+  # the owner's attachments first, then theirs, each document once
+  reached = [ owner ]
+  for document in reached:
+    reached.extend(path for path, found in owners.items() if found == document and path not in reached)
+
+  # an attachment already at the owner's stage is left byte for byte
   restamped: list[str] = []
-  for name in sorted(os.listdir(owner.parent)):
-    path = owner.parent / name
-
-    # guard: only another markdown file can be one of the owner's attachments
-    if path == owner or not name.endswith(_MD) or not path.is_file():
-      continue
-
-    # the candidate's own frontmatter says whose attachment it is
+  for path in reached[1:]:
     text = spec_paths.read_text(path)
-    values, _end = spec_frontmatter.parse(text)
-
-    # guard: a file owned by another document, or one sitting in its own review, is not this cascade's
-    if values.get(AttachmentKey.OWNER_DOC) != owner.name or values.get(SpecKey.REVIEW_ACTIVE) == _TRUE:
-      continue
-
-    # an attachment already at the owner's stage is left byte for byte
     new = _stamp_stage(text, stage)
     if new != text:
       _write_verified(path, new, stage)
@@ -486,7 +489,8 @@ def _refresh_containers(doc: Path) -> list[str]:
   Returns:
     Paths of the container notes whose stats changed.
   """
-  folder_note = doc.parent / f"{doc.parent.name}{_MD}"
+  asset_dir = doc_paths.home(doc)
+  folder_note = asset_dir / f"{asset_dir.name}{_MD}"
 
   # guard: a level document sits beside its level note, whose counts no stage move below it changes
   if folder_note.is_file():
@@ -495,7 +499,7 @@ def _refresh_containers(doc: Path) -> list[str]:
       return []
 
   # every container above the asset re-tallies, and only a note whose stats moved is reported
-  return [ str(note) for note in flip_gate.containers_above(doc.parent)
+  return [ str(note) for note in flip_gate.containers_above(asset_dir)
            if summary_render.apply_container_stats(note) ]
 
 

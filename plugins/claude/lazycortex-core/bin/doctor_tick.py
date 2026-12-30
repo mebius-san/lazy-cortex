@@ -17,8 +17,9 @@ Trigger conditions (OR-joined):
    `halted_since` is at least 1 hour old — operator clearly is not
    coming to fix it manually, doctor takes over.
 2. At least one `.experts/.jobs/<expert>/<job>/DEAD` marker exists
-   without a sibling `diagnosis.json` — there's a dead job waiting
-   for retry-or-permanent-fail judgment.
+   with neither a sibling `diagnosis.json` nor a sibling `CONSUMED`
+   marker — there's a dead job, not let go by its owner, waiting for
+   retry-or-permanent-fail judgment.
 
 When triggered, the tick gathers context (halt block, dead-job
 inventory with their `dead.json` + `error.json` + tails of
@@ -72,7 +73,7 @@ GIT_SYNC_ACTORS = ( "_git_pre", "_git_post" )
 
 def _dead_jobs_needing_doctor(repo: Path) -> list[dict]:
   """
-  Return entries for every DEAD job directory that has not yet been triaged.
+  Return entries for every DEAD job directory that has been neither triaged nor let go by its owner.
 
   Args:
     repo: Absolute path to the repository root.
@@ -84,10 +85,12 @@ def _dead_jobs_needing_doctor(repo: Path) -> list[dict]:
 
   # Domain(runtime.incidents):
   # # Un-triaged dead job
-  # A job that died is not yet an incident the doctor needs to see — only one that has not
-  # already been given a retry-or-permanent-fail judgment is. The judgment is recorded once
-  # and for good beside the job itself, so a job the doctor already looked at is never handed
-  # back to it a second time.
+  # A job that died is not yet an incident the doctor needs to see — only one that still awaits
+  # a retry-or-permanent-fail judgment is. The judgment is recorded once and for good beside the
+  # job itself, so a job the doctor already looked at is never handed back to it a second time.
+  # A dead job that its owner has let go awaits no judgment either, even if none was ever given.
+  # There is nothing left to judge, and handing it to the doctor would reopen its closed incident
+  # or run the job again.
 
   base = repo / JOBS_BASE
 
@@ -110,8 +113,8 @@ def _dead_jobs_needing_doctor(repo: Path) -> list[dict]:
       if not (jdir / JobMarker.DEAD).exists():
         continue
 
-      # jobs already triaged are not collected again
-      if (jdir / JobArtifact.DIAGNOSIS_JSON).exists():
+      # jobs already triaged are not collected again, nor are those whose owner has let them go
+      if (jdir / JobArtifact.DIAGNOSIS_JSON).exists() or (jdir / JobMarker.CONSUMED).exists():
         continue
       out.append({
         IncidentKey.EXPERT: edir.name,

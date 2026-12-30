@@ -10,9 +10,10 @@ source_skills:
   - lazy-html.domain-writer
   - lazy-html.help
   - lazy-html.install
-last_regen: 2026-12-25
-source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
-surface_sha: ede4278fc884804c9fbbd8fd3b5f88abb67e251c37d20deee4c8d1dbfe278f10
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: 0bbfe10929db1337a2a7fe92e127c8a1da38fc230cac9d16e48a12f667ead3de
+code_sha: f2fc0592f3a8685f4a2154820a41f151058883748ab77472fd5fd95d6d0677c2
 ---
 # Frequently asked questions
 
@@ -36,7 +37,7 @@ Yes. Re-run it after every plugin update. Files the plugin owns (the rules, the 
 
 ## How do I know whether the setup is healthy?
 
-Run `/lazy-html.audit`. It is read-only and runs thirteen checks: the rule mirror, the references the rules name, the plugin's own files, the wrappers, the overlay headers, the scaffold registry, the edit hook manifest, djLint, the reviewer expert, the agent model tiers, the presence of the seeded checker settings, the per-user `chk-html` launcher and the validity of the checker settings. Each finding names its repair route, and most of them are a re-run of `/lazy-html.install`. It never changes anything.
+Run `/lazy-html.audit`. It is read-only and runs fourteen checks: the rule mirror, the references the rules name, the plugin's own files, the wrappers, the overlay headers, the scaffold registry, the edit hook manifest, djLint, the reviewer expert, the agent model tiers, the presence of the seeded checker settings, the per-user `chk-html` launcher, the validity of the checker settings and the links from your overlay files to sections of the canon. Each finding that asks for an action names its repair route, often a re-run of `/lazy-html.install`. It never changes anything.
 
 ---
 
@@ -60,7 +61,7 @@ The checker proves form, not meaning. Whether a purpose comment says what a bloc
 
 ## Why is the guideline review not part of `chk-html all`?
 
-The review phase judges rules that depend on meaning, and a person or an agent has to read the files to apply them. `bash ./cli/chk-html review` collects the scope and the guideline layers into a manifest and exits 2 while the review is pending; the `lazy-html.code-reviewer` agent then writes its findings, and `bash ./cli/chk-html review --render <findings.json>` prints them and exits 1 on a `FAIL`. `/lazy-html.check-style` drives this whole round for you.
+The review phase judges rules that depend on meaning, and a person or an agent has to read the files to apply them. `bash ./cli/chk-html review` collects the scope and the guideline layers into a manifest and exits 2 while the review is pending; the `lazy-html.code-reviewer` agent then writes its findings, and `bash ./cli/chk-html review --render <findings.json>` prints them and exits 1 on a `FAIL`. `/lazy-html.check-style` drives this whole round for you. If you set `CHK_REVIEW=headless`, the `review` command runs the reviewer itself through the Claude CLI and prints the findings in the same run.
 
 ---
 
@@ -102,13 +103,15 @@ Write a `waiver: <reason>` comment on the line above the markup. The reason has 
 
 ## What is the edit hook, and do I need to set it up?
 
-The hook is registered automatically when the plugin is enabled, with no install step. After every `Edit` or `Write` of a file with one of the plugin's extensions, it runs the `hcf` phase on that file and hands the findings back to Claude as context for the next turn. It never blocks an edit and says nothing about a clean file. `/lazy-html.audit` checks that its manifest is intact.
+The hook is registered automatically when the plugin is enabled, with no install step. After every `Edit` or `Write` of a file with one of the plugin's extensions, it runs the `hcf` phase on that file and hands the findings back to Claude as context for the next turn. It never blocks an edit and says nothing about a clean file, or about a file that an `exclude` glob in `[html.hcf]` matches. `/lazy-html.audit` checks that its manifest is intact.
 
 ---
 
 ## What are the overlay files for?
 
 `docs/guidelines/html/markup_guidelines.md` and `css_guidelines.md` hold your project's additions to the canon. They are read after the canon and win on conflict. Install creates them as stubs and never overwrites them, so what you write there stays.
+
+A section of an overlay may carry two optional HTML comments under its heading. `<!-- when: <case> -->` names the case in which the section is needed. `<!-- overrides: <heading> -->` names the canon section it changes, when your heading differs from the canon's. Where the canon repeats a heading, write the enclosing headings too, joined by ` > `. `/lazy-html.audit` reports an `overrides` marker that does not name exactly one canon heading.
 
 ---
 

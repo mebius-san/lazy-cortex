@@ -4,6 +4,8 @@
       "stages": true,
       "review": true,
       "append_only": false,
+      "max_kb": 30,
+      "split": "none",
       "icon": "LiTelescope",
       "color": "#94a3b8"
     },
@@ -11,6 +13,8 @@
       "stages": true,
       "review": true,
       "append_only": false,
+      "max_kb": 30,
+      "split": "none",
       "icon": "LiTelescope",
       "color": "#94a3b8"
     },
@@ -53,6 +57,8 @@
       "stages": true,
       "review": true,
       "append_only": false,
+      "max_kb": 30,
+      "split": "none",
       "icon": "LiBug",
       "color": "#94a3b8"
     },
@@ -81,6 +87,7 @@
       "stages": false,
       "review": true,
       "append_only": true,
+      "split": "builds",
       "icon": "LiScrollText",
       "color": "#94a3b8"
     },
@@ -88,6 +95,7 @@
       "stages": false,
       "review": true,
       "append_only": true,
+      "split": "builds",
       "icon": "LiClipboardCheck",
       "color": "#94a3b8"
     },

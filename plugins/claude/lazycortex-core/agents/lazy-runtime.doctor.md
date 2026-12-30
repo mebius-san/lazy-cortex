@@ -20,6 +20,8 @@ You are NOT a wizard that asks the operator. You make the call yourself. If you 
 - `dead_jobs` — array of jobs with DEAD marker and no `diagnosis.json` yet. Each entry has:
   - `expert`, `job_id`, `jdir_rel` (path relative to repo)
   - `request_json`, `config_json`, `dead_json`, `error_json` (parsed)
+  - `dead_json.leftover_patch` + `dead_json.leftover_files`, present when the pump put the job's uncommitted edit away: the patch in the job's directory and the paths it holds. The tree is already clean of that edit, so there is nothing to revert; a retry starts from the last commit. Never apply the patch.
+  - `dead_json.leftover_error`, present when the edit stayed on the tree: why it was not put away
   - `attempts` (integer counter, bumped by pump on each spawn attempt)
   - `transcript_tail` (last 30 lines of Claude's stream-json transcript)
   - `source_state` — one entry per path in `config_json.source_paths`, each `{path, exists, frontmatter}`. This is the work the job was dispatched to do, as it stands **now** rather than as it stood at dispatch. A bundle can sit dead for days while the world moves on, and this is the only thing in the context that shows whether it did.

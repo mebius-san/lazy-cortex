@@ -152,6 +152,7 @@ class MarkdownStyleSplit:
       ValueError: If a settings file is not valid JSON or its top level is not a JSON object; nothing is written
         then.
       OSError: If a settings file cannot be read or written.
+      RightsWriteError: If a routine's process rewrites a settings file that grants rights.
     """
 
     # Contract:

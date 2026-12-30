@@ -201,7 +201,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
 
   # the settings root, and the other checkout the daemon may run from
   settings_root = spec_paths.require_settings_root(repo)
-  daemon_state, daemon_root = _find_daemon_checkout(settings_root)
+  daemon_state, daemon_root = find_daemon_checkout(settings_root)
   checkouts = [ settings_root ] if daemon_root is None else [ settings_root, daemon_root ]
 
   # everything is worked out before the first write, so a malformed settings or state file stops the run with nothing
@@ -238,7 +238,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   for root, _rel, args, changed in sections:
     for section, value in changed:
       cwd = settings_root if args == _HOME_ARGS else root
-      _call_core(cwd, _CORE_SET, section, *args, payload = json.dumps(value))
+      call_core(cwd, _CORE_SET, section, *args, payload = json.dumps(value))
 
   # limit: the daemon may rewrite these files between the read above and the write here, since no lock spans both;
   # the upgrade is a lock the daemon loop and this migration share
@@ -248,7 +248,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   return result
 
 
-def _find_daemon_checkout(settings_root: Path) -> tuple[str, Path | None]:
+def find_daemon_checkout(settings_root: Path) -> tuple[str, Path | None]:
   """
   Find the other checkout on this host the repository's daemon runs from.
 
@@ -263,7 +263,7 @@ def _find_daemon_checkout(settings_root: Path) -> tuple[str, Path | None]:
     RuntimeError: When the core call fails or answers no JSON object.
   """
   # waiver: argument vocabulary of core's own verb, used by this one call
-  stdout = _call_core(settings_root, _CORE_RUN_HERE, "check", "--json")
+  stdout = call_core(settings_root, _CORE_RUN_HERE, "check", "--json")
   try:
     answer = json.loads(stdout)
     state, path = answer[_RUN_HERE_STATE], answer[_RUN_HERE_PATH]
@@ -751,7 +751,7 @@ def _return_jobs(moved: list[tuple[Path, Path, str | None]]) -> None:
       spec_paths.write_text_atomic(job / _CONFIG_FILE, config)
 
 
-def _call_core(root: Path, verb: str, *args: str, payload: str | None = None) -> str:
+def call_core(root: Path, verb: str, *args: str, payload: str | None = None) -> str:
   """
   Run one verb of the core CLI against a checkout.
 

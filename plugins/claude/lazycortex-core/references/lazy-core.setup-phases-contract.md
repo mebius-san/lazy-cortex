@@ -1,5 +1,5 @@
 ---
-description: Contract for the `lazy_setup_phase:` frontmatter key — allowed values, ordering inside `lazy-core.setup`, the `lazy_setup_last:` phase-closer key, the companion `requires_live_session:` key, the chained-from-inside-another-install anti-pattern, and the canonical resolution of a repo's enabled plugin set.
+description: Contract for the `lazy_setup_phase:` frontmatter key — allowed values, ordering inside `lazy-core.setup`, the `lazy_setup_last:` phase-closer key, the companion `requires_live_session:` key, the chained-from-inside-another-install anti-pattern, and the canonical resolution of a repo's enabled plugin set, and how a project learns that setup has to run again.
 ---
 # `lazy_setup_phase` frontmatter contract
 
@@ -49,6 +49,22 @@ Concrete example: `lazy-guard.allow-mcp` enumerates live `mcp__*` tool schemas i
 If skill A is already invoked from inside skill B's install flow, A MUST NOT also carry `lazy_setup_phase:`. Double-running re-prompts the user and breaks idempotence.
 
 Concrete example: `lazy-obsidian.iconize-install` is chained from `lazy-obsidian.install`. It does not carry the frontmatter key.
+
+## When a project has to run setup again
+
+Every published plugin ships `.claude-plugin/setup-releases.json`: `versions` lists its releases that changed something setup lays out, and `tracked_from` is the version the record starts after. A setup run without a failure records the installed version of every enabled plugin in the project, in `.state/lazy-core.setup.<plugin>.json`.
+
+The core verb `setup-check --repo <repo>` compares the two and prints JSON, exit 0 for both answers. `needed` is the answer for the project, and `plugins.<plugin>.reasons` says why:
+
+- `no-stamp` — setup never succeeded here with this plugin enabled.
+- `marked-versions` — `versions` names releases after the stamp, up to the installed one, that need setup; a release the project skipped counts too.
+- `untracked-version` — some release after the stamp was made without a record.
+- `migrations` — migration steps named in `migrations` have not passed.
+- `downgraded` — the installed plugin is older than the stamp.
+- `no-version` — the installed plugin names no version.
+- `not-installed` — the project enables the plugin, but this machine cannot resolve it; `skipped` lists it too.
+
+Exit 1 with `{"status": "error", "reason": ...}` is no answer: treat the project as needing setup. A `--repo` path that is no git repository is such an error.
 
 ## How to opt in
 

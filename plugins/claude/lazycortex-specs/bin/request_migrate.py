@@ -29,6 +29,9 @@ if str(_BIN) not in sys.path:
 import request_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+from request_paths import RequestFormat  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -36,21 +39,19 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from apply_request import _K, parse_frontmatter  # noqa: E402
+from source_attribution import parse_frontmatter  # noqa: E402
 
 
 # The `request_status` values that close a request: an accepted or rejected request is final and never rewritten.
-# ref: apply_request.py — `ApplyRequest.run`, terminal-state skip
-_CLOSED_STATUSES = frozenset({ _K.STATUS_ACCEPTED, _K.STATUS_REJECTED })
+_CLOSED_STATUSES = frozenset({ RequestFormat.STATUS_ACCEPTED, RequestFormat.STATUS_REJECTED })
 
 # The body's `# Routing` section: its heading line, then everything up to the next H1 or the end of the body.
-# ref: apply_request.py — `_parse_routing`
-_ROUTING_RE = re.compile(rf"(?ms)^{re.escape(_K.ROUTING_H1)}\s*$(.*?)(?=^# \S|\Z)")
+_ROUTING_RE = re.compile(rf"(?ms)^{re.escape(RequestFormat.ROUTING_H1)}\s*$(.*?)(?=^# \S|\Z)")
 
 # The decision block inside that section: the text between the first block opener and the next comment closer.
-# ref: apply_request.py — `_extract_decision_block`
 _DECISION_RE = re.compile(
-    rf"(?s){re.escape(_K.ROUTING_DECISION_OPEN)}\s*(.*?)\s*{re.escape(_K.ROUTING_DECISION_CLOSE)}")
+    rf"(?s){re.escape(RequestFormat.ROUTING_DECISION_OPEN)}\s*(.*?)\s*"
+    rf"{re.escape(RequestFormat.ROUTING_DECISION_CLOSE)}")
 
 # The retired field with the blank run ahead of it; the field always follows the verb, so a blank always precedes it.
 _EXPERTS_FIELD_RE = re.compile(r"[ \t]+experts=\S*")
@@ -111,7 +112,8 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
     fm_values, fm_end = parse_frontmatter(text)
 
     # a closed request keeps every byte; an open one loses the retired field from its body's decision lines
-    new_text = text if fm_values.get(_K.REQUEST_STATUS) in _CLOSED_STATUSES else _drop_experts(text, fm_end)
+    is_closed = fm_values.get(RequestFormat.REQUEST_STATUS) in _CLOSED_STATUSES
+    new_text = text if is_closed else _drop_experts(text, fm_end)
 
     # a request with nothing to change is reported skipped and goes unwritten
     rel = request.relative_to(settings_root).as_posix()
@@ -165,12 +167,11 @@ def _drop_line_experts(line: str) -> str:
     The line with the field gone from the part ahead of its description separator; unchanged when the line is not a
     `spawn-product` decision, one whose first word is the verb and which carries the description separator.
   """
-  head, sep, tail = line.partition(_K.DECISION_DESC_SEP)
+  head, sep, tail = line.partition(RequestFormat.DECISION_DESC_SEP)
   tokens = head.split()
 
   # guard: only a line opening with the `spawn-product` verb and carrying the description separator is a decision
-  # ref: apply_request.py — `_parse_spawn_product_targets`
-  if not tokens or tokens[0].lower() != _K.DECISION_VERB_SPAWN_PRODUCT or not sep:
+  if not tokens or tokens[0].lower() != RequestFormat.DECISION_VERB_SPAWN_PRODUCT or not sep:
     return line
 
   # the description after the separator is free text and keeps every byte

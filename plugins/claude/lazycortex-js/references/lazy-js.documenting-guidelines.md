@@ -3,6 +3,7 @@ description: Documentation-block rules (class, method, accessor, field, type def
 size-waiver: "read whole by whoever writes or reviews a documentation block — `lazy-js.code-reviewer` and every documentation-writing agent need the rules, the blockers and the galleries together"
 ---
 # Documentation Standards
+<!-- when: unsure what counts as a documentation block, or which file rules on it -->
 
 Documentation-block rules (class, method, accessor, field, type definition, module) with their
 pattern galleries, for plain JavaScript projects that adopt these conventions. Comments — purpose
@@ -16,6 +17,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 `chk-js` checks them.
 
 ## LLM Output Contract — Documentation Block Overrides
+
+### Zero-Tolerance Blockers
+<!-- when: about to write or finish any documentation block: what must never appear in it -->
+
 - Zero-tolerance blockers (must never appear):
   - Removing a correct `@param`, `@returns`, `@yields`, `@throws`, `@template` or `@type` tag that matches the code, or removing a correct field comment or field block from a field the class declares.
   - Adding Notes that restate the summary, list private internals (e.g., `#idxType`, `_crdType`), mention storage or backing fields, or contain obvious tautologies (“Stores X.”, “Keeps Y.”).
@@ -38,6 +43,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - A Summary of a constructor or of a platform-named method (`toString`, `toJSON`, `[Symbol.iterator]`, `[Symbol.dispose]`) that only restates the name (“Create a new instance”, “Convert to JSON”, “Return the iterator”, “Dispose the object”) with no caller-visible purpose.
   - Grounding a rule in an example from another module (`as X does in path/to/module.js`) in `Subclassing`, `Notes`, or `Guarantees`; a documentation block states the rule and stops.
   - Exceeding the line length limit (what `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key max_line_length` prints; `<js-cli>` is the plugin's `bin/lazycortex-js` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_js_locator.py root lazycortex-js` prints).
+
+### Preserving, Omitting and Normalizing Sections
+<!-- when: editing an existing documentation block, or unsure whether to keep, move or omit a section -->
+
 - Preservation rules:
   - When editing an existing documentation block, keep all valid parts intact unless they are: Probably wrong or Do not describe the current code or describe it incorrectly or Violate these guidelines.
   - Do not remove existing **Guarantees** sections from method blocks unless they are factually wrong or contradict the current code behavior.
@@ -53,6 +62,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - No-change rules:
   - If a section violates the rules, normalize and fix it, but do not delete or move it.
   - Always keep a section if it exists, unless it is empty or redundant.
+
+### Special Comments Met in the Documented Code
+<!-- when: the code being documented carries TODO, TMP, DBG, opt, limit, Decision, ref or Domain comments -->
+
 - `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(…):` and other special comments interpretation rules:
   - Treat any code or comments marked with `TMP:` as non-existent for the purposes of documentation, behavior description, and refactoring suggestions. Do not mention `TMP:` blocks or derive documented behavior from them.
   - Treat any code region marked with `TODO:` as if it were already fully and correctly implemented. Do not mention missing implementation, stubs, placeholders, or the need to finish `TODO:` blocks in documentation blocks, Notes, or any other generated text, even if the underlying code is incomplete.
@@ -61,12 +74,20 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - Treat `Decision:`-marked code as settled as written. Do not silently revisit the recorded choice, and never carry the rationale into the documentation block — document what the code does, not why the fork was taken. Do not alter or remove the comments.
   - `ref:` comments are source references that point to related code, classes, constants, or `Domain(…)` groups elsewhere in the codebase. They serve only as human-readable traceability links and never reach a documentation block. Do not alter or remove them.
   - Ignore any comments or tags like `DBG:`, `Domain(…):` in the code for the documentation generation or modification process.
+
+### Change Rules
+<!-- when: an existing block has a wrong section or tag order, a missing tag or one big Scope -->
+
 - Change Rules:
   - If you can convert one big Scope section into the correct sections, do it.
   - If you can add meaningful missing sections, do it.
   - You must fix the section order and the tag order if they are wrong.
   - You must fix or change the section if it violates the guidelines or if its usage is wrong.
   - You must add missed `@template`, `@param`, `@returns`, `@yields`, or `@throws` tags, and a missed field comment or field block.
+
+### Style Rules
+<!-- when: wording and indenting block text, or writing a formula, math or inline code in a block or comment -->
+
 - Style rules:
   - Use complete sentences and end them with periods.
   - Keep paragraphs short and task-oriented.
@@ -77,6 +98,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - No LaTeX or math markup anywhere in JavaScript source — documentation blocks and ALL comments alike: `Domain(...)` blocks, `Contract:` blocks, `Decision:` markers, and plain `//` comments. Forbidden in any block section and in any comment: `$...$` / `$$...$$` inline and block math, `\(...\)` / `\[...\]` delimiters, and backslash commands (`\frac`, `\sum`, `\in`, `\leq`, `\geq`, `\cdot`, `\times`, `\alpha`–`\omega`, `\sqrt`, `\mathbb`, etc.). Write formulas in plain prose with backticked identifiers and unicode operators where needed (e.g. "the effective factor is `1 - r`, with `r` in `[-1, 1]`"). Source is read in the editor by humans and by JavaScript tooling, neither of which renders math; producing Obsidian-compatible LaTeX from these plain-text formulas belongs to the markdown-assembly tooling, at build time.
 
 ## Documentation Blocks
+<!-- when: starting a documentation block: what needs one, its delimiters, position, waiver lines, tag order -->
 - Coverage: All classes, functions, methods, getters and setters must have documentation blocks — `#private` and `_protected` ones included — and so must every enum and every type definition. Fields are covered by the Field Documentation rules below.
 - Style: A documentation block is a JSDoc comment. `/**` and `*/` each stand on a line of their own, and every line between them starts with ` * ` (a bare ` *` for an empty line). A block that would fit on one line is still three lines.
   - The one single-line form is a bare type annotation: `/** @type {T} */` above a local variable, or in front of a parenthesized expression as a cast. It holds the one tag and nothing else; it is an annotation, not a documentation block, and none of the rules below apply to it.
@@ -105,6 +127,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
  * @throws {RangeError} If the value is out of range.
  */
 ```
+
+### Tag Forms, Typing and Summary Line
+<!-- when: writing a tag line, its type or description, a code name in prose, or the first sentence of a block -->
+
 - Tag forms:
   - `@abstract`, `@protected`, `@override`: the bare tag.
   - `@deprecated`: one sentence naming what to use instead.
@@ -124,6 +150,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - Examples: Good — “Parse the input and return a normalized table”. Bad — “parses the input and returns a normalized table”.
 
 ## Class Documentation
+<!-- when: writing the Summary or Scope of a class, enum or protocol, or ordering the sections of its block -->
 - Keep the following order of sections when they exist: Summary, Scope, Responsibilities, Guarantees, Subclassing, Notes — plus any project-registered sections at their configured positions — then the tags `@abstract`, `@deprecated`, `@template`, `@extends`, `@implements`. Fix the order if it is wrong.
 - Summary line.
   - Summary is mandatory. If non-compliant, normalize it; do not delete or move. Always keep a Summary section for every class.
@@ -150,6 +177,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - Style:
     - This section must have an empty line before it.
     - This section must not have a title.
+
+### Responsibilities of a Class
+<!-- when: a class coordinates others, has side effects, or is an abstract base: listing its duties -->
+
 - Responsibilities:
   - Allow this section only and only if there are meaningful caller-visible responsibilities to document based on the class code and behavior.
   - Typical triggers include:
@@ -168,6 +199,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Guarantees of a Class
+<!-- when: a class keeps an invariant, ordering, immutability or lifecycle state that callers rely on -->
+
 - Guarantees:
   - Allow this section only and only if there are meaningful caller-visible guarantees to document based on the class code and behavior.
   - Typical triggers include:
@@ -190,6 +225,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Subclassing Section of a Class
+<!-- when: a class is meant to be extended, or already has derived classes -->
+
 - Subclassing:
   - Required by default for extensible classes.
     - Add only if the project has derived classes from this class or if the class is designed for inheritance (not final).
@@ -209,11 +248,19 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Project-Registered Sections
+<!-- when: a class block has a section outside the canon, or extra_docstring_sections is being set -->
+
 - Project-registered sections:
   - A project may register additional class-block sections in its `package.json` via `"lazy-js"` → `"jscf"` → `"extra_docstring_sections"`: an array of objects, each with the keys `"name"` (the section name), `"style"` (`"bulleted"`, `"definition"` or `"plain"`), an order anchor `"after"` or `"before"`, and the optional flag `"ref_exempt": true` for a section whose body carries `ref:` lines consumed by project tooling; `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key extra_docstring_sections` prints the registered ones.
   - The content rules for such sections live in the project overlay (`docs/guidelines/js/documenting_guidelines.md`), not in this canon. The checker enforces only order, list style, and the `ref_exempt` shield.
   - Order anchors (`"after"` / `"before"`) must name a built-in section or a previously declared entry; an unresolved anchor appends the section at the end of the prose order. A registered section is prose and always stands above the tags.
   - Registered sections with `"style": "definition"` are skipped by the private-name narrative check (D9), like the tag lines.
+
+### Notes of a Class
+<!-- when: a class has a caveat for callers: mutability, caching, cost, serialization, compatibility -->
+
 - Notes:
   - Allow this section only and only if there is something meaningful to add based on the class code and behavior.
   - What to include:
@@ -242,6 +289,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - Internal storage details (backing arrays, typed-array kinds, private names like `#idxType`, `_crdType`).
     - Restating the summary or duplicating the field documentation.
     - Repeating types or annotations in prose.
+
+### Class Tags, Fields and Interface Bases
+<!-- when: a class is abstract, generic, a protocol or implements one, or its block is about to list fields -->
+
 - `@abstract`:
   - Mandatory on a class that is never instantiated directly, and on each of its abstract methods.
 - `@template` (the type parameters):
@@ -268,6 +319,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - See the Bad Class Documentation Examples section below.
 
 ## Method Documentation
+<!-- when: writing the Summary or Scope of a method, constructor or function, or ordering its sections -->
 - These rules cover methods, the `constructor`, and module-level functions.
 - Keep the following order of sections when they exist: Summary, Scope, Guarantees, Overriding, Notes, then the tags `@abstract`, `@protected`, `@override`, `@deprecated`, `@template`, `@param`, `@returns`, `@yields`, `@throws`. Fix the order if it is wrong.
 - Summary line.
@@ -288,6 +340,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - Style:
     - This section must have an empty line before it.
     - This section must not have a title.
+
+### Guarantees of a Method
+<!-- when: a method promises ordering, alignment, determinism or a resulting state, or has a Contract: block -->
+
 - Guarantees:
   - Allow this section only and only if the method provides caller-visible guarantees about its results, outputs, or the resulting state that are not obvious from the name and signature.
     - Never derive new **Guarantees** items from the method implementation body, control flow, or concrete field usage.
@@ -320,6 +376,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
       section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Overriding Section of a Method
+<!-- when: a method overrides a base member and changes its rules, or must or must not call super -->
+
 - Overriding:
   - Allow this section only if the method overrides a base class or protocol and has special rules or conditions.
   - What to include:
@@ -337,6 +397,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Notes of a Method
+<!-- when: a method needs a precondition, mutates state, does I/O, logs, caches, waits or uses timers or globals -->
+
 - Notes:
   - Allow this section only and only if there is something meaningful to add based on the method code and behavior.
   - Mandatory when:
@@ -376,6 +440,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - Each line must start with an indent of exactly two spaces relative to the section title, followed by a hyphen, and a space.
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
+
+### Modifier, Template and Parameter Tags of a Method
+<!-- when: documenting parameters or an options object, or a method that is abstract, protected or an override -->
+
 - Modifier tags:
   - `@abstract`: mandatory on a method the base class declares for subclasses to implement — a body that only throws.
   - `@protected`: mandatory on every `_name` member; `tsc` then reports an access from outside the class and its subclasses.
@@ -397,6 +465,10 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - The options object (see Parameter Design in `lazy-js.coding-guidelines.md`) is documented as one head line and one line per option, in signature order: the head line is `@param {object} [options]`, with no hyphen and no description, and each option is `@param {T} [options.name] - Description.` The name `options` is fixed.
     - A rest parameter is `@param {...T} name - Description.`
   - Exception: When a parameter accepts several types and the method behaves differently for each, the description ends with a colon and continues as a bullet list with one line per type, indented two spaces relative to the tag.
+
+### Return, Yield and Throw Tags of a Method
+<!-- when: a method returns, yields or throws, is async, or is an abstract declaration of one that does -->
+
 - `@returns`:
   - Mandatory exactly when the method returns a value — a `return` with an expression in its own body.
   - Omit the tag when the method returns nothing: `@returns {void}` is never written, and an `async` method that resolves with nothing has no `@returns` either. `tsc` infers both.
@@ -427,6 +499,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - See the Bad Method Documentation Examples section below.
 
 ## Property Documentation
+<!-- when: documenting a get accessor -->
 - Use these rules for all `get` accessors.
 - Use the method block rules for getters unless they are overwritten below.
 - Summary:
@@ -442,6 +515,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - See the Property Documentation Patterns and Good Examples section below.
 
 ## Property Setter Documentation
+<!-- when: documenting a set accessor -->
 - Use these rules for all `set` accessors.
 - Every writable property must provide a separate documentation block on its setter with a `@param` tag for the assigned value.
 - Use the method block rules for setters unless they are overwritten below.
@@ -452,6 +526,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - See the Property Documentation Patterns and Good Examples section below.
 
 ## Field Documentation
+<!-- when: declaring a class field or a module-level constant: a // comment or a block, and which tags -->
 - Use these rules for every field declared in a class body — instance or `static`, public, `_protected` or `#private` — and for every module-level constant. They take the place of an attribute list in the class block.
 - A field is documented in one of two forms:
   - A **field block** — a documentation block above the declaration — when the type must be stated because the initializer does not already state it exactly, when the description needs a Scope paragraph, and always for a `_protected` field, which needs its `@protected` tag.
@@ -467,12 +542,14 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - Enum members and the members of a frozen constant object are documented the same way, by a field comment above each member (see Enum Documentation).
 
 ## Enum Documentation
+<!-- when: declaring an enum, its members or its paired type -->
 - An enum is a frozen object of constants paired with a type definition of the same name (see Enums in `lazy-js.coding-guidelines.md`). Both carry a documentation block.
 - The block of the container follows the class rules: a noun-phrase Summary, an optional Scope that stays invariant to the addition or removal of members, optional **Notes**; no **Subclassing**, no tags.
 - Every member carries a field comment on the line above it, saying what choosing that member means. The members are not listed in the container's block.
 - The block of the paired type definition is a Summary of the form “One member of `RunMode`.” and the `@typedef` tag.
 
 ## Type Definition Documentation
+<!-- when: writing a @typedef, a @callback or a structural interface -->
 - Use these rules for `@typedef` and `@callback` blocks. A type definition has no declaration to be glued to: its block stands alone, separated by blank lines.
 - Summary: a noun phrase explaining what the type stands for; a structural interface starts with “Protocol for …”. Mandatory.
 - Scope and **Notes**: optional, under the class rules.
@@ -481,6 +558,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - A type definition with type parameters puts its `@template` tags before the `@typedef` or `@callback` tag.
 
 ## Module Documentation
+<!-- when: opening an index.js or another module with a block that describes the file -->
 - Use these rules for the module documentation block the coding canon requires in every `index.js` and permits in any other module.
 - Summary: one sentence describing the purpose of the package or file. An optional extended description of 1–3 sentences follows after an empty line.
 - No named sections and no tags.
@@ -489,6 +567,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
 - The type-only import block (`@import` tags, see Import Guidelines in `lazy-js.coding-guidelines.md`) is not documentation: it has no Summary and none of these rules apply to it.
 
 ## Prohibited and Allowed Patterns
+<!-- when: checking one tag line against short right and wrong forms -->
 - Prohibited:
   - ` * Args:` / ` * Returns:` / ` * Yields:` / ` * Raises:` / ` * Attributes:` as prose sections.
   - `@param key - ...` (no type) and `@param {string} key ...` (no hyphen).
@@ -504,6 +583,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - `/** @type {string[]} */` above `const parts = [];` (a bare type annotation of a local).
 
 ## Pre-Return Self-Check
+<!-- when: a documentation block is written and about to be called done -->
 Before a documentation block counts as done, walk all 9 checks on every block written or edited. Most of them are invisible to a linter. Each check re-reads the block against a rule stated above.
 
 1. **WHAT, not HOW.** Re-read each Summary and Scope sentence and delete whatever answers “how does it work?”; keep what answers “what does the caller get?” (*Documentation Blocks*, Focus).
@@ -517,7 +597,13 @@ Before a documentation block counts as done, walk all 9 checks on every block wr
 9. **No inventory in Scope** — the inventory test of *Class Documentation* and *Method Documentation* Scope.
 
 ## Checker Mapping
+<!-- when: a jscf finding on a documentation block, by check or id, needs its rule -->
 The `jscf` phase of `chk-js` proves the presence and the shape of a block; whether its sentences say anything true is the review phase's call. The check is the name a finding line carries in square brackets. Every row rides `check_docstrings`; `check_docstring_content` switches off four of them alone — D2, D5, D7 and D9. No waiver lifts a finding of this table, apart from the grounding-phrase, language and banned-type findings of its last row.
+
+The rows apply to a module block and to a type-definition block as to any other; a type-only import block and a bare `/** @type {T} */` annotation are measured for line length only.
+
+### Presence and text of a block
+<!-- when: asking what jscf proves about where a documentation block stands, its summary, its sentences or its banned content -->
 
 | Rule | What `jscf` proves | Check | Findings |
 |---|---|---|---|
@@ -532,6 +618,12 @@ The `jscf` phase of `chk-js` proves the presence and the shape of a block; wheth
 | D5 | No phrase the project lists under `banned_docstring_phrases`. | `doc-banned-phrase` | `D5_BANNED_PHRASE` |
 | D7 | No marker (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `waiver:`, `Decision:`, `Contract:`, `Domain(…):`) inside a block. | `doc-marker` | `D7_MARKER` |
 | D9 | No `#private` or `_protected` name in the Summary, Scope, Responsibilities or Guarantees of a public class or member. | `doc-hidden-name` | `D9_HIDDEN_NAME` |
+
+### Sections and tags of a block
+<!-- when: asking what jscf proves about the sections, tags, formatting or language of a documentation block -->
+
+| Rule | What `jscf` proves | Check | Findings |
+|---|---|---|---|
 | Order | Sections in their fixed order, tags in theirs, all prose above all tags. | `doc-section-order` | `DOC_SECTION_ORDER` |
 | Per-kind content | Each kind of block — class, function, method, constructor, getter, setter, field and constant, enum, module, type definition — takes only its own sections and tags; a `Title:` line that names no section of the canon or of `extra_docstring_sections` is reported; a prose title that stands for a tag (`Args:`, `Returns:`) is reported. | `doc-kind-content` | `DOC_SECTION_NOT_ALLOWED`, `DOC_TAG_NOT_ALLOWED`, `DOC_CUSTOM_SECTION`, `DOC_TITLE_FOR_TAG`, `FIELD_TAG` |
 | Formatting | Bulleted sections are bulleted and a definition section is not; section text is indented exactly two spaces under its title. | `doc-section-format` | `DOC_SECTION_NOT_BULLETED`, `DOC_LABEL_BULLETED`, `DOC_SECTION_INDENT` |
@@ -546,7 +638,8 @@ The `jscf` phase of `chk-js` proves the presence and the shape of a block; wheth
 | Restated type | A description does not open with the type its braces hold (“A string …”, “Array of …”). | `doc-type-restated` | `DOC_TYPE_RESTATED` |
 | Markup and language | Single backticks only; no LaTeX; no grounding phrase; the scripts of `allowed_languages`; none of the banned types. These are mapped in `lazy-js.comment-guidelines.md` and `lazy-js.coding-guidelines.md`. | `comment-markup`, `grounding-phrase`, `language`, `type-ban` | `DOUBLE_BACKTICK`, `LATEX_MARKUP`, `GROUNDING_PHRASE`, `LANGUAGE_DOC`, `TYPE_ANY`, `TYPE_STAR`, `TYPE_QUESTION`, `TYPE_FUNCTION`, `TYPE_OBJECT` |
 
-The rows apply to a module block and to a type-definition block as to any other; a type-only import block and a bare `/** @type {T} */` annotation are measured for line length only.
+### Documentation Rules Left to `tsc` and the Review
+<!-- when: reviewing blocks for what jscf does not prove, or a tsc error on a type, @override or @protected -->
 
 What the `tsc` phase proves:
 
@@ -563,12 +656,16 @@ What only the review phase judges (`chk-js review`, the checklist of `lazy-js.co
 - **Everything else about meaning** — an inventory, algorithm narration without one of the listed openers, a private component named by its role, speculative plans, a hollow guarantee, a guarantee derived from the body, a section whose trigger holds and that is missing.
 - **The preservation rules** — what an edit of an existing block removed, weakened or strengthened, and a type changed inside a tag's braces while editing prose.
 
+### Elided Bodies in the Galleries
+<!-- when: a copied gallery example reports a missing or extra @returns or @yields -->
+
 The galleries below elide method bodies as `// ...`. D4 reads the body, so a copied example reports its `@returns` or `@yields` until the body is written.
 
 
 # Documentation Patterns and Good Examples
 
 ## Class Documentation Patterns and Good Examples
+<!-- when: looking for a template or sample of a well-formed class block with its fields -->
 ```js
 // ----------------------------------------------------------------------------------------
 /**
@@ -720,6 +817,7 @@ export class BaseSink
 ```
 
 ## Method Documentation Patterns and Good Examples
+<!-- when: looking for a template or sample of a well-formed method, constructor or generator block -->
 ```js
   /**
    * <Write an imperative one-line summary.>
@@ -859,6 +957,7 @@ export class BaseSink
 ```
 
 ## Property Documentation Patterns and Good Examples
+<!-- when: looking for a template or sample of a well-formed getter or setter block -->
 ```js
   /**
    * <Noun-phrase or single-sentence summary of what this property represents.>
@@ -933,6 +1032,7 @@ export class BaseSink
 ```
 
 ## Field, Enum and Type Definition Patterns and Good Examples
+<!-- when: looking for a sample of a module block, enum, typedef, callback or constant -->
 ```js
 /**
  * Compute targets for the nightly batch jobs.
@@ -997,6 +1097,7 @@ export const BASE_PREDICATES = Object.freeze([]);
 # Bad Examples
 
 ## Bad Class Documentation Examples
+<!-- when: looking for samples of what is wrong in a class block -->
 ```js
 /**
  * This the the bad example of the class block.
@@ -1041,6 +1142,7 @@ A field list in the class block (Self-Check 8). The fields are documented at the
 ```
 
 ## Bad Method Documentation Examples
+<!-- when: looking for samples of what is wrong in a method block -->
 ```js
   /**
    * This the the bad example of the method block.
@@ -1104,6 +1206,7 @@ A `@returns {void}`, an options head line with a filler description, and an opti
 ```
 
 ## Bad Property Documentation Examples
+<!-- when: looking for a sample of what is wrong in a getter block -->
 ```js
   /**
    * Return the parent node.

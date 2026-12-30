@@ -25,7 +25,7 @@ Each plugin addresses one of these pains without forcing you to adopt the others
 
 Core skills, agents, and runtime daemon for Claude Code (expert runtime + agent-model routing + settings management)
 
-34 skills, 7 agents, 2 commands, 12 rules, 5 hooks
+34 skills, 7 agents, 2 commands, 13 rules, 5 hooks
 
 See [`plugins/claude/lazycortex-core/`](plugins/claude/lazycortex-core/) for details.
 
@@ -51,7 +51,7 @@ See [`plugins/claude/lazycortex-diagram/`](plugins/claude/lazycortex-diagram/) f
 
 ### lazycortex-experts
 
-Generic lifecycle experts (interpreter, use-case-writer, designer, architect, ui-designer, planner, implementer, data-implementer, docs-writer, debugger, reviewer, tester, editor) plus fiction-writer and fiction-editor agents, a starter set of domain aspects (claude-plugin, game-dev, dotfiles, obsidian-plugin, data-pipeline, sci-fi, fantasy), and five cross-cutting aspects (discipline, research, tech-writing, terms, structure). Building blocks — compose specialists in lazy.settings.json[experts] with one agent + one or more aspects.
+Generic lifecycle experts (interpreter, use-case-writer, designer, architect, ui-designer, planner, researcher, developer, data-implementer, docs-writer, debugger, reviewer, tester, editor) plus fiction-writer and fiction-editor agents, a starter set of domain aspects (software-product, claude-plugin, game-dev, dotfiles, obsidian-plugin, data-pipeline, sci-fi, fantasy), and three cross-cutting aspects (discipline, research, tech-writing). Building blocks — compose specialists in lazy.settings.json[experts] with one agent + one or more aspects.
 
 2 skills, 16 agents, 1 command, 1 rule
 
@@ -99,6 +99,16 @@ Requires: lazycortex-core
 
 See [`plugins/claude/lazycortex-obsidian/`](plugins/claude/lazycortex-obsidian/) for details.
 
+### lazycortex-pilot
+
+Takes requests and external design sources into a project: reviews each request, picks its route and applies it to the spec catalog through lazycortex-specs.
+
+6 skills, 1 agent, 1 command
+
+Requires: lazycortex-core, lazycortex-review, lazycortex-specs
+
+See [`plugins/claude/lazycortex-pilot/`](plugins/claude/lazycortex-pilot/) for details.
+
 ### lazycortex-python
 
 Python coding discipline as a plugin: shared rules + reference guidelines + chk/tst checkers + PostToolUse hook + docstring-writer/test-writer agents + canonical file template. Installs once per repo via /lazy-python.install.
@@ -123,7 +133,7 @@ See [`plugins/claude/lazycortex-review/`](plugins/claude/lazycortex-review/) for
 
 Specification and design skills for Claude Code
 
-24 skills, 3 agents, 1 command, 1 rule
+20 skills, 3 agents, 1 command, 1 rule
 
 Requires: lazycortex-core, lazycortex-diagram, lazycortex-review
 
@@ -166,6 +176,7 @@ All plugins live in a single Claude Code marketplace. Add the marketplace once, 
 /plugin install lazycortex-js@lazycortex
 /plugin install lazycortex-observe@lazycortex
 /plugin install lazycortex-obsidian@lazycortex
+/plugin install lazycortex-pilot@lazycortex
 /plugin install lazycortex-python@lazycortex
 /plugin install lazycortex-review@lazycortex
 /plugin install lazycortex-specs@lazycortex

@@ -30,9 +30,11 @@ through the `requires-apply` verb. This worker keeps the concerns no LLM needs t
 - Coordinator-job polling (`spec_job_markers.py`'s `coordinator_job`): the same terminal-marker
   check, applied to the coordinator's own one-job-per-asset slot instead. `DONE` / `CANCELLED` retire the
   bundle (`gate_dispatch.consume_stale_job`, freeing its dedup key) and clear the marker, touching
-  the note not at all — that branch's whole effect is runtime state, so it costs no commit; `DEAD`
-  clears the marker, writes a `# History` WARNING line, and never halts the asset — the
-  coordinator's own wake job is not a ladder expert job, so `spec_halted` stays untouched. This
+  the note not at all; `DEAD` only clears the marker and never halts the asset — the coordinator's own
+  wake job is not a ladder expert job, so `spec_halted` stays untouched, and the core error ledger already
+  holds the death as an incident, which closes when a later coordinator job of the note finishes and the
+  dead bundle is retired. A finished job that left an approved document at `draft` wakes the coordinator
+  once and, when that did not help, opens an incident. This
   sweep is `coordinator_dispatch.py`'s own backstop: that git-watch routine only re-checks a
   coordinator job's marker when a NEW commit wakes it, so a job that dies with no further commit
   landing would otherwise leave the marker stranded forever — this worker's periodic md-scan
@@ -42,11 +44,14 @@ through the `requires-apply` verb. This worker keeps the concerns no LLM needs t
 - Coherence-check polling (`spec_job_markers.py`'s `coherence_jobs`): each coherence check tracked on the
   note is polled independently of the jobs above, on every tick and before them. A `DONE` check has its
   conflicts hung as callouts on the folder-notes of the documents involved through the `coherence-apply`
-  verb, which records the check's `# History` line with the count in the same commit, and is retired; a check
-  whose line already stands in the history is only retired, never applied again. `CANCELLED` is retired with
-  no line; `DEAD`, and a `DONE` whose apply was refused or failed, log a WARNING line and never halt the asset.
-  A finished check leaves the note's list once no line is owed for it and wakes no coordinator, and the tick
-  result gains a `coherence` list of the checks that finished.
+  verb and is retired; the verb never applies one check twice. `CANCELLED` is retired. A `DONE` whose apply was
+  refused or failed opens an incident, a `DEAD` one stands in the core error ledger already, and both close when a
+  later check succeeds. No check writes a `# History` line, halts the asset or wakes the coordinator: a finished
+  one leaves the note's list, and the tick result gains a `coherence` list of the checks that finished.
+- Split-job polling (`split_jobs` of the same sidecar): a finished job that chose the parts of a document over its
+  limit is applied through the `split-apply` verb, which splits the document and opens the edit that waited. A
+  `DEAD` job is applied too, so the edit opens on the unsplit document. An apply that fails stays on the list and is
+  tried again on the next tick. The tick result gains a `split` list of the jobs that finished.
 - Structural note-check: `note_ops.note_check`'s violations (an unrecognized or mistyped
   frontmatter key, a missing or misordered required section) are folded into this tick's own
   result — read-only, repaired by the coordinator through its pen and `note-set-key`, never by
@@ -80,6 +85,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -87,9 +95,6 @@ import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-posi
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import gate_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-import history_journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -121,6 +126,7 @@ from termination_hold import TerminationHold  # noqa: E402  # pylint: disable=im
 # sys.path
 from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
     LEVEL_ROLES,
+    CoherenceJob,
     CoordinatorTrigger,
     Gate,
     HaltReason,
@@ -134,6 +140,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     SpecKey,
     SpecTargetsKey,
     TickAction,
+    SplitJob,
 )
 
 
@@ -158,33 +165,18 @@ _TRAILING_NEWLINE_RE = r"\n?"
 _SPEC_CLI_NAME = "lazycortex-specs"
 _NOTE_CHECK_SUBVERB = "note-check"
 _COHERENCE_APPLY_SUBVERB = "coherence-apply"
+_SPLIT_APPLY_SUBVERB = "split-apply"
 
 # The verb landing a finished search for the assets a feature needs
 _REQUIRES_APPLY_SUBVERB = "requires-apply"
 
-# The `coherence-apply` verb's flags naming the note whose history takes the check's line, the line and its day.
-COHERENCE_HISTORY_NOTE_FLAG = "--history-note"
-COHERENCE_HISTORY_LINE_FLAG = "--history-line"
-COHERENCE_HISTORY_DATE_FLAG = "--history-date"
-# The token standing in a check's History line for the conflict count, which only the apply comes to know.
-COHERENCE_COUNT_SLOT = "{count}"
-# The fields of the History line of a landed check: the document, the job, the count and the dropped neighbours.
-_LINE_DOC = "doc"
-_LINE_JOB = "job_id"
-_LINE_COUNT = "count"
-_LINE_DROPPED = "dropped"
-
-# The two states a raised stage lag moves through: woken once, then warned and left alone.
+# The two states a raised stage lag moves through: woken once, then reported and left alone.
 _LAG_WOKEN = "woken"
 _LAG_WARNED = "warned"
 
-# What follows a lag's fingerprint in the record key that marks where its episode began: the number of that lag's
-# warning lines the history already carried when the lag was woken. A document basename holds no slash, so the key
-# never reads as a fingerprint.
-_LAG_EPISODE_SUFFIX = "/lines-before"
-
 # What follows a lag's fingerprint in the record key naming the job whose finish woke the lag, so a second pass
-# over that same job is not counted as a second finish.
+# over that same job is not counted as a second finish. A document basename holds no slash, so the key never reads as
+# a fingerprint.
 _LAG_JOB_SUFFIX = "/woken-by"
 
 # The result key naming the documents a finished coordinator job left with a lagging stage.
@@ -209,9 +201,15 @@ _CONFLICTS_KEY = "conflicts"
 
 # The tick result's key listing the coherence checks that finished, and each record's outcome field.
 _COHERENCE_KEY = "coherence"
+_SPLIT_KEY = "split"
+_REASON_KEY = "reason"
 _OUTCOME_KEY = "outcome"
 # The outcome of a finished coherence check whose result could not be applied.
 _OUTCOME_FAILED = "failed"
+_OUTCOME_GONE = "gone"
+# The fields of the split's answer: whether the document waits, and the document it opened the edit on.
+_HELD_KEY = "held"
+_NOTE_KEY = "note"
 
 
 # Mirrored job-bundle terminal-marker filenames from `lazycortex-core`'s job runtime, read
@@ -245,6 +243,7 @@ _OUTCOME_ERROR_TOKEN = "error"
 # Bot identity for this worker's own commits (job-marker application + History line).
 _PROMOTE_AUTHOR_NAME = "lazy-spec.gate-tick"
 _PROMOTE_AUTHOR_EMAIL = "lazy-spec.gate-tick@bot.invalid"
+
 
 def commit_note_change(asset_dir: Path, asset_note: Path, subject: str) -> None:
   """
@@ -578,23 +577,19 @@ def _is_cascade_fold(text: str, fm_end: int, *, asset_dir: Path, repo_root: Path
   return False
 
 
-def _apply_coherence_result(repo_root: Path, job_dir: Path, *, note: Path, line: str, today: str) -> int | None:
+def _apply_coherence_result(repo_root: Path, job_dir: Path, *, note: Path) -> int | None:
   """
   Hang a finished coherence check's conflicts on the folder-notes of the documents involved.
 
-  The check's History line is recorded in the same commit, in the note that tracks the check.
-
   Notes:
-    - Nothing is raised: a result that is refused, unusable or fails to commit hangs nothing and records no line.
+    - Nothing is raised: a result that is refused, unusable or fails to commit hangs nothing.
     - A refused or failed apply is always reported on stderr; it reaches the error ledger as a warning, one incident
       per job, only when the job's own outcome does not already carry the `error` token.
 
   Args:
     repo_root: The repository root holding the job queue.
     job_dir: The finished coherence job's bundle directory.
-    note: The folder-note tracking the check, whose history takes the line.
-    line: The check's History line, holding `COHERENCE_COUNT_SLOT` where the conflict count goes.
-    today: ISO date string the line is recorded under.
+    note: The folder-note tracking the check.
 
   Returns:
     The number of conflicts hung, or `None` when the apply was refused or failed.
@@ -608,9 +603,7 @@ def _apply_coherence_result(repo_root: Path, job_dir: Path, *, note: Path, line:
   env = { **os.environ, _ENV_REPO_ROOT: str(repo_root) }
   try:
     proc = subprocess.run(
-        [ sys.executable, str(cli), _COHERENCE_APPLY_SUBVERB, str(job_dir),
-          COHERENCE_HISTORY_NOTE_FLAG, str(note), COHERENCE_HISTORY_LINE_FLAG, line,
-          COHERENCE_HISTORY_DATE_FLAG, today ],
+        [ sys.executable, str(cli), _COHERENCE_APPLY_SUBVERB, str(job_dir) ],
         capture_output = True, text = True, check = False, encoding = "utf-8", errors = _DECODE_ERRORS, env = env,
     )
     answer = json.loads(proc.stdout)
@@ -685,48 +678,30 @@ def _close_incidents_of(repo_root: Path, family: str, note: Path) -> None:
     error_report.resolve_marked(repo_root, incident)
 
 
-def _poll_coherence_jobs(asset_note: Path, repo_root: Path, today_str: str) -> list[dict]:
+def _poll_coherence_jobs(asset_note: Path, repo_root: Path) -> list[dict]:
   """
   Land every finished coherence check tracked on a folder-note and take it off the note's list.
 
   Notes:
-    - The note's launch-checkbox and coordinator jobs and its pending wake are left as they are.
-    - A check whose apply succeeds closes the incidents earlier failed applies of the note's checks opened.
-    - A check whose apply succeeded owes no further line, because the apply records the check's own History line in
-      its commit, and a cancelled check owes none either; both leave the list at once.
-    - A failed or dead check stays on the note's list, carrying its failure line, until that line stands in the
-      note's history; a later tick finishes an entry left in that state without applying its result again, even
-      when its bundle is gone.
-    - A failure line already in the note's history, in whatever language it was written, is not written again; when
-      every owed line is already there the note is neither written nor committed and only the list is brought up
-      to date.
-    - When the commit fails, the error propagates with the owed lines still on the list, and the note is put back
-      to its text when that succeeds, otherwise it keeps the uncommitted lines.
-    - A finished check's result is applied first, then its entry is taken off the list, then its bundle is retired;
-      when the write that updates the list raises right after the apply, the next tick finds the check's line in
-      the note's history, applies nothing and only takes the entry off the list.
+    - The note's launch-checkbox and coordinator jobs, its pending wake and its text are left as they are; only the
+      callouts of the checks that found conflicts reach the folder-notes.
+    - A check whose apply succeeds closes the incidents of the note's earlier failed applies and retires the
+      earlier dead checks of the same document, which closes theirs.
+    - An entry an earlier version left on the list as landed simply leaves it, with nothing applied or reported.
 
   Args:
     asset_note: The folder-note tracking the checks.
     repo_root: The repository root holding the job queue and the job-marker sidecar.
-    today_str: ISO date string pinned into the History lines.
 
   Returns:
     One `{"doc", "job_id", "outcome"}` record per check that finished on this tick, `outcome` being `done`,
     `cancelled`, `dead` or `failed`; a `done` record also carries `conflicts`, the number of conflicts hung, and a
-    `failed` one stands for a finished check whose apply was refused or failed, with no `conflicts`. A check found
-    already landed, its own line standing in the note's history, is reported as `done` with the count read off
-    that line and is not applied again. A check whose failure line an earlier tick left owed is not reported
-    again. Empty when none finished on this tick.
+    `failed` one stands for a finished check whose apply was refused or failed, with no `conflicts`. Empty when
+    none finished on this tick.
 
   Raises:
-    RuntimeError: Propagated from `history_journal.append` when the core verb refuses or cannot be resolved while
-      recording a failure line.
-    OSError: If the note or the job-marker sidecar cannot be written, or the commit of the failure lines raises
-      it; after a commit that landed, a failed sidecar write leaves the owed lines committed and still on the list,
-      and the next tick finds them in the history, writes nothing again and only takes the checks off the list.
-    subprocess.CalledProcessError: Propagated from `commit_note_change` when committing the failure lines exits
-      non-zero.
+    OSError: If the job-marker sidecar cannot be read or written; a check whose entry could not be taken off the
+      list is met again by the next tick, which hangs nothing a second time.
   """
 
   # Domain(spec.coherence):
@@ -735,123 +710,180 @@ def _poll_coherence_jobs(asset_note: Path, repo_root: Path, today_str: str) -> l
   # approved documents around it. Each checked document has its own entry in a list kept for its asset outside the
   # note's text, and the entries are polled independently of the asset's other jobs, so checks of several documents
   # run side by side and none waits for or blocks the rest. When a check finishes, its conflicts are hung as callouts
-  # on the folder-notes of the documents involved, with no coordinator step in between, and the asset's history
-  # records how many were found and, when any neighbours were left out over the size budget, how many. The callouts
-  # are the operator's signal, so a finished check wakes nobody. A check that died, or finished with a result that
-  # could not be used, hangs nothing: the history records a warning line and the asset goes on, never halted. A
-  # cancelled check owes nothing and leaves the list at once. A finished check is applied at most once: its
-  # conflicts and its own line in the asset's history, naming the document, the check, how many conflicts were hung
-  # and how many neighbours were left out when any were, are recorded together as one change, so there is never a
-  # moment when the conflicts are hung and the line is missing. A later pass that meets a finished check first looks
-  # in the asset's history for that check's own line, whatever language it was written in: only the history itself
-  # counts, and another check's line never does. When the line is there, the conflicts are not hung again and the
-  # check is simply taken off the list, so a pass that hung the conflicts and then failed to take the check off the
-  # list causes no second hanging. A check that died, or whose result could not be used, hangs nothing and stays
-  # on the list with the warning line it owes until that line is recorded in the asset's history; a later pass
-  # records it without applying the result. The warning line of such a check is recorded at most once: before a
-  # pass records the warning lines it owes, it looks in the asset's history for each check's own warning line, the
-  # same document and the same check, whatever language it was written in, and only the history itself counts. A
-  # line already there was recorded by an earlier pass that then failed to take the check off the list, so it is
-  # not written again and the check is simply taken off the list. When every owed line is already in the history,
-  # nothing is recorded at all. If recording fails, the note is put back as it was. Putting the note
-  # back can fail too: then the note keeps the unrecorded lines, the failure is reported, and the next pass reads
-  # that text as the note's own.
+  # on the folder-notes of the documents involved, with no coordinator step in between. The callouts are the
+  # operator's whole signal: a finished check wakes nobody, and the asset's history says nothing about it, whatever
+  # it found and however many neighbours it left out. A check that died, or finished with a result that could not be
+  # used, hangs nothing and never halts the asset; it is a failure of the tooling, reported where such failures
+  # are, and the report is closed by the next check of the note that lands. A cancelled check owes nothing. Every
+  # finished check leaves the list at once.
 
   jobs = spec_job_markers.coherence_jobs(repo_root, asset_note)
   landed: list[dict] = []
-  retired: set[int] = set()
-  for index, job in enumerate(jobs):
-    # guard: a check that landed on an earlier tick only waits for its History line, whatever became of its bundle
-    if JobMarker.HISTORY in job:
-      continue
-    marker = find_active_job_marker(repo_root, job[JobMarker.EXPERT], job[JobMarker.JOB_ID])
+
+  # an entry an earlier version left behind as landed has nothing more to say
+  if any(JobMarker.HISTORY in job for job in jobs):
+    jobs = [ job for job in jobs if JobMarker.HISTORY not in job ]
+    spec_job_markers.update(repo_root, asset_note, { JobMarker.COHERENCE_JOBS: jobs })
+  for job in tuple(jobs):
+    expert, doc, job_id = job[JobMarker.EXPERT], job[JobMarker.DOC], job[JobMarker.JOB_ID]
+    marker = find_active_job_marker(repo_root, expert, job_id)
 
     # guard: a check still running stays on the list
     if marker is None:
       continue
-    doc, job_id = job[JobMarker.DOC], job[JobMarker.JOB_ID]
     record: dict[str, str | int] = { JobMarker.DOC: doc, JobMarker.JOB_ID: job_id, _OUTCOME_KEY: marker.lower() }
 
-    # a finished check's conflicts hang now; a cancelled one has nothing to say, a dead one only its failure
-    line: str | None = None
+    # a finished check's conflicts hang now; a dead one is already reported by the core, a cancelled one owes nothing
     if marker == JOB_MARKER_DONE:
-      dropped = job.get(JobMarker.DROPPED)
-
-      # a check whose own line already stands in the note's history has landed: the apply commits that line
-      # together with the conflicts, so a pass that failed to mark the check as landed left the proof behind,
-      # and this pass hangs nothing again and only marks it
-      count = recorded_coherence_count(spec_paths.read_text(asset_note), doc, job_id, dropped)
-      if count is None:
-        key, fields = _coherence_line_fields(doc, job_id, dropped)
-        count = _apply_coherence_result(
-            repo_root, repo_root / _JOBS_BASE / job[JobMarker.EXPERT] / job_id,
-            note = asset_note, line = note_explainers.history_line(asset_note, key, **fields), today = today_str,
-        )
-
-      # a landed check owes no further line; one whose apply was refused or failed owes its failure line
+      count = _apply_coherence_result(repo_root, repo_root / _JOBS_BASE / expert / job_id, note = asset_note)
       if count is None:
         record[_OUTCOME_KEY] = _OUTCOME_FAILED
-        line = note_explainers.history_line(asset_note, HistoryEvent.COHERENCE_FAILED, doc = doc, job_id = job_id)
       else:
+        # a check that landed ends the matter earlier failed and dead ones left open
         record[_CONFLICTS_KEY] = count
         _close_incidents_of(repo_root, PluginIncident.COHERENCE_APPLY, asset_note)
-    elif marker == JOB_MARKER_DEAD:
-      line = note_explainers.history_line(asset_note, HistoryEvent.COHERENCE_FAILED, doc = doc, job_id = job_id)
+        gate_dispatch.retire_dead_jobs(repo_root, expert, f"{doc}{CoherenceJob.DEDUP_SUFFIX}:")
 
-    # the entry is marked as landed before anything else happens to the check: a check whose line is already in
-    # the note, and a cancelled one, simply leave the list; a failed or dead one stays with the line it owes,
-    # which survives until the commit below succeeds
-    if line is None:
-      retired.add(index)
-    else:
-      jobs[index] = { **job, JobMarker.HISTORY: line }
-    spec_job_markers.update(repo_root, asset_note, {
-        JobMarker.COHERENCE_JOBS: [ kept for at, kept in enumerate(jobs) if at not in retired ],
-    })
+    # the check leaves the list, and only then is its bundle retired: a list that cannot be written leaves the
+    # check tracked, and the apply itself refuses to hang the same check twice
+    jobs = [ kept for kept in jobs if kept is not job ]
+    spec_job_markers.update(repo_root, asset_note, { JobMarker.COHERENCE_JOBS: jobs })
 
     # a finished or cancelled bundle is spent; a dead one is kept for diagnostics
     if marker != JOB_MARKER_DEAD:
-      gate_dispatch.consume_stale_job(repo_root, job[JobMarker.EXPERT], job_id)
+      gate_dispatch.consume_stale_job(repo_root, expert, job_id)
+    landed.append(record)
+  return landed
+
+
+def _poll_split_jobs(asset_note: Path, repo_root: Path) -> list[dict]:
+  """
+  Apply every finished choice of a document's parts tracked on a folder-note.
+
+  Args:
+    asset_note: The folder-note tracking the jobs.
+    repo_root: The repository root holding the job queue and the job-marker sidecar.
+
+  Returns:
+    One `{"doc", "job_id", "outcome"}` record per job that finished on this tick, `outcome` being `done`, `dead`,
+    `cancelled`, `gone` for a job whose bundle was removed, or, for a job whose apply failed and which stays on the
+    list, `failed`; empty when none finished. A job whose document is at work stays on the list and has no record.
+
+  Raises:
+    OSError: If the job-marker sidecar cannot be read or written.
+  """
+
+  # Domain(spec.lifecycle):
+  # # What becomes of an edit that waits for a split
+  # An edit held back until a document is split opens even when the job that chose the parts died, and then it opens
+  # on the undivided document. Only a cancelled job owes nothing. While the document is at work, the finished job
+  # waits and is applied later. An apply that fails is tried again until it succeeds. A job whose files were removed
+  # is forgotten, and the next request to edit asks for the parts anew.
+
+  jobs = spec_job_markers.split_jobs(repo_root, asset_note)
+  landed: list[dict] = []
+  for job in tuple(jobs):
+    expert, job_id = job[JobMarker.EXPERT], job[JobMarker.JOB_ID]
+    marker = find_active_job_marker(repo_root, expert, job_id)
+    record = { JobMarker.DOC: job[JobMarker.DOC], JobMarker.JOB_ID: job_id }
+
+    # guard: a job whose bundle somebody removed never ends, so its row goes and the next request asks anew
+    if marker is None and not has_job_bundle(repo_root, expert, job_id):
+      landed.append({ **record, _OUTCOME_KEY: _OUTCOME_GONE })
+      jobs = [ kept for kept in jobs if kept is not job ]
+      spec_job_markers.update(repo_root, asset_note, { JobMarker.SPLIT_JOBS: jobs })
+      continue
+
+    # guard: the parts are still being chosen
+    if marker is None:
+      continue
+
+    # a dead job owes the edit as much as a finished one; only a cancelled one owes nothing
+    is_dead = marker == JOB_MARKER_DEAD
+    is_settled = marker not in ( JOB_MARKER_DEAD, JOB_MARKER_DONE ) or _apply_split_result(
+        repo_root, repo_root / _JOBS_BASE / expert / job_id, note = asset_note, is_dead = is_dead)
+
+    # guard: a document at work is split by a later tick
+    if is_settled is None:
+      continue
+    record[_OUTCOME_KEY] = marker.lower() if is_settled else _OUTCOME_FAILED
     landed.append(record)
 
-  # the checks that owe the note a line: this tick's, and those an earlier tick left on the list
-  owing = [ job for job in jobs if JobMarker.HISTORY in job ]
+    # guard: an edit still owed keeps its job on the list
+    if not is_settled:
+      continue
 
-  # guard: no line is owed, so the note is left as it is
-  if not owing:
-    return landed
+    # a choice that was made ends the matter the document's dead ones left open
+    if marker == JOB_MARKER_DONE:
+      gate_dispatch.retire_dead_jobs(repo_root, expert, f"{job[JobMarker.DOC]}{SplitJob.DEDUP_SUFFIX}:")
 
-  # a failure line the history already holds, in whatever language it was written, was committed by a tick that
-  # then failed to take its check off the list; it is not written a second time
-  text = spec_paths.read_text(asset_note)
-  _, fm_end = flip_gate.parse_frontmatter(text)
-  recorded = set(_history_rows(text[fm_end:]))
-  owed = [
-      job[JobMarker.HISTORY] for job in owing
-      if not recorded.intersection(note_explainers.history_fragments(
-          HistoryEvent.COHERENCE_FAILED, doc = job[JobMarker.DOC], job_id = job[JobMarker.JOB_ID],
-      ))
-  ]
+    # the job leaves the list before its bundle is retired, so a list that cannot be written keeps it tracked
+    jobs = [ kept for kept in jobs if kept is not job ]
+    spec_job_markers.update(repo_root, asset_note, { JobMarker.SPLIT_JOBS: jobs })
 
-  # one History line per check that still has something to say, in one write and one commit; when every owed line
-  # is already in the history the note is left as it is and only the list is brought up to date below
-  if owed:
-    body = text[fm_end:]
-    for line in owed:
-      body = history_journal.append(body, line, today_str, repo = repo_root)
-    write_and_commit_note(
-        asset_note.parent, asset_note, note_explainers.heal_note_text(asset_note, text[:fm_end] + body),
-        original_text = text,
-        subject = f"{_PROMOTE_AUTHOR_NAME}: coherence checks landed on {asset_note.parent.name}",
-    )
-
-  # the lines are in the note's history for good, so the checks that owed them leave the list
-  spec_job_markers.update(repo_root, asset_note, {
-      JobMarker.COHERENCE_JOBS: [
-          job for index, job in enumerate(jobs) if index not in retired and JobMarker.HISTORY not in job
-      ],
-  })
+    # a finished or cancelled bundle is spent; a dead one is kept for diagnostics
+    if marker != JOB_MARKER_DEAD:
+      gate_dispatch.consume_stale_job(repo_root, expert, job_id)
   return landed
+
+
+def _apply_split_result(repo_root: Path, job_dir: Path, *, note: Path, is_dead: bool) -> bool | None:
+  """
+  Split a document by a finished job and open the edit that waited for it.
+
+  Args:
+    repo_root: The repository root holding the job queue.
+    job_dir: The finished job's bundle.
+    note: The folder-note tracking the job.
+    is_dead: Whether the job died, which core has already reported.
+
+  Returns:
+    True when the edit is settled, on a split document or an unsplit one; None when the document is at work and the
+    job is to be applied later; False when the edit is still owed. An edit still owed is reported to the error ledger
+    as a warning, and so is a document left unsplit, unless its job died or its asset is finished.
+  """
+
+  # Decision: subprocess the sibling CLI, not an in-process import — `split_dispatch.py` already imports this module,
+  # so importing it here would be circular
+
+  # the sibling CLI that hosts the verb, run against this repository
+  env = { **os.environ, _ENV_REPO_ROOT: str(repo_root) }
+  incident = f"{PluginIncident.SPLIT_APPLY}{_to_rel(repo_root, note)}/{job_dir.name}"
+  is_settled, detail = False, ""
+  try:
+    proc = subprocess.run(
+        [ sys.executable, str(_BIN / _SPEC_CLI_NAME), _SPLIT_APPLY_SUBVERB, str(job_dir) ],
+        capture_output = True, text = True, check = False, encoding = "utf-8", errors = _DECODE_ERRORS, env = env,
+    )
+    if proc.returncode == 0:
+      answer = json.loads(proc.stdout)
+      is_settled = isinstance(answer, dict)
+
+      # guard: a document at work waits, which is no failure
+      if is_settled and answer.get(_HELD_KEY):
+        return None
+
+      # an answer without a note did nothing, because nothing was owed any more
+      detail = proc.stdout.strip() if not is_settled else \
+          str(answer.get(_REASON_KEY) or "") if answer.get(_NOTE_KEY) else ""
+    else:
+      detail = f"{proc.stdout.strip()} {proc.stderr.strip()}".strip()
+  except (OSError, json.JSONDecodeError) as error:
+    detail = f"{error}"
+
+  # a dead job stands in the ledger already, and its unsplit document is the same matter
+  if is_dead and is_settled:
+    error_report.resolve_marked(repo_root, incident)
+    return True
+
+  # whatever went wrong is told once per job, and a document that was split closes what the note's jobs opened
+  if detail or not is_settled:
+    sys.stderr.write(f"gate-tick: {_SPLIT_APPLY_SUBVERB} {job_dir.name}: {detail}\n")
+    error_report.report_marked_warning(
+        repo_root, cause = PluginErrorCause.SPLIT_APPLY_FAILED, incident = incident, detail = detail)
+  else:
+    _close_incidents_of(repo_root, PluginIncident.SPLIT_APPLY, note)
+  return is_settled
 
 
 def _land_requires_job(asset_note: Path, repo_root: Path) -> None:
@@ -1106,7 +1138,8 @@ def apply_job_marker(
       response declares files, and an empty ending when it declares none.
     - The asset is halted with a persistent failure callout in `# Gates` exactly when the job
       ended `DEAD` or ended `DONE` with its delivery refused; every other terminal marker leaves
-      the folder-note untouched.
+      the folder-note untouched. The callout names the job and the reason; the `# History` line names only the
+      launch step whose work broke off or whose result found no place.
     - A `DONE` job on a note carrying `spec_cancelled: true` is retired without landing its result and
       without raising a wake, and the pass reports `job-cancelled`.
     - Every retirement of the tracked job records `last_job` with `checkbox`, `expert`, `job_id`, `outcome` and
@@ -1114,6 +1147,8 @@ def apply_job_marker(
       bundle holds no response naming one; `marker` is always the lowercased marker. A `DONE` whose landing was
       refused records `last_job` with `unlanded: true`; a `DONE` retired on a cancelled asset records it with
       `unlanded: true` and `retired_by_cancel: true`; a cascade fold records it with neither.
+    - A `DEAD` job is also added to the note's `dead_jobs`, in the same write that retires it, so its bundle can be
+      retired once the halt is over.
     - The tracked job is retired, its `job-done` wake raised and `last_job` recorded only after the halt of a `DEAD`
       or refused-landing job is committed; when that commit fails, the error propagates and the job stays tracked,
       so the next tick retries. The folder-note is back to the text it had when the commit fails with an `OSError`
@@ -1166,7 +1201,8 @@ def apply_job_marker(
   # Contract:
   # The asset is halted with a persistent failure callout in its `# Gates` section exactly when
   # the job ended `DEAD` or ended `DONE` with its delivery refused; every other terminal marker,
-  # a cascade fold included, leaves the asset's folder-note untouched.
+  # a cascade fold included, leaves the asset's folder-note untouched. The callout names the job and the reason;
+  # the `# History` line names only the launch step whose work broke off or whose result found no place.
 
   # Contract:
   # A `DONE` job on a note carrying `spec_cancelled: true` is retired without landing its result and without
@@ -1178,6 +1214,10 @@ def apply_job_marker(
   # the bundle holds no response naming one; `marker` is always the lowercased marker. A `DONE` whose landing was
   # refused records `last_job` with `unlanded: true`; a `DONE` retired on a cancelled asset records it with
   # `unlanded: true` and `retired_by_cancel: true`; a cascade fold records it with neither.
+
+  # Contract:
+  # A `DEAD` job is added to the note's `dead_jobs` in the same write that retires it, so its bundle can be retired
+  # once the halt is over.
 
   # Contract:
   # The tracked job is retired, its `job-done` wake raised and `last_job` recorded only after the halt of a `DEAD`
@@ -1238,8 +1278,10 @@ def apply_job_marker(
     )
     return { TickAction.ACTION: TickAction.JOB_DONE, JobMarker.CHECKBOX: checkbox_label, JobMarker.JOB_ID: job_id }
 
-  # the clause a halt of this asset carries; stays None on every branch that leaves the note as it is
+  # the clause a halt of this asset carries, None on every branch that leaves the note as it is, and what the
+  # asset's history says about that halt
   halt_reason: str | None = None
+  halt_event = HistoryEvent.HALTED_JOB_DIED
 
   # a dead job, or a finished one whose result could not be placed, halts the asset; every other
   # ending leaves the note untouched
@@ -1256,6 +1298,7 @@ def apply_job_marker(
       # the job's result never reached the asset, so its record says so whatever outcome the job reported
       last_job = spec_job_markers.mark_unlanded(last_job)
       action = TickAction.ASSET_HALTED
+      halt_event = HistoryEvent.HALTED_LANDING_REFUSED
       halt_reason = HaltReason.LANDING_REFUSED.format(
           job_id = job_id, label = checkbox_label, reason = landing.get(_LANDING_REASON_KEY),
       )
@@ -1281,8 +1324,10 @@ def apply_job_marker(
 
   # halt the asset via the shared text-core primitive, in this call's own single write+commit
   if halt_reason is not None:
+    lang = note_explainers.lang_for_note(asset_note)
     fm_text, body, _ = flip_gate.halt_asset_text(
-        text[:fm_end], body, halt_reason, today = today_str, lang = note_explainers.lang_for_note(asset_note),
+        text[:fm_end], body, halt_reason, today = today_str, lang = lang,
+        line = note_explainers.history_line_for_lang(lang, halt_event, label = checkbox_label),
     )
     write_and_commit_note(
         asset_dir, asset_note, note_explainers.heal_note_text(asset_note, fm_text + body),
@@ -1293,13 +1338,15 @@ def apply_job_marker(
   # `job-done` trigger reads; the postman sweep delivers it, so no note write has to carry it.
   # The retirement comes last, after the halt is committed: a halt that could not be committed
   # leaves the job tracked, so the next tick finds its marker again and retries
-  spec_job_markers.update(
-      repo_root, asset_note,
-      {
-          JobMarker.ACTIVE_JOB: None, JobMarker.PENDING_WAKE: JobMarker.JOB_DONE,
-          JobMarker.LAST_JOB: last_job,
-      },
-  )
+  changes: dict[str, dict | list | str | None] = {
+      JobMarker.ACTIVE_JOB: None, JobMarker.PENDING_WAKE: JobMarker.JOB_DONE, JobMarker.LAST_JOB: last_job,
+  }
+
+  # a dead job stays on record beside the last one, so its bundle is found again when the halt is over
+  if marker == JOB_MARKER_DEAD:
+    dead = spec_job_markers.read(repo_root, asset_note)[JobMarker.DEAD_JOBS]
+    changes[JobMarker.DEAD_JOBS] = [ *( dead if isinstance(dead, list) else [] ), job_info ]
+  spec_job_markers.update(repo_root, asset_note, changes)
 
   # the applied marker's action plus the job identity it acted on, for every branch above
   return {
@@ -1309,59 +1356,7 @@ def apply_job_marker(
   }
 
 
-def coordinator_job_dead_line(trigger: str, job_id: str, *, lang: str) -> str:
-  """
-  Build the `# History` WARNING text for a dead coordinator-job bundle.
-
-  Single owner of this line's exact wording, so concurrent writers append identical text
-  regardless of which one reaches the dead marker first. The day group and bullet are the
-  shared history verb's, not this builder's.
-
-  Args:
-    trigger: The `CoordinatorJobKey.TRIGGER` value recorded on the dead job.
-    job_id: The dead job's id.
-    lang: The note's authoring language for the line's narrative tail.
-
-  Returns:
-    The `WARNING: ...` line text, without bullet or date.
-  """
-  # the localized narrative tail of the History line, in the note's authoring language
-  return note_explainers.history_line_for_lang(lang, HistoryEvent.JOB_DEAD,
-                                               job_id = job_id, trigger = trigger)
-
-
-def is_dead_job_recorded(body: str, trigger: str, job_id: str) -> bool:
-  """
-  Tell whether a note's history already carries the dead-job warning line of one coordinator job.
-
-  Guarantees:
-    - Only a row of the note's `# History` section counts, the section ending at the next top-level heading and its
-      day headings belonging to it; the same text outside that section never counts, and neither does the line of
-      another job. The line is recognised in any language the plugin writes in.
-
-  Args:
-    body: The note's body text.
-    trigger: The trigger recorded on the dead job.
-    job_id: The dead job's id.
-
-  Returns:
-    True when some row of the note's `# History` section, its bullet and surrounding blanks set aside, equals that
-    job's warning line in any language the plugin writes in; the line of another job never counts, and neither
-    does the same text anywhere outside that section or a row inside a code fence.
-  """
-
-  # Contract:
-  # Only a row of the note's `# History` section counts, the section ending at the next top-level heading and its
-  # day headings belonging to it. The same text anywhere else in the note never counts, and neither does the line
-  # of another job. The line is recognised in any language the plugin writes in, so a dead job's warning is
-  # recorded once even when the note's language changed after it was written.
-
-  # the line as every authoring language renders it, since the note's language may have changed since it was written
-  variants = set(note_explainers.history_fragments(HistoryEvent.JOB_DEAD, job_id = job_id, trigger = trigger))
-  return any(row in variants for row in _history_rows(body))
-
-
-def _history_rows(body: str) -> list[str]:
+def history_rows(body: str) -> list[str]:
   """
   List the rows of a note's `# History` section, each without its bullet and surrounding blanks.
 
@@ -1388,68 +1383,6 @@ def _history_rows(body: str) -> list[str]:
     elif in_history:
       rows.append(row.strip().lstrip("-*").strip())
   return rows
-
-
-def _coherence_line_fields(doc: str, job_id: str, dropped: int | None) -> tuple[str, dict[str, str]]:
-  """
-  Name the History event of a coherence check that landed, and the fields of its line.
-
-  Args:
-    doc: The checked document.
-    job_id: The check's job id.
-    dropped: The number of neighbours left out over the size budget, or `None` when none was.
-
-  Returns:
-    The event key, the plain one or the one that also names the dropped neighbours, and the line's fields, the
-    conflict count standing as `COHERENCE_COUNT_SLOT`.
-  """
-  # every line names the job, so it identifies one check; the count is filled in by whoever comes to know it
-  fields = { _LINE_DOC: doc, _LINE_JOB: job_id, _LINE_COUNT: COHERENCE_COUNT_SLOT }
-
-  # a check that left neighbours out names how many
-  if dropped:
-    return HistoryEvent.COHERENCE_CHECKED_TRIMMED, { **fields, _LINE_DROPPED: str(dropped) }
-  return HistoryEvent.COHERENCE_CHECKED, fields
-
-
-def recorded_coherence_count(body: str, doc: str, job_id: str, dropped: int | None) -> int | None:
-  """
-  Read the conflict count off a note whose history already carries the line of one landed coherence check.
-
-  Guarantees:
-    - Only a row of the note's `# History` section counts, and only as this check's own line: the document, the
-      job and the number of dropped neighbours all match, with any count and in any language the plugin writes in.
-    - The line of another job or another document never counts, and neither does the same text outside the
-      `# History` section.
-
-  Args:
-    body: The note's body text.
-    doc: The checked document.
-    job_id: The check's job id.
-    dropped: The number of neighbours the check left out over the size budget, or `None` when none was.
-
-  Returns:
-    The count the line states, or `None` when no row of the note's `# History` section is that check's line.
-  """
-
-  # Contract:
-  # Only a row of the note's `# History` section counts, and only as this check's own line: the document, the job
-  # and the number of dropped neighbours all match, with any count and in any language the plugin writes in.
-  # The line of another job or another document never counts, and neither does the same text outside that section.
-
-  # the line as every authoring language renders it, the count left open, since only the apply came to know it
-  key, fields = _coherence_line_fields(doc, job_id, dropped)
-  patterns = [
-      re.compile(r"(\d+)".join(re.escape(part) for part in variant.split(COHERENCE_COUNT_SLOT)))
-      for variant in note_explainers.history_fragments(key, **fields)
-  ]
-
-  # the first row that is this check's line gives its count
-  for row in _history_rows(body):
-    for pattern in patterns:
-      if (match := pattern.fullmatch(row)) is not None:
-        return int(match.group(1))
-  return None
 
 
 def is_tick_pending(asset_note: Path, repo_root: Path, trigger: str) -> bool:
@@ -1514,82 +1447,64 @@ def is_tick_pending(asset_note: Path, repo_root: Path, trigger: str) -> bool:
 
 
 def _apply_coordinator_job_marker(
-    asset_note: Path, text: str, fm_end: int, *,
-    body: str, asset_dir: Path, repo_root: Path, marker: str, job_info: dict, today_str: str,
+    asset_note: Path, *, asset_dir: Path, repo_root: Path, marker: str, job_info: dict,
 ) -> dict:
   """
   Sweep a finished `coordinator_job` marker off the asset.
 
   Retires the coordinator's own tracked job — never a ladder expert job, so a `DEAD` bundle here
-  never halts the asset. `DEAD` instead appends a `# History` WARNING line, unless the note's `# History`
-  section already carries that line for that job in any language the plugin writes in, in which case nothing is
-  written or committed;
-  `DONE` / `CANCELLED` free the bundle's dedup key for the coordinator's next dispatch. A `DONE` job that left an
-  approved document at `draft` additionally raises a stage-lag wake or warning for that document; the retry of the
-  same job after a failed marker clear neither wakes that lag again nor warns.
+  never halts the asset and writes nothing: the core error ledger already holds the death as an incident.
+  `DONE` / `CANCELLED` free the bundle's dedup key for the coordinator's next dispatch, and a `DONE` one retires
+  the note's earlier dead coordinator jobs, which closes their incidents. A `DONE` job that left an
+  approved document at `draft` additionally raises a stage-lag wake or incident for that document; the retry of the
+  same job after a failed marker clear neither wakes that lag again nor reports it.
   Any wake flag raised while the swept job ran survives for the next genuine wake to redeem, unless a fresh
   stage lag replaces it with the declined-wake flag. A job that leaves a ticked launch row standing raises the
   `tick-pending` wake flag in the same sidecar write that clears the marker, replacing a raised `declined` wake
   flag, unless a `job-done` wake is already raised, a launch job is in flight, the note is halted or cancelled, or
   the swept job was itself woken by `tick-pending`.
-  The `coordinator_job` marker is cleared last, once the
-  `DEAD` warning line and, for a `DONE` job, the stage-lag step are committed, so a failed commit of either
-  leaves the job tracked, with the folder-note put back to its text when putting it back succeeds.
+  The `coordinator_job` marker is cleared last, once the stage-lag step of a `DONE` job is committed, so a failed
+  commit leaves the job tracked, with the folder-note put back to its text when putting it back succeeds.
 
   Args:
     asset_note: The status folder-note path.
-    text: The folder-note's full text as last read from disk.
-    fm_end: Index just past the frontmatter's closing `---` fence in `text`.
-    body: The folder-note's body text (post-frontmatter).
     asset_dir: The asset folder the commit's repo root is resolved from.
     repo_root: The repository root holding the job-marker sidecar and `.experts/.jobs/`.
     marker: The terminal marker found in the job's bundle directory (`"DONE"` / `"DEAD"` /
       `"CANCELLED"`).
     job_info: The tracked coordinator-job marker (`trigger` / `expert` / `job_id`).
-    today_str: ISO date string pinned into the History line.
 
   Returns:
     A result dict naming the applied `TickAction` plus the job's `trigger` and `job_id`, and a
     `stage_lag` list of the document basenames the stage-lag step acted on when there were any.
 
   Raises:
-    RuntimeError: Propagated from `history_journal.append` when the core verb refuses or cannot be resolved. It
-      covers the history append of the `DEAD` warning line and the history append of a stage-lag warning in the
-      stage-lag step of a `DONE` job. Nothing of that write has reached the note, no wake flag is raised and the
-      stage-lag record is unchanged; the marker stays set, so the job stays tracked and the retry tries again.
-    OSError: Covers the note write and the commit of the `DEAD` warning line, the note write, the commit, the
-      wake-flag write and the stage-lag record write of the stage-lag step of a `DONE` job, the reads of the
-      sidecar and the note that decide the `tick-pending` wake flag, and the final write that clears the
-      `coordinator_job` marker and raises that flag. The marker stays set in every case, so the job stays tracked,
-      and a failed final write raises no `tick-pending` flag either. A failed note
+    OSError: Covers the note write, the commit, the wake-flag write and the stage-lag record write of the stage-lag
+      step of a `DONE` job, the reads of the sidecar and the note that decide the `tick-pending` wake flag, and the
+      final write that clears the `coordinator_job` marker and raises that flag. The marker stays set in every
+      case, so the job stays tracked, and a failed final write raises no `tick-pending` flag either. A failed note
       write commits nothing. A failed commit puts the note back to its previous text when that succeeds, otherwise
       the note keeps the uncommitted text, and no wake flag is raised and the stage-lag record is unchanged. After
       a committed stage-lag note a failed wake-flag write leaves no flag raised and the record unchanged, and a
-      failed record write leaves the flag raised and the record unchanged. A committed warning line, whether the
-      `DEAD` one or a stage-lag one, stays committed when the stage-lag record write or the final clear fails, and
-      the retry writes no second line for it.
-    subprocess.CalledProcessError: Covers the commit of the `DEAD` warning line and the commit of the stage-lag
-      note of a `DONE` job, when it exits non-zero. The marker stays set, so the job stays tracked; the note is put
-      back to its previous text when that succeeds, otherwise it keeps the uncommitted text while this commit error
-      still propagates. After a failed stage-lag commit no wake flag is raised and the stage-lag record is
-      unchanged.
+      failed record write leaves the flag raised and the record unchanged.
+    subprocess.CalledProcessError: Covers the commit of the stage-lag note of a `DONE` job, when it exits non-zero.
+      The marker stays set, so the job stays tracked; the note is put back to its previous text when that succeeds,
+      otherwise it keeps the uncommitted text while this commit error still propagates, no wake flag is raised and
+      the stage-lag record is unchanged.
   """
 
   # Domain(spec.lifecycle):
   # # The coordinator's own wake job is retired, never escalated
   # The job the coordinator runs to wake over an asset is not a step of the asset's promotion
-  # ladder, so its death never halts the asset: it is recorded as a warning line in the asset's
-  # history and nothing more. A coordinator job that finished or was cancelled is simply retired,
-  # which frees its deduplication key so the coordinator's next dispatch for the asset is not
-  # mistaken for a repeat of the finished one. A job that finished is also the moment to look for
-  # a stage lag: an approved document the job left still at the draft stage. The job is let go only
-  # after everything its ending owes the asset is recorded: the warning about a job that died and,
-  # for a job that finished, the stage-lag step. If recording fails, the job stays tracked and the
+  # ladder, so its death never halts the asset and leaves no mark on it: it is a failure of the tooling, reported
+  # where such failures are, and the report is closed when a later coordinator job of the asset finishes. A
+  # coordinator job that finished or was cancelled is simply retired, which frees its deduplication key so the
+  # coordinator's next dispatch for the asset is not mistaken for a repeat of the finished one. A job that finished
+  # is also the moment to look for a stage lag: an approved document the job left still at the draft stage. The job
+  # is let go only after the stage-lag step is recorded. If recording fails, the job stays tracked and the
   # next pass tries again. The failed record is taken back by putting the note back as it was, but putting it
   # back can fail too: then the note keeps the unrecorded text, the failure is reported, and the next pass reads
-  # that text as the note's own. A warning already in the asset's history for that very job, in any language the
-  # plugin writes in, is not recorded a second time: the retry only lets the job go. Only the history itself is
-  # looked at: another job's warning never counts, and neither do the same words standing anywhere else in the note.
+  # that text as the note's own.
   # However the job ended, a launch row its asset still holds ticked when it is let go wakes the coordinator once
   # more, raised together with letting the job go, so the job is never let go without the wake it owes. It takes
   # the place of a wake turned away while the job ran. No such wake is owed while the wake of a finished launch
@@ -1600,42 +1515,25 @@ def _apply_coordinator_job_marker(
   trigger = job_info[JobMarker.TRIGGER]
   job_id = job_info[JobMarker.JOB_ID]
 
-  # every marker clears the coordinator-job marker (below, once its own duty is done); only DEAD owes
-  # the note a WARNING line, and only DONE / CANCELLED owe the bundle its dedup retirement
+  # every marker clears the coordinator-job marker below; only DONE / CANCELLED owe the bundle its dedup retirement,
+  # a dead one stays for diagnostics, and the core has reported its death already
+  lagging: list[str] = []
   if marker == JOB_MARKER_DEAD:
-    # one language resolution serves the WARNING line and the explainer heal (the resolver
-    # walks to the settings root and reads config)
-    note_lang = note_explainers.lang_for_note(asset_note)
-    line = coordinator_job_dead_line(trigger, job_id, lang = note_lang)
-
-    # a note that already carries this job's line had it committed by a pass that then failed to clear
-    # the marker; that pass's retry writes nothing more and only clears the marker below
-    if not is_dead_job_recorded(body, trigger, job_id):
-      write_and_commit_note(
-          asset_dir, asset_note,
-          text[:fm_end] + note_explainers.ensure_explainers(
-              history_journal.append(body, line, today_str, repo = repo_root), note_lang,
-          ),
-          original_text = text,
-          subject = f"{_PROMOTE_AUTHOR_NAME}: coordinator job {job_id} ({trigger}) died on {asset_dir.name}",
-      )
     action = TickAction.COORDINATOR_JOB_DEAD
   else:
-    # marker in (JOB_MARKER_DONE, _JOB_MARKER_CANCELLED) — retire the bundle so its dedup key
-    # frees for the coordinator's next dispatch; nothing here reaches the note
     gate_dispatch.consume_stale_job(repo_root, job_info[JobMarker.EXPERT], job_id)
     action = TickAction.COORDINATOR_JOB_CONSUMED
 
-  # a finished job that left an approved document at `draft` wakes the coordinator once, then warns
-  lagging = (
-      update_stage_lag(asset_note, asset_dir, repo_root, today_str, job_id = job_id)
-      if marker == JOB_MARKER_DONE else []
-  )
+  # a finished job ends the matter of the dead ones before it; when it left an approved document at `draft`, the
+  # coordinator is woken once, and a second such finish is reported
+  if marker == JOB_MARKER_DONE:
+    gate_dispatch.retire_dead_jobs(repo_root, job_info[JobMarker.EXPERT],
+                                   gate_dispatch.coordinator_dedup_key(_to_rel(repo_root, asset_note)))
+    lagging = update_stage_lag(asset_note, asset_dir, repo_root, job_id = job_id)
 
-  # the marker is cleared last, once every commit of the job's retirement is in: a WARNING line or a
-  # stage-lag note that could not be committed leaves the job tracked, so the next tick finds its
-  # finished bundle again and retries. A ticked launch row the job left standing raises its wake in the
-  # same write, so the job is never let go without the wake it owes
+  # the marker is cleared last, once the commit of the job's retirement is in: a stage-lag note that could not be
+  # committed leaves the job tracked, so the next tick finds its finished bundle again and retries. A ticked launch
+  # row the job left standing raises its wake in the same write, so the job is never let go without the wake it owes
   changes: dict[str, str | None] = { JobMarker.COORDINATOR_JOB: None }
   if is_tick_pending(asset_note, repo_root, trigger):
     changes[JobMarker.PENDING_WAKE] = JobMarker.TICK_PENDING
@@ -1670,10 +1568,9 @@ def _find_all_lagging_docs(asset_note: Path, asset_dir: Path) -> dict[str, str]:
 
   # each ladder document whose approval never reached its stage, keyed by its basename and verdict
   lagging: dict[str, str] = {}
-  for name in sorted(os.listdir(asset_dir)):
-    doc = asset_dir / name
+  for doc in doc_paths.list_documents(asset_dir):
     if spec_doc_types.is_ladder_document(doc, basenames) and set_stage.is_stage_lagging(doc):
-      lagging[stage_lag_fingerprint(doc)] = name
+      lagging[stage_lag_fingerprint(doc)] = doc.name
   return lagging
 
 
@@ -1693,7 +1590,7 @@ def stage_lag_fingerprint(doc: Path) -> str:
 
 def is_stage_lag_unraised(doc: Path, raised: Mapping[str, str]) -> bool:
   """
-  Check whether a document lags its approval with no wake or warning on record for that lag yet.
+  Check whether a document lags its approval with no wake or report on record for that lag yet.
 
   Args:
     doc: The document to check.
@@ -1707,9 +1604,9 @@ def is_stage_lag_unraised(doc: Path, raised: Mapping[str, str]) -> bool:
 
 def record_stage_lag_wake(repo_root: Path, asset_note: Path, docs: Iterable[Path]) -> None:
   """
-  Record the lags of the given documents as woken, each with where its episode begins in the note's history.
+  Record the lags of the given documents as woken.
 
-  Lags with a wake or warning already on record are left as they are.
+  Lags with a wake or report already on record are left as they are.
 
   Args:
     repo_root: The repository root holding the stage-lag sidecar.
@@ -1717,7 +1614,7 @@ def record_stage_lag_wake(repo_root: Path, asset_note: Path, docs: Iterable[Path
     docs: The documents a wake has just been dispatched over.
 
   Raises:
-    OSError: If the asset note cannot be read, or the stage-lag sidecar cannot be read or written.
+    OSError: If a document cannot be read, or the stage-lag sidecar cannot be read or written.
   """
   # the lags not yet on record among these documents, each now spent on this wake
   raised = spec_job_markers.read_stage_lag(repo_root, asset_note)
@@ -1729,56 +1626,18 @@ def record_stage_lag_wake(repo_root: Path, asset_note: Path, docs: Iterable[Path
   if not woken:
     return
 
-  # each lag woken here opens an episode, marked by the warning lines the history carried before it
-  body = spec_paths.read_text(asset_note)
-  episodes = { f"{fingerprint}{_LAG_EPISODE_SUFFIX}": str(_count_lag_warnings(body, fingerprint))
-               for fingerprint in woken }
-  spec_job_markers.write_stage_lag(repo_root, asset_note, { **raised, **woken, **episodes })
+  # the earlier record stays, with the lags woken now beside it
+  spec_job_markers.write_stage_lag(repo_root, asset_note, { **raised, **woken })
 
 
-def _count_lag_warnings(body: str, fingerprint: str) -> int:
+def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, *, job_id: str = "") -> list[str]:
   """
-  Count the rows of a note's `# History` section that are the warning of one stage lag.
-
-  Args:
-    body: The folder-note's text.
-    fingerprint: The `<basename>:<review_result>` fingerprint of the lag.
-
-  Returns:
-    The number of history rows warning of that lag, for the same document and verdict, in any language the plugin
-    writes in.
-  """
-  # the warning of this lag as every language the plugin writes in words it
-  name, _sep, verdict = fingerprint.partition(":")
-  variants = set(note_explainers.history_fragments(HistoryEvent.STAGE_LAG, doc = name, review_result = verdict))
-  return sum(1 for row in _history_rows(body) if row in variants)
-
-
-def _read_lag_episode(raised: Mapping[str, str], fingerprint: str) -> int:
-  """
-  Read how many warning rows of a lag the history carried when the lag's episode began.
-
-  Args:
-    raised: The asset's stage-lag record.
-    fingerprint: The `<basename>:<review_result>` fingerprint of the lag.
-
-  Returns:
-    The count the record holds for the lag; 0 when the record holds no mark for it or the mark is not a number.
-  """
-  # a record written before episodes were marked, or a mangled mark, reads as an episode that began with no line
-  mark = raised.get(f"{fingerprint}{_LAG_EPISODE_SUFFIX}", "")
-  return int(mark) if mark.isdigit() else 0
-
-
-def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_str: str, *,
-                     job_id: str = "") -> list[str]:
-  """
-  Wake the coordinator once over documents left lagging by a finished job, then warn once.
+  Wake the coordinator once over documents left lagging by a finished job, then report the lag once.
 
   The first finish over a lagging document wakes the coordinator once, with the document's verdict re-read as a
-  transition. A finish of another job over the same document and verdict, or a pass that names no job, records one
-  `# History` warning and wakes nobody. A pass for the job whose finish already woke a lag does nothing for that
-  lag. Later finishes do nothing.
+  transition. A finish of another job over the same document and verdict, or a pass that names no job, opens one
+  incident and wakes nobody. A pass for the job whose finish already woke a lag does nothing for that lag. Later
+  finishes do nothing.
 
   Guarantees:
     - When the call has new text for the note, nothing durable is recorded before that text is committed; when
@@ -1786,27 +1645,18 @@ def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_s
       note is back to the text it had, so the retry acts on the same lags exactly once; when putting it back
       fails too, the commit's own error still propagates and the note keeps the uncommitted text, which the retry
       reads as the note's own.
-    - A lag's episode begins when the lag is recorded as woken; the stage-lag record then also keeps how many
-      warning lines of that lag, for the same document and verdict and written in any language the plugin writes
-      in, the `# History` section already carried at that moment.
-    - Within one episode the stage-lag warning line is written at most once: when the history has gained such a
-      line since the episode began, because an earlier pass of this episode committed it and then failed to record
-      the lag as warned, the pass writes no line and only records the lag as warned. When the pass then has
-      nothing at all to change in the note, it makes no commit and only brings the stage-lag record up to date.
-    - A warning line that was already there when the episode began belongs to an earlier episode and does not
-      count, so a lag that ended and came back with the same document and verdict gets its own warning.
-    - A record that carries no such mark for a woken lag, written before episodes were marked, reads as an episode
-      that began with no line, so any such line in the history counts.
+    - A lag of one document and verdict wakes the coordinator at most once and is reported at most once until it
+      is gone; a lag that ended and came back is woken and reported anew.
+    - The incident of a document is open exactly while its lag is on record as reported: a document that lags no
+      longer, or whose lag starts over, has its incident closed.
     - The count of finishes over a lag is idempotent per job: the stage-lag record keeps the id of the job whose
       pass woke the lag, and a later pass that names the same job id, met again because an earlier pass failed to
-      let it go, is not a second finish. It neither wakes again nor writes the warning, and the lag stays recorded
-      as woken with the marks of its episode. Only a finish of a different job, or a pass that names no job, over a
-      woken lag counts as the second finish and writes the warning.
+      let it go, is not a second finish. It neither wakes again nor reports, and the lag stays recorded as woken.
+      Only a finish of a different job, or a pass that names no job, over a woken lag counts as the second finish.
+    - No `# History` line is written.
 
   Notes:
-    - Commits the note when the pass changes its text, so the coordinator watch sees the change; a pass with
-      nothing to change in the note makes no commit, as when every warning is already in the history since its
-      episode began and nothing is freshly woken.
+    - Commits the note only when a lag is freshly woken, so the coordinator watch sees the change.
     - Updates the asset's stage-lag record on every call that completes, dropping lags that are no longer
       present; a call whose commit fails leaves the record unchanged.
 
@@ -1814,33 +1664,26 @@ def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_s
     asset_note: The asset's status folder-note.
     asset_dir: The asset folder holding its documents.
     repo_root: The repository root holding the stage-lag sidecar.
-    today_str: ISO date string pinned into the History line.
     job_id: The id of the finished coordinator job this pass runs for; empty when the pass names no job.
 
   Returns:
-    The basenames of the documents of every fresh lag and every repeated lag the call handled, fresh ones first,
-    including a repeated lag whose warning line was already in the history since its episode began and was only
-    recorded as warned; a lag that the finish of the named job already woke is not among them. Empty when no lag
-    was fresh or repeated.
+    The basenames of the documents of every fresh lag and every repeated lag the call handled, fresh ones first; a
+    lag that the finish of the named job already woke is not among them. Empty when no lag was fresh or repeated.
 
   Raises:
-    RuntimeError: Propagated from `history_journal.append` when the core verb refuses or cannot
-      be resolved while appending the warning line of a repeated lag whose line is not in the history since its
-      episode began; nothing has been written, no wake flag is raised and the stage-lag record is unchanged.
     OSError: If the folder-note cannot be written or its commit raises it; the note is put back to its previous
       text when that succeeds, otherwise it keeps the uncommitted text, and no wake flag is raised and the
       stage-lag record is unchanged. Also if the stage-lag sidecar cannot be read, in which case nothing has been
-      written, or if a sidecar write fails: with nothing owed, the record is unchanged;
-      after the note's commit, or when the note needed none, the note stays as the pass left it, and when the wake
-      flag cannot be written none is raised and the record is unchanged, and when the record cannot be written the
-      flag is raised and the record is unchanged.
+      written, or if a sidecar write fails after the note's commit: when the wake flag cannot be written none is
+      raised and the record is unchanged, and when the record cannot be written the flag is raised and the record
+      is unchanged.
     subprocess.CalledProcessError: If committing the note exits non-zero; the note is put back when that
       succeeds, otherwise it keeps the uncommitted text, and no wake flag is raised and the stage-lag record is
       unchanged.
   """
 
   # Domain(spec.lifecycle):
-  # # A stage lag wakes the coordinator once, then warns once
+  # # A stage lag wakes the coordinator once, then is reported once
   # A stage lag is a document whose review verdict says approved while its stage is still draft: the
   # approval was recorded but the promotion never followed. A finished coordinator job that leaves
   # such a document behind has not completed its work, yet nothing else would wake the coordinator
@@ -1848,31 +1691,21 @@ def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_s
   # with its verdict, so a changed verdict is a new lag. The first finish over a lag wakes the
   # coordinator exactly once; the document's recorded verdict is reopened first, so the woken
   # coordinator reads the approval as a fresh transition and promotes the document. A second finish
-  # over the same document and verdict means the wake did not cure the lag: one warning line goes
-  # into the asset's history and nobody is woken, since a third attempt would loop without end.
+  # over the same document and verdict means the wake did not cure the lag: it is reported as a failure of the
+  # tooling and nobody is woken, since a third attempt would loop without end. The asset's history says nothing
+  # about it.
   # A finish is counted once per coordinator job: the job whose finish woke a lag is remembered with it. The same
   # finished job can be met again, because a pass that woke the lag may fail before it lets the job go, and the next
   # pass then finds that job still tracked. That is the same finish, not a second one: it neither wakes the
-  # coordinator again nor writes the warning, and the lag stays remembered as woken. Only the finish of a different
-  # job over that lag shows that the wake did not cure it, and only that finish brings the warning.
-  # Every later finish over that lag does nothing. A lag that is no longer present is forgotten,
-  # so a document that lags again later with the same verdict starts over with a wake. The time from a lag's wake
-  # until the lag is gone is one episode; a lag that returns is a new episode, woken again and, if the wake does
-  # not cure it, warned about again.
-  # Acting on a lag is remembered only once the change to the asset's note is safely recorded. The
-  # reopened verdict, or the warning, is recorded first; only then is the wake raised and the lag
-  # remembered as woken or warned. If recording fails, nothing is remembered and the note is put back as it was,
-  # so the next pass meets the same lag in the same state and still wakes once, or warns once. Putting the note
-  # back can fail too: then the note keeps the unrecorded text, the failure is reported, and the next pass reads
-  # that text as the note's own.
-  # The warning about a lag is written at most once per episode. When a lag is woken, the number of its warnings
-  # already in the asset's history is remembered with it: the same document and the same verdict, whatever language
-  # they were written in; nothing but the history itself counts. Before the warning is written, the history is
-  # searched again. A warning that appeared since the wake was recorded by an earlier pass of this same episode,
-  # which then failed to remember the lag as warned, so nothing is written again and the lag is only remembered
-  # as warned. A warning that was already there at the wake belongs to an earlier episode and does not stop this
-  # one's warning. A lag remembered as woken with no such number, remembered before episodes were told apart, is
-  # treated as an episode that began with no warning in the history.
+  # coordinator again nor reports, and the lag stays remembered as woken. Only the finish of a different
+  # job over that lag shows that the wake did not cure it.
+  # Every later finish over that lag does nothing. A lag that is no longer present is forgotten and its report is
+  # closed, so a document that lags again later with the same verdict starts over with a wake.
+  # Acting on a fresh lag is remembered only once the change to the asset's note is safely recorded. The
+  # reopened verdict is recorded first; only then is the wake raised and the lag remembered as woken. If recording
+  # fails, nothing is remembered and the note is put back as it was, so the next pass meets the same lag in the same
+  # state and still wakes once. Putting the note back can fail too: then the note keeps the unrecorded text, the
+  # failure is reported, and the next pass reads that text as the note's own.
 
   # Contract:
   # When the call has new text for the note, nothing durable is recorded before that text is committed. When the
@@ -1880,22 +1713,16 @@ def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_s
   # back to the text it had, so the retry acts on the same lags exactly once; when putting it back fails too, the
   # commit's own error still propagates and the note keeps the uncommitted text, which the retry reads as the
   # note's own.
-  # A lag's episode begins when the lag is recorded as woken. The stage-lag record then also keeps how many warning
-  # lines of that lag, for the same document and verdict and written in any language the plugin writes in, the
-  # `# History` section already carried at that moment.
-  # Within one episode the stage-lag warning line is written at most once: when the history has gained such a line
-  # since the episode began, because an earlier pass of this episode committed it and then failed to record the lag
-  # as warned, the pass writes no line and only records the lag as warned. When the pass then has nothing at all to
-  # change in the note, it makes no commit and only brings the stage-lag record up to date.
-  # A warning line that was already there when the episode began belongs to an earlier episode and does not count,
-  # so a lag that ended and came back with the same document and verdict gets its own warning.
-  # A record that carries no such mark for a woken lag, written before episodes were marked, reads as an episode that
-  # began with no line, so any such line in the history counts.
+  # A lag of one document and verdict wakes the coordinator at most once and is reported at most once until it is
+  # gone. A lag that ended and came back is woken and reported anew.
+  # The incident of a document is open exactly while its lag is on record as reported: a document that lags no
+  # longer, or whose lag starts over, has its incident closed.
   # The count of finishes over a lag is idempotent per job. When a finished job's pass wakes a lag, the stage-lag
   # record keeps that job's id with the lag. A later pass that names the same job id, the same job met again because
-  # an earlier pass failed to let it go, is not a second finish: it neither wakes again nor writes the warning, and
-  # the lag stays recorded as woken with the marks of its episode. Only a finish of a different job, or a pass that
-  # names no job, over a woken lag counts as the second finish and writes the warning.
+  # an earlier pass failed to let it go, is not a second finish: it neither wakes again nor reports, and
+  # the lag stays recorded as woken. Only a finish of a different job, or a pass that names no job, over a woken lag
+  # counts as the second finish.
+  # No `# History` line is written.
 
   # the lagging documents now, and the lags already acted on for this asset
   lagging = _find_all_lagging_docs(asset_note, asset_dir)
@@ -1903,7 +1730,7 @@ def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_s
   fresh = [ fingerprint for fingerprint in lagging if fingerprint not in raised ]
 
   # a lag this very job's finish already woke is met again only because an earlier pass over the job failed to let
-  # it go: that is the same finish, not a second one, and it neither wakes again nor warns
+  # it go: that is the same finish, not a second one, and it neither wakes again nor reports
   same_finish = [
       fingerprint for fingerprint in lagging
       if job_id and raised.get(fingerprint) == _LAG_WOKEN
@@ -1914,29 +1741,21 @@ def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_s
       if raised.get(fingerprint) == _LAG_WOKEN and fingerprint not in same_finish
   ]
 
-  # a lag no longer present is forgotten, a fresh one is woken, a woken one is warned once; a lag met again by
-  # the finish that woke it stays woken, with the marks of its episode
+  # a lag no longer present is forgotten, a fresh one is woken, a woken one is reported once; a lag met again by
+  # the finish that woke it stays woken
   record = {
       fingerprint: _LAG_WOKEN if fingerprint in fresh or fingerprint in same_finish else _LAG_WARNED
       for fingerprint in lagging
   }
-  record.update({
-      key: raised[key] for fingerprint in same_finish
-      for key in ( f"{fingerprint}{_LAG_EPISODE_SUFFIX}", f"{fingerprint}{_LAG_JOB_SUFFIX}" ) if key in raised
-  })
 
-  # guard: nothing new to wake and nothing left to warn about — only the record is kept current
-  if not fresh and not repeated:
-    spec_job_markers.write_stage_lag(repo_root, asset_note, record)
-    return []
-
-  # the note's new text is built in memory from the text on disk, which a failed commit puts back
-  original_text = spec_paths.read_text(asset_note)
-  new_text = original_text
+  # the finish that wakes a lag is remembered with it, so a second pass over the same job is told apart
+  if job_id:
+    record.update({ f"{fingerprint}{_LAG_JOB_SUFFIX}": job_id for fingerprint in [ *fresh, *same_finish ] })
 
   # a fresh lag reopens the document's recorded verdict, so the redeemed wake reads it as a transition
   if fresh:
-    values, fm_end = flip_gate.parse_frontmatter(new_text)
+    original_text = spec_paths.read_text(asset_note)
+    values, fm_end = flip_gate.parse_frontmatter(original_text)
 
     # an unreadable recorded state is the dispatcher's own scratch; rebuilding it only re-fires transitions
     try:
@@ -1948,42 +1767,33 @@ def update_stage_lag(asset_note: Path, asset_dir: Path, repo_root: Path, today_s
     # the reopened verdict of every freshly lagging document
     for fingerprint in fresh:
       state[lagging[fingerprint]] = SpecCoordinatorDocStateKey.REVIEW_REOPENED
-    new_text = set_fm_json(new_text[:fm_end], SpecCoordinatorDocStateKey.STATE, state) + new_text[fm_end:]
+    new_text = set_fm_json(original_text[:fm_end], SpecCoordinatorDocStateKey.STATE, state) + original_text[fm_end:]
 
-    # each fresh lag opens an episode, marked by the warning lines the history carried before it
-    record.update({ f"{fingerprint}{_LAG_EPISODE_SUFFIX}": str(_count_lag_warnings(original_text, fingerprint))
-                    for fingerprint in fresh })
+    # one commit carries the note so the coordinator watch sees it; a commit that fails leaves the note, the wake
+    # flag and the record as they were, so the pass that retries acts on the same lags once
+    if new_text != original_text:
+      names = ", ".join(sorted({ lagging[fingerprint] for fingerprint in fresh }))
+      write_and_commit_note(
+          asset_dir, asset_note, new_text, original_text = original_text,
+          subject = f"{_PROMOTE_AUTHOR_NAME}: stage lag on {asset_dir.name} ({names})",
+      )
 
-    # the finish that wakes a lag is remembered with it, so a second pass over the same job is told apart
-    if job_id:
-      record.update({ f"{fingerprint}{_LAG_JOB_SUFFIX}": job_id for fingerprint in fresh })
-
-  # a repeated lag is reported once and wakes nobody again
-  note_lang = note_explainers.lang_for_note(asset_note)
-  for fingerprint in repeated:
-    # guard: a warning the history gained since this episode began, in whatever language it was written, was
-    # committed by a pass that then failed to record the lag as warned; it is not written a second time. A
-    # warning that was there before the episode began belongs to an earlier one and does not count
-    if _count_lag_warnings(original_text, fingerprint) > _read_lag_episode(raised, fingerprint):
-      continue
-    name, _sep, verdict = fingerprint.partition(":")
-    line = note_explainers.history_line_for_lang(note_lang, HistoryEvent.STAGE_LAG, doc = name,
-                                                 review_result = verdict)
-    new_text = history_journal.append(new_text, line, today_str, repo = repo_root)
-
-  # one commit carries the note so the coordinator watch sees it; a commit that fails leaves the note, the wake
-  # flag and the record as they were, so the pass that retries acts on the same lags once. A pass whose every
-  # warning is already in the history has nothing to write and only brings the record up to date below
-  if new_text != original_text:
-    names = ", ".join(sorted({ lagging[fingerprint] for fingerprint in [ *fresh, *repeated ] }))
-    write_and_commit_note(
-        asset_dir, asset_note, new_text, original_text = original_text,
-        subject = f"{_PROMOTE_AUTHOR_NAME}: stage lag on {asset_dir.name} ({names})",
-    )
-
-  # the redeemable wake and the record follow the commit, never precede it
-  if fresh:
+    # the redeemable wake follows the commit, never precedes it
     spec_job_markers.update(repo_root, asset_note, { JobMarker.PENDING_WAKE: JobMarker.DECLINED })
+
+  # a lag the wake did not cure is reported; the report of a document that no longer has such a lag is over
+  family = f"{PluginIncident.STAGE_LAG}{_to_rel(repo_root, asset_note)}/"
+  for fingerprint in repeated:
+    error_report.report_marked_warning(
+        repo_root, cause = PluginErrorCause.STAGE_LAG, incident = f"{family}{lagging[fingerprint]}",
+        detail = f"{lagging[fingerprint]} is approved but still at draft after the coordinator was woken over it",
+    )
+  reported = { f"{family}{name}" for fingerprint, name in lagging.items() if record[fingerprint] == _LAG_WARNED }
+  for incident in error_report.find_all_open_incidents(repo_root, family):
+    if incident not in reported:
+      error_report.resolve_marked(repo_root, incident)
+
+  # the record comes last, so a pass that failed before it acts on the same lags again
   spec_job_markers.write_stage_lag(repo_root, asset_note, record)
   return [ lagging[fingerprint] for fingerprint in [ *fresh, *repeated ] ]
 
@@ -1993,7 +1803,8 @@ def gate_tick(asset_note: Path, today: str | None = None) -> dict:
   Poll one asset's coherence checks and jobs, then structurally check its folder-note.
 
   Finished coherence checks tracked on the note land first, independently of everything else. A finished search for
-  the assets of other products the asset needs is landed as well, and a landing that fails is reported. An
+  the assets of other products the asset needs is landed as well, and a landing that fails is reported. A finished
+  choice of a document's parts is applied, and the edit that waited for it opens. An
   asset tracking an active expert job then has that job's terminal marker checked; the
   coordinator's own tracked job is checked the same way next. When neither has finished, the
   folder-note is structurally checked and any violations are reported without being repaired.
@@ -2009,26 +1820,19 @@ def gate_tick(asset_note: Path, today: str | None = None) -> dict:
       cannot be written, the committed halt stands.
     - A failure to run the advisory `note-check` degrades to no violations and never raises out
       of or fails the tick.
-    - A finished coherence check's result is applied at most once: the check's own History line is committed
-      together with the conflicts, and a check whose line already stands in the note's history is never applied
-      again, only marked as landed. The History line of a failed or dead check stays owed, its entry kept on the
-      note's coherence list carrying the line, until the commit that records it has succeeded and the list has been
-      updated after it, and a later tick finishes it.
-    - The coordinator's own tracked job is retired only after every commit of its retirement (the dead-job
-      warning line, the stage-lag note) has succeeded; a failed commit leaves it tracked for the next tick, with
-      the note put back to the text it had or, when putting it back fails too, holding the uncommitted text while
-      the commit's own error still propagates.
-    - A dead coordinator job's WARNING line is recorded at most once: when the note's history already carries that
-      job's line, written in any language the plugin writes in and never another job's, because an earlier tick
-      wrote it and then failed to clear the marker, the retry writes and commits nothing more and only clears the
-      marker.
-    - A finished job's stage-lag warning line is recorded at most once as well: when the note's history already
-      carries that lag's line, because an earlier tick wrote it and then failed to record the lag as warned, the
-      retry writes no second line.
+    - A finished coherence check's result is applied at most once, and no `# History` line is written about any
+      check, whatever its ending.
+    - The coordinator's own tracked job is retired only after the stage-lag note its ending owes is committed; a
+      failed commit leaves it tracked for the next tick, with the note put back to the text it had or, when putting
+      it back fails too, holding the uncommitted text while the commit's own error still propagates.
+    - A dead coordinator job, a failed or dead coherence check and a stage lag never write a `# History` line.
+    - A job that chooses a document's parts stays tracked until an apply settles the edit it holds back: a dead job
+      is applied like a finished one, and a document at work or a failed apply is tried again on a later tick. Only a
+      cancelled job, or one whose bundle was removed, leaves the note unapplied.
 
   Args:
     asset_note: The status folder-note path; its parent is the asset dir.
-    today: Optional ISO date forwarded into the applied job-marker's callout and history line.
+    today: Optional ISO date forwarded into the applied job-marker's callout and History line.
 
   Returns:
     A result dict whose `action` is one of `job-done`, `job-cancelled`, `asset-halted`,
@@ -2036,7 +1840,8 @@ def gate_tick(asset_note: Path, today: str | None = None) -> dict:
     carries the identity it acted on (`checkbox` + `job_id` for the active-job branches,
     `trigger` + `job_id` for the coordinator-job branches); a `noop` carries an additional
     `violations` list when `note-check` found any. Whatever the action, a `coherence` list of the
-    coherence checks that finished this tick is added when there were any.
+    coherence checks that finished this tick is added when there were any, and a `split` list of the jobs that chose
+    a document's parts likewise.
 
   Raises:
     RuntimeError: Propagated from `history_journal.append` when the core verb refuses or cannot
@@ -2046,10 +1851,9 @@ def gate_tick(asset_note: Path, today: str | None = None) -> dict:
       succeeds, and a commit that landed before a failed sidecar write stands. A check whose apply committed stays
       applied when the write that takes it off the list fails; the next tick only takes the entry off the list.
     subprocess.CalledProcessError: Propagated from `commit_note_change` when committing the
-      rewritten folder-note exits non-zero, or when committing the coordinator job's dead-job warning line or
-      stage-lag note does; the finished job or check stays tracked for the next tick, and the note is put back
-      to its text when that succeeds, otherwise it keeps the uncommitted text while this commit error still
-      propagates.
+      rewritten folder-note exits non-zero, or when committing the coordinator job's stage-lag note does; the
+      finished job or check stays tracked for the next tick, and the note is put back to its text when that succeeds,
+      otherwise it keeps the uncommitted text while this commit error still propagates.
   """
 
   # Contract:
@@ -2066,35 +1870,33 @@ def gate_tick(asset_note: Path, today: str | None = None) -> dict:
   # The check degrades to reporting no violations.
 
   # Contract:
-  # A finished coherence check's result is applied at most once: the check's own History line is committed
-  # together with the conflicts, and a check whose line already stands in the note's history is never applied
-  # again, only marked as landed.
-  # The History line of a failed or dead check stays owed, its entry kept on the note's coherence list carrying
-  # the line, until the commit that records it has succeeded and the list has been updated after it; a later tick
-  # finishes it.
+  # A finished coherence check's result is applied at most once, and no `# History` line is written about any check,
+  # whatever its ending.
 
   # Contract:
-  # The coordinator's own tracked job is retired only after every commit of its retirement has succeeded: the
-  # dead-job warning line, the stage-lag note. A failed commit leaves the job tracked for the next tick, with the
-  # note put back to the text it had or, when putting it back fails too, holding the uncommitted text while the
-  # commit's own error still propagates.
-  # A dead job's WARNING line is recorded at most once: when the note's history already carries that job's line,
-  # written in any language the plugin writes in and never another job's, because an earlier tick wrote it and then
-  # failed to clear the marker, the retry writes and commits nothing more and only clears the marker.
-  # A finished job's stage-lag warning line is recorded at most once as well: when the note's history already carries
-  # that lag's line, because an earlier tick wrote it and then failed to record the lag as warned, the retry writes
-  # no second line.
+  # The coordinator's own tracked job is retired only after the stage-lag note its ending owes is committed. A
+  # failed commit leaves the job tracked for the next tick, with the note put back to the text it had or, when
+  # putting it back fails too, holding the uncommitted text while the commit's own error still propagates.
+  # A dead coordinator job, a failed or dead coherence check and a stage lag NEVER write a `# History` line.
+
+  # Contract:
+  # A job that chooses a document's parts stays tracked on the note until an apply settles the edit it holds back.
+  # A dead job is applied like a finished one, and a document at work or a failed apply is tried again on a later
+  # tick. Only a cancelled job, or one whose bundle was removed, leaves the note unapplied.
 
   # the repository and the day every line of this tick is pinned to
   repo_root = flip_gate.repo_root(asset_note.parent)
   today_str = flip_gate.effective_today(today)
 
   # the coherence checks land first and on their own, so the note the job polling reads below already carries them
-  landed = _poll_coherence_jobs(asset_note, repo_root, today_str)
+  landed = _poll_coherence_jobs(asset_note, repo_root)
   _land_requires_job(asset_note, repo_root)
+  split = _poll_split_jobs(asset_note, repo_root)
   result = _poll_jobs(asset_note, repo_root, today_str)
   if landed:
     result[_COHERENCE_KEY] = landed
+  if split:
+    result[_SPLIT_KEY] = split
   return result
 
 
@@ -2105,7 +1907,7 @@ def _poll_jobs(asset_note: Path, repo_root: Path, today_str: str) -> dict:
   Args:
     asset_note: The status folder-note path; its parent is the asset dir.
     repo_root: The repository root holding the job queue and the job-marker sidecar.
-    today_str: ISO date string pinned into the applied job-marker's callout and history line.
+    today_str: ISO date string pinned into the applied job-marker's callout and History line.
 
   Returns:
     The tick result `gate_tick` describes, without the coherence checks.
@@ -2113,12 +1915,11 @@ def _poll_jobs(asset_note: Path, repo_root: Path, today_str: str) -> dict:
   Raises:
     RuntimeError: Propagated from `history_journal.append` when the core verb refuses or cannot
       be resolved while recording a finished job.
-    OSError: If a folder-note write fails or its commit raises it, for a halt, the coordinator job's warning line
-      or stage-lag note, or a job-marker or stage-lag sidecar write fails, or the sidecar or note read that
+    OSError: If a folder-note write fails or its commit raises it, for a halt or the coordinator job's stage-lag
+      note, or a job-marker or stage-lag sidecar write fails, or the sidecar or note read that
       decides a retired coordinator job's `tick-pending` wake flag fails.
     subprocess.CalledProcessError: Propagated from `commit_note_change` when committing the
-      rewritten folder-note exits non-zero, or when committing the coordinator job's warning line or
-      stage-lag note does.
+      rewritten folder-note exits non-zero, or when committing the coordinator job's stage-lag note does.
   """
   # the tick's one snapshot of the folder-note: its text, frontmatter split, body and job markers
   asset_dir = asset_note.parent
@@ -2136,19 +1937,18 @@ def _poll_jobs(asset_note: Path, repo_root: Path, today_str: str) -> dict:
   # at it: the failed attempt is left exactly as it was, on purpose, so there is something to
   # examine before deciding what happens next. That stop applies only to a step on the asset's own
   # promotion ladder — the automation's own background job watching over the asset is not part of
-  # that ladder, so its own death is only ever recorded as a warning and never halts the asset it
-  # was watching. A completed job whose result cannot be placed in the asset counts as a failed one: it stops
+  # that ladder, so its own death never halts the asset it was watching and is reported as a failure of the
+  # tooling only. A completed job whose result cannot be placed in the asset counts as a failed one: it stops
   # the asset the same way and its attempt is left as it was. A completed job that belongs to a declared
   # target of the asset is not placed by this pass either: the coordinator does it. A job's ending is
   # recorded before the job is let go. A step of the asset's own ladder that ends stops being tracked, and
   # the coordinator is woken about it, only after the halt of the asset, when one is owed, is safely
   # recorded; a finished step of a cancelled asset wakes nobody. The coordinator's own background job is let
-  # go only after the warning about its death is recorded in the asset's history or, for one that finished,
-  # after the stage-lag step its ending owes the asset is in; letting it go wakes nobody by itself, unless the
-  # asset still holds a ticked launch row the coordinator has to carry out. If recording
-  # fails, the job stays tracked and the next pass tries again, and the asset's note is put back as it was;
-  # putting it back can fail too, and then the note keeps the unrecorded text, the failure is reported, and the
-  # next pass reads that text as the note's own.
+  # go only after the stage-lag step a finished one owes the asset is in; letting it go wakes nobody by itself,
+  # unless the asset still holds a ticked launch row the coordinator has to carry out. If recording fails, the job
+  # stays tracked and the next pass tries again, and the asset's note is put back as it was; putting it back can fail
+  # too, and then the note keeps the unrecorded text, the failure is reported, and the next pass reads that text as
+  # the note's own.
 
   # active-job polling: an asset tracking an `active_job` marker has its job bundle's
   # terminal marker checked before anything else this tick
@@ -2171,9 +1971,8 @@ def _poll_jobs(asset_note: Path, repo_root: Path, today_str: str) -> dict:
     )
     if coord_marker is not None:
       return _apply_coordinator_job_marker(
-          asset_note, text, fm_end,
-          body = body, asset_dir = asset_dir, repo_root = repo_root,
-          marker = coord_marker, job_info = coord_job_info, today_str = today_str,
+          asset_note, asset_dir = asset_dir, repo_root = repo_root,
+          marker = coord_marker, job_info = coord_job_info,
       )
 
   # structural check, folded into the tick result — repairing a violation is the coordinator's

@@ -50,6 +50,9 @@ import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error
 import parser as _parser  # noqa: E402  # pylint: disable=import-error,wrong-import-position,deprecated-module
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_parts as _review_parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from errors import ParseError, SettingsReadError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -161,6 +164,55 @@ def find_all_send_back_items(body: str) -> list[SendBackItem]:
           line_no, _SEND_BACK_TAG_RE.sub("", task.group(2)).strip(), task.group(1) in _TICKED_CHARS,
       ))
   return items
+
+
+def find_part_items(note: Path) -> list[tuple[Path, str, SendBackItem]]:
+  """
+  Find the send-back items in the parts of a document.
+
+  Args:
+    note: The document.
+
+  Returns:
+    For each item, its part, the part's full text in LF form and the item itself, whose line counts within the
+    part's body; empty when no part holds an item.
+
+  Raises:
+    ParseError: If a part's frontmatter has an opening fence with no matching closing fence.
+    OSError: If a part cannot be read.
+  """
+
+  # Domain(review.markup):
+  # # A send-back item in a part
+  # A document split into parts lists its open problems where they belong, so a problem may stand in a part. A tick
+  # on it means the same as a tick in the document itself: the whole document goes back, and the ticked line stays
+  # in its part for the producer to read.
+
+  # each part is read once, its items beside its text
+  found: list[tuple[Path, str, SendBackItem]] = []
+  for part in _review_parts.list_parts(note):
+    text = _atomic_io.to_lf(_atomic_io.read_text(part))[0]
+    found.extend(( part, text, item ) for item in find_all_send_back_items(_fm.parse(text)[1]))
+  return found
+
+
+def count_ticked(note: Path, body: str) -> int:
+  """
+  Count the ticked send-back items of a document and its parts.
+
+  Args:
+    note: The document.
+    body: The document's body, without its frontmatter.
+
+  Returns:
+    The number of ticked items.
+
+  Raises:
+    ParseError: If a part's frontmatter has an opening fence with no matching closing fence.
+    OSError: If a part cannot be read.
+  """
+  items = [ *find_all_send_back_items(body), *( item for _part, _text, item in find_part_items(note) ) ]
+  return sum(1 for item in items if item.ticked)
 
 
 def send_back_text(text: str, *, result: str = ResultValue.SENT_BACK) -> str:
@@ -318,9 +370,10 @@ def main(argv: list[str]) -> int:
     - The verb never commits.
 
   Notes:
-    - Writes one JSON line `{"sent_back": <number of ticked items>}` to stdout on success; with `--decision` or
-      `--to-source` the line also carries `"result"`, the `review_result` value stamped, and the count is 0 when no
-      item is ticked.
+    - Writes one JSON line `{"sent_back": <number of ticked items>}` to stdout on success, counting the items of the
+      document and of its parts; with `--decision` or `--to-source` the line also carries `"result"`, the
+      `review_result` value stamped, and the count is 0 when no item is ticked.
+    - A successful send-back also takes the changed mark off the document's parts.
     - Writes one line naming the cause to stderr on a refusal or a missing file.
     - A relative `file` is resolved against the root of the checkout `--repo` names; an absolute `file` wins over it.
 
@@ -330,16 +383,17 @@ def main(argv: list[str]) -> int:
       `--to-source` flags.
 
   Returns:
-    0 on success; 1 when the file does not exist; 2 when the frontmatter does not parse, the document is not
-    under review, `--decision` and `--to-source` are both given, no send-back item is ticked and neither flag is
+    0 on success; 1 when the file does not exist; 2 when the frontmatter of the document or of a part does not
+    parse, the document is not under review, `--decision` and `--to-source` are both given, no send-back item is
+    ticked and neither flag is
     given, or, with `--decision`, the review settings cannot be read, the document is not of a report class, no
     known writer verdict is recorded, or the marker sidecar cannot be read, or, with `--to-source`, the review
     settings or the marker sidecar cannot be read or no validator asked for its own document to be fixed.
 
   Raises:
     SystemExit: If the arguments are invalid.
-    UnicodeDecodeError: If the document is not valid UTF-8.
-    OSError: If the document cannot be read or written, or the marker sidecar cannot be rewritten.
+    UnicodeDecodeError: If the document or a part is not valid UTF-8.
+    OSError: If the document or a part cannot be read or written, or the marker sidecar cannot be rewritten.
   """
 
   # Domain(review.lifecycle):
@@ -434,7 +488,11 @@ def main(argv: list[str]) -> int:
     result = decided
 
   # count the operator's ticked send-back items; the count is reported on success
-  ticked = sum(1 for item in find_all_send_back_items(body) if item.ticked)
+  try:
+    ticked = count_ticked(file_path, body)
+  except ParseError as error:
+    return _refuse(f"frontmatter does not parse in a part of {file_path}: {error}")
+
   # guard: without a ticked item, `--decision` or `--to-source` the operator handed nothing back
   if not ticked and not args.decision and not args.to_source:
     return _refuse(f"no send-back item is ticked in {file_path}")
@@ -446,6 +504,9 @@ def main(argv: list[str]) -> int:
     closed_body = _fm.parse(closed)[1]
     closed = closed[: len(closed) - len(closed_body)] + _body.strip_sections_by_id(closed_body, dropped)
   _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(closed, ending))
+
+  # no part is a changed one once the review is over
+  _review_parts.unmark_parts(file_path)
 
   # the cycle just closed, so the verdicts it recorded belong to no later cycle
   _job_markers.clear_cycle_verdicts(_finalize.query_repo_root_for(file_path), file_path)

@@ -400,6 +400,7 @@ def seed(prefix: str, *, scope: str, cwd: Path | None = None) -> SeedResult:
 
   Raises:
     SeedError: If the prefix or scope is invalid, the tier table is missing, or the settings file is unparseable.
+    RightsWriteError: If a routine's process writes a settings file that grants rights.
   """
 
   # Contract:

@@ -13,14 +13,14 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 - `lazy-core.agent-models` — interactively assign model tiers (haiku/sonnet/opus/inherit) to every dispatchable subagent missing from `lazy.settings.json`; routes each entry to its structurally-correct scope.
 - `lazy-core.agent-models-seed` — dispatched by each plugin's install skill to seed that plugin's tiers from core's `default-tiers.json`; never overwrites a value you chose. Not for direct use.
 - `lazy-core.audit` — read-only report of what gets loaded into context at startup, by category and size.
-- `lazy-core.daemon-setup` — enable the background daemon for this project, name the one checkout that drives it, install or remove its launchd / systemd unit, and provision its metrics endpoint. Run rarely; install never touches the daemon.
+- `lazy-core.daemon-setup` — enable the background daemon for this project, name the one checkout that drives it, install or remove its launchd / systemd unit (started at login, or at boot on macOS), and provision its metrics endpoint. Run rarely; install never touches the daemon.
 - `lazy-core.daemon-authoring` — author a new LLM-calling daemon or periodic process born with the rate-limit guard: routine-vs-standalone decision, `lazy-claude` wiring, launchd skeleton.
 - `lazy-core.doctor` — health check across rules, agents, skills, commands, settings, memory, hooks, CLAUDE.md. Delegates to sibling audits.
 - `lazy-core.git-status` — read-only: who currently holds the per-repo git staging lock, and whether the guard hook's heuristics will break it on their own.
 - `lazy-core.git-unlock` — force that staging lock open when the automatic heuristics will not — typically a live holder that abandoned its window. Confirms before deleting.
 - `lazy-core.install` — bootstrap the plugin into a project (or globally); copies hygiene + security rule templates. Idempotent.
 - `lazy-core.iterate` — drive a do → verify → fix loop against one target until a verification pass comes back clean, with hard caps on cycles, repeated findings, and regression spirals. Also the loop every expert runs over its own output before finishing.
-- `lazy-core.providers` — add, change, remove, or list the LLM endpoints an expert job can spawn against (base URL, token variable, model per tier), stored in the machine-local settings overlay; an expert's `provider` field names one.
+- `lazy-core.providers` — add, change, remove, or list the LLM endpoints an expert job can spawn against (base URL, token variable, model per tier, kind of payment), set the weekly limit and prices of an API account and the percent at which this project stops, and show how much of each provider is spent; the `provider` field of an expert or a routine names one.
 - `lazy-core.scaffold-local` — add or drop a repo-specific `_local` template entry, so new files matching its globs start from your own template instead of a plugin's.
 - `lazy-core.scaffold-sync` — dispatched by a plugin's install skill to copy that plugin's authoring templates into the consumer and upsert its registry entries. Not for direct use.
 - `lazy-core.slim-context` — slim oversized rule files, move reference material to agents, fix global-vs-local settings leakage.
@@ -41,7 +41,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 - `lazy-routine.register` — register a named routine in `lazy-core.runtime`; used by plugin install skills.
 - `lazy-routine.unregister` — remove a named routine from `lazy-core.runtime`; protects the built-in `lazy-expert.pump`.
 - `lazy-runtime.preflight` — validate that every routine-dispatched expert is launchable: static config checks plus a trivial-prompt launch probe that catches hanging or auth-blocked MCP servers, then proposes and applies confirmed fixes.
-- `lazy-runtime.recover` — restart a daemon that stopped scheduling: branches on the halt reason (dirty tree, remote sync, bad routine config, provider refusal or outage pause), then atomically clears the halt.
+- `lazy-runtime.recover` — restart a daemon that stopped scheduling: branches on the halt reason (dirty tree, remote sync, bad routine config), then atomically clears the halt; also releases the providers whose jobs wait.
 - `lazy-runtime.tick` — manual daemon iteration on a checkout whose daemon is stopped: due routines in order, one named routine, or `--drain` until the queues are empty; commits like the daemon, defers the push.
 
 **Commands** (invoke as `/<name>`):
@@ -75,13 +75,13 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 <!-- help-block:start -->
 **Documentation:**
 
-- [add-memory-to-expert](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/add-memory-to-expert.md) — Opt an existing expert into the memory subsystem, dispatch jobs to accumulate runs, run the first reflect pass, and verify the expert's first durable notes land in .memory/.
+- [add-memory-to-expert](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/add-memory-to-expert.md) — Give an existing expert memory, let its jobs record notes, run the first reflect pass, and verify the durable notes in .memory/.
 - [make-repo-public](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/make-repo-public.md) — Make a repo public safely and keep it audited: audit, fix secrets, set your public author identity, create the waiver file, flip visibility, re-audit.
 - [setup-expert](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-expert.md) — Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result.
 - [setup-routine](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-routine.md) — Register a dot-namespaced periodic routine with the runtime daemon and remove it cleanly when it is no longer needed.
 - [setup-runtime](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-runtime.md) — Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.
 - [troubleshooting](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/troubleshooting.md) — Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/faq.md) — Non-obvious answers on install, daemon setup, LLM providers, the runtime daemon and experts, routines, scaffolding, git staging, and MCP permissions.
+- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/faq.md) — Answers on install, daemon setup, providers and spend limits, experts, routines, the sandbox, git staging, and MCP permissions.
 
 Offline copy at `~/.claude/plugins/cache/.../plugins/claude/lazycortex-core/help/`.
 <!-- help-block:end -->

@@ -30,7 +30,7 @@ split into topic-focused files.
 
 ## Project overlays
 
-A project adds its own deltas in `docs/guidelines/js/`, one file per canon file it extends: `coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`. An overlay is read after the canon file it extends and overrides it on conflict. It carries only what is specific to the project — a deferred-import library list, an import alias, a directory whose `index.js` a page must not load whole — never a restatement of the canon.
+A project adds its own deltas in `docs/guidelines/js/`, one file per canon file it extends: `coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`. An overlay is read after the canon file it extends and overrides it on conflict. It carries only what is specific to the project — a deferred-import library list, an import alias, a directory whose `index.js` a page must not load whole — never a restatement of the canon. An overlay section may open with `<!-- when: … -->`, which names the case the section is needed in, and with `<!-- overrides: … -->`, which names the canon heading it changes when its own heading differs. Both markers are defined in `lazycortex-core:lazy-core.guidelines-contract`.
 
 ## Portability notes
 

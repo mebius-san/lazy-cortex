@@ -1212,7 +1212,8 @@ def _is_in_territory(glob: str, spec_root: str | None, terms: tuple[str, ...] | 
   # A step may touch the Claude configuration tree, the plugins' runtime journal directory, the generated
   # domain-document tree, the project guideline tree whose files the plugins' installs scaffold, the
   # project-structure map the wiki plugin owns (that one file only, never the rest of the documentation tree), the
-  # tracked state corner, the project's Python tool configuration file, its Node package manifest and its
+  # tracked state corner, the folder where requests and the mirror of outside sources lie and the mirror's former
+  # place at the repository root, the project's Python tool configuration file, its Node package manifest and its
   # TypeScript configuration file (those three at the root only, never a nested subproject's), the project
   # settings file at the root and in every nested subproject, the Claude settings file of every nested subproject,
   # the spec catalog, and every Python bytecode directory wherever it sits, since it holds nothing Python does not

@@ -1,0 +1,17 @@
+{
+  "history.request-processed": "request [[{wikilink}]] accepted → processed",
+  "stats.request-status.accepted": "accepted",
+  "stats.request-status.draft": "draft",
+  "stats.request-status.rejected": "rejected",
+  "stats.request.few": "requests",
+  "stats.request.many": "requests",
+  "stats.request.one": "request",
+  "upstream-explainer.actions": "Operator decisions for this unit: tick one box — the next tick acts on it.",
+  "upstream-explainer.fetch-status": "Result of the last scheduled fetch of this source repository.",
+  "upstream-explainer.history": "Closed requests of this unit; lines are appended by the tick.",
+  "upstream-explainer.invalid-names": "Source directories whose names are unsafe for the vault — no unit is created for them.",
+  "upstream-explainer.not-mirrored-current": "Source files left out of the current mirror (source/): too large or not text. Judge the unit knowing these are absent.",
+  "upstream-explainer.not-mirrored-processed": "Files that were absent from the last accepted snapshot (processed/) — the baseline drift is measured against.",
+  "upstream-explainer.units": "Live summary of this source's units (Dataview).",
+  "upstream-root-note": "_Mirrored external sources — one folder per configured source repo._"
+}

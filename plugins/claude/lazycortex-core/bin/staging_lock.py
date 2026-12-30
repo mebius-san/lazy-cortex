@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Literal, TypeAlias
 
+import ctypes
 import json
 import os
 import random
@@ -33,6 +34,9 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import plugin_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import process_table  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # --- Defaults -----------------------------------------------------------------
@@ -312,26 +316,14 @@ def _find_claude_ancestor_pid() -> int | None:
     # guard: reached the init / kernel process boundary
     if pid <= 1:
       return None
-    try:
-      argv0 = subprocess.check_output(
-        [ "ps", "-p", str(pid), "-o", "command=" ],
-        text = True, stderr = subprocess.DEVNULL, encoding = "utf-8",
-        # waiver: stdlib decode-error mode, not a domain constant
-        errors = "replace",
-      ).strip().split()
-
-      # the ancestor whose argv[0] resolves to a Claude Code binary is the one sought
-      if argv0 and Path(argv0[0]).name in ("claude", "claude-code"):
-        return pid
-      parent = subprocess.check_output(
-        [ "ps", "-p", str(pid), "-o", "ppid=" ],
-        text = True, stderr = subprocess.DEVNULL, encoding = "utf-8",
-        # waiver: stdlib decode-error mode, not a domain constant
-        errors = "replace",
-      ).strip()
-      pid = int(parent)
-    except (subprocess.CalledProcessError, ValueError, FileNotFoundError):
+    # guard: an ancestor the host does not show ends the walk
+    if (row := process_table.read_process(pid)) is None:
       return None
+
+    # the ancestor whose argv[0] resolves to a Claude Code binary is the one sought
+    if row.arguments and Path(row.arguments[0]).name in ("claude", "claude-code"):
+      return pid
+    pid = row.parent
   return None
 
 
@@ -596,10 +588,7 @@ def _pid_alive_windows(pid: int) -> bool:
   Returns:
     True when the process is reachable, False otherwise.
   """
-  # open a query-only handle; ctypes is imported here so the POSIX hot path never loads it
-  # waiver: this probe runs only on Windows; a module-level ctypes import would load it on every git command
-  # the POSIX hook path handles
-  import ctypes  # pylint: disable=import-outside-toplevel
+  # open a query-only handle
   # waiver: type: ignore — typeshed declares WinDLL only for win32; this branch runs only there
   kernel32 = ctypes.WinDLL(_KERNEL32, use_last_error = True)  # type: ignore[attr-defined]
   handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)

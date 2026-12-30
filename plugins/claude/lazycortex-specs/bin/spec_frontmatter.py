@@ -466,6 +466,41 @@ def read_list(fm_text: str, key: str) -> list[str]:
   return [ unquote_scalar(item) for item in items if item ]
 
 
+def read_mapping(fm_text: str, key: str) -> dict[str, str] | None:
+  """
+  Read the scalar fields of a mapping-typed key written one field per line.
+
+  Guarantees:
+    - A key the frontmatter block carries is never answered with None, whatever form its value takes.
+
+  Args:
+    fm_text: The full note text carrying a leading frontmatter block.
+    key: The mapping key's name.
+
+  Returns:
+    The mapping's fields with their unquoted values; empty when the key's value is not a mapping of that form; None
+    when the text has no frontmatter block or the block does not carry the key.
+  """
+
+  # Contract:
+  # A key the frontmatter block carries is NEVER answered with None, whatever form its value takes, so a
+  # caller never mistakes a malformed value for an absent key.
+
+  span = _value_span(fm_text, key) if _BLOCK_RE.match(fm_text) else None
+
+  # guard: the key is absent
+  if span is None:
+    return None
+
+  # one field per indented line; a comment and a line without a separator carry none
+  fields: dict[str, str] = {}
+  for line in span[2][1:]:
+    name, colon, value = line.strip().partition(":")
+    if colon and line.startswith(_INDENT) and not name.startswith(( _COMMENT, "-" )):
+      fields[name.strip()] = unquote_scalar(strip_comment(value.strip()))
+  return fields
+
+
 def write_list(fm_text: str, key: str, values: list[str]) -> str:
   """
   Set a list-typed key, replacing its existing value in place or adding the key.

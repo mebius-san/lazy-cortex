@@ -408,6 +408,7 @@ def settings_set(section: str,
     KeyError: If `scope` is not `tracked` or `local`.
     json.JSONDecodeError: If the existing settings file on the target layer is not valid JSON.
     OSError: If the target settings file or its parent directory cannot be written.
+    RightsWriteError: If a routine's process writes a settings file that grants rights.
   """
 
   # Contract:

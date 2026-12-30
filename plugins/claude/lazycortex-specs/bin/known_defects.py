@@ -22,9 +22,15 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
 import bug_candidates  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import report_builds  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
 import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -199,6 +205,7 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
 
   Raises:
     ValueError: If the catalog settings cannot be read.
+    OSError: If a file cannot be read.
   """
 
   # Domain(spec.lifecycle):
@@ -239,13 +246,13 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
 
   values = spec_frontmatter.parse(spec_paths.read_text(release_note))[0]
   build = _read_build(values)
-  report = release_note.parent / SiblingDoc.TEST_REPORT
+  report = doc_paths.locate(release_note.parent, SiblingDoc.TEST_REPORT)
   nothing: dict = { BUILD: build, ENTRY: False, MARKS: [], ALL_KNOWN: True }
 
   # guard: without a build on record or a report there is no run to read
   if build is None or not report.is_file():
     return nothing
-  run = _find_run_lines(spec_paths.read_text(report).splitlines(), build)
+  run = _find_run_lines(report_builds.read_whole(report).splitlines(), build)
 
   # guard: a report without the current build's entry has no marks
   if run is None:

@@ -1,0 +1,10 @@
+{
+  "commands": [
+    ["gate-tick"],
+    ["open-request"],
+    ["apply-request"],
+    ["collect-tick"],
+    ["coordinator-dispatch"],
+    ["runtime-gc"]
+  ]
+}

@@ -25,6 +25,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
+from string import Formatter
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import cron  # pylint: disable=import-error
@@ -41,9 +42,13 @@ import inbox_items  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import incident_closers  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-import plugin_dirs  # pylint: disable=import-error
+import job_parallel  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import routine_commands  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import repo_walk  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import routine_conditions  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -51,12 +56,14 @@ import settings_cli  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import spawn_teardown  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from plugin_locator import query_checkout_toplevel  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section, load_tracked_section, save_section  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP, EnvVar,
-  JobCollectKey, JobConfigKey, JobErrorCategory, JobStatus, RoutineKey, SettingsFile, SettingsKey, StateKey,
-  TickResultKey,
+  JobCollectKey, JobConfigKey, JobErrorCategory, JobStatus, ParallelKey, RoutineKey, SettingsFile, SettingsKey,
+  StateKey, TickResultKey,
 )
 
 from typing import TYPE_CHECKING
@@ -201,12 +208,19 @@ SCHEMAS = {
 
 COMMON_ALLOWED = {
   "type", "protocol", "protocols", "priority", "ignore_halt", "isolate", "allow_merge",
-  RoutineKey.HOOKS_ENABLED, RoutineKey.GIT_AUTHOR,
+  RoutineKey.HOOKS_ENABLED, RoutineKey.GIT_AUTHOR, RoutineKey.PARALLEL,
+  RoutineKey.PROVIDER, RoutineKey.MODEL, RoutineKey.RUN_WHEN,
 }
+
+# The item variables of a git watch that hold a path from the root of the watched repository
+_WATCHED_PATH_VARIABLES = { "path", "paths", "old_path", "old_paths", "new_path", "dir" }
 
 # Environment variable that tells a routine's subprocess how long the daemon waits for it, in
 # seconds, so a worker over a large batch can stop early and report the rest for retry.
 ROUTINE_TIMEOUT_ENV = "LAZY_ROUTINE_TIMEOUT_SEC"
+
+# The note of a tick that queued nothing because the routine's conditions did not hold
+_CONDITIONS_NOTE = f"no rule of {RoutineKey.RUN_WHEN} holds"
 
 # How much of a worker's stderr tail, or of a spawn fault's text, a git watch keeps in the reason it
 # stores with a failed item in `state.json`.
@@ -240,6 +254,9 @@ _WORKER_STOP_POLL_SEC = 0.1
 # How much of a timed-out worker's stderr tail a spawn fault's detail keeps: short enough that the whole detail fits
 # the stored reason's limit, so the stored reason keeps the end of the worker's stderr.
 _FAULT_STDERR_TAIL_CHARS = 200
+
+# The frontmatter key a typed spec document names its type with.
+_DOC_TYPE_KEY = "spec_doc_type"
 
 # The flat sub-keys a composite filter block accepts — reused for the top-level
 # `filter` dict, each `filter.any_of[i]` member, and the any_of/flat-key exclusion check
@@ -418,7 +435,7 @@ def build_routine_git_author_env(cfg: dict) -> dict[str, str]:
   }
 
 
-def build_routine_subprocess_env(cfg: dict) -> dict[str, str]:
+def build_routine_subprocess_env(cfg: dict, name: str | None = None) -> dict[str, str]:
   """
   Build the full environment overlay a routine's spawned subprocess inherits.
 
@@ -429,14 +446,19 @@ def build_routine_subprocess_env(cfg: dict) -> dict[str, str]:
   Guarantees:
     - The overlay always carries `LAZY_ROUTINE_TIMEOUT_SEC` (`ROUTINE_TIMEOUT_ENV`), holding the routine's
       subprocess timeout in seconds: its `timeout_sec`, or the default when the key is absent.
+    - The overlay always carries the mark of a routine's process, which bars it from the files that grant rights.
 
   Args:
     cfg: Routine configuration dict.
+    name: Name of the routine, passed on to the jobs its subprocess queues; the pump routine leaves those jobs
+      unbound, and None sets nothing about them.
 
   Returns:
     The merged overlay: the declared-protocols entry when the routine has any, the git-author
-    pair when the routine declares one, plus two entries that are always present — the hook
-    allow-list and `LAZY_ROUTINE_TIMEOUT_SEC`, the routine's subprocess timeout in seconds.
+    pair when the routine declares one, plus three entries that are always present: the hook
+    allow-list, the routine's subprocess timeout in seconds under `LAZY_ROUTINE_TIMEOUT_SEC`, and the
+    mark of a routine's process. When `name` is given, it also carries the dispatching routine's name,
+    empty for the pump routine.
   """
 
   # Contract:
@@ -444,10 +466,18 @@ def build_routine_subprocess_env(cfg: dict) -> dict[str, str]:
   # subprocess timeout in seconds — the routine's `timeout_sec`, or the default when the key is absent.
   # Workers in other plugins read it to stop before the daemon kills them.
 
-  # the overlay entries, the timeout entry always among them
+  # Contract:
+  # The overlay ALWAYS carries the mark of a routine's process, for every routine, the pump and a nameless one
+  # included: a marked process is refused the files that grant rights.
+
+  # the overlay entries, the timeout entry and the mark always among them
   return {
     **build_routine_protocols_env(cfg), **build_routine_git_author_env(cfg), **build_routine_hooks_env(cfg),
     ROUTINE_TIMEOUT_ENV: str(cfg.get(RoutineKey.TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC)),
+    EnvVar.ROUTINE_PROCESS: EnvVar.ROUTINE_PROCESS_ON,
+    # the pump queues nothing of its own, so a job dispatched from inside a session it runs is bound to no routine
+    # the empty value also hides a routine named in the daemon's own environment
+    **({} if name is None else { EnvVar.DISPATCHING_ROUTINE: "" if name == PUMP_ROUTINE else name }),
   }
 
 
@@ -455,6 +485,13 @@ class RoutineConfigError(ValueError):
   """
   Raised when a routine entry's config does not conform to its type schema.
   """
+
+
+class RoutineProviderError(RoutineConfigError):
+  """
+  Refusal of a routine entry that names a provider it cannot use in this repository.
+  """
+  pass
 
 
 def _validate_filter_composite(name: str, flt: dict, ctx: str) -> None:
@@ -545,12 +582,12 @@ def _validate_command_or_expert(name: str, cfg: dict, rtype: str) -> None:
 
   # Domain(runtime.routines):
   # # Command-or-expert dispatch shape
-  # A routine's actual unit of work is dispatched in exactly one of two shapes, regardless of the
-  # routine's own kind: a shell command it spawns as a subprocess, or a named expert together with
-  # a request template it submits as a job. The two shapes are mutually exclusive and jointly
-  # exhaustive — a routine that declares neither has nothing to dispatch, and one that declares both
-  # is ambiguous about which shape actually runs. Both cases are rejected before the routine is ever
-  # scheduled, rather than picking one shape by convention and silently ignoring the other.
+  # A routine's actual unit of work is dispatched in exactly one of two shapes, regardless of the routine's own kind:
+  # a program with its arguments, spawned as a subprocess, or a named expert together with a request template it
+  # submits as a job. The two shapes are mutually exclusive and jointly exhaustive — a routine that declares neither
+  # has nothing to dispatch, and one that declares both is ambiguous about which shape actually runs. Both cases are
+  # rejected before the routine is ever scheduled, rather than picking one shape by convention and silently ignoring
+  # the other.
 
   has_command = RoutineKey.COMMAND in cfg
   has_expert = RoutineKey.EXPERT in cfg
@@ -568,6 +605,68 @@ def _validate_command_or_expert(name: str, cfg: dict, rtype: str) -> None:
     raise RoutineConfigError(
       f"routine '{name}' (type={rtype}): must set EITHER 'command' OR 'expert' + 'request'"
     )
+
+
+def _validate_parallel(name: str, cfg: dict, rtype: str) -> None:
+  """
+  Check the entry's `parallel` object, as far as it can be judged before an item is known.
+
+  Args:
+    name: Routine name (used in error messages).
+    cfg: Routine configuration dict.
+    rtype: Routine type, which decides whether the elements are templates.
+
+  Raises:
+    RoutineConfigError: When the object stands beside `command`, has the wrong shape, holds a malformed placeholder,
+      or names a path without a placeholder that is absolute or leaves the repository root.
+  """
+  # guard: the entry marks none of its jobs
+  if RoutineKey.PARALLEL not in cfg:
+    return
+
+  # guard: a command routine queues no job of its own, so there is nothing to mark
+  if RoutineKey.COMMAND in cfg:
+    raise RoutineConfigError(
+      f"routine '{name}' (type={rtype}): '{RoutineKey.PARALLEL}' belongs to 'expert' + 'request', not to 'command'"
+    )
+
+  # every defect of the value, of one element or of a placeholder is a defect of the entry
+  mark = cfg[RoutineKey.PARALLEL]
+  try:
+    job_parallel.check_shape(mark)
+    for key, elements in mark.items():
+      for element in elements:
+        # a plain routine renders nothing, so its elements are the final text
+        # waiver: routine-type token, single-source set in VALID_TYPES/SCHEMAS, not a reusable cross-module key
+        fields = [] if rtype == "subprocess" else _find_placeholders(element)
+
+        # an element with a placeholder is judged at the tick, once it is rendered
+        if key == ParallelKey.PATHS and not fields:
+          job_parallel.check_path(element)
+  except ValueError as error:
+    raise RoutineConfigError(f"routine '{name}' (type={rtype}): {error}") from error
+
+
+def _find_placeholders(template: str) -> list[str]:
+  """
+  Find the names of the placeholders of one template string, in order.
+
+  Args:
+    template: The template string.
+
+  Returns:
+    The variable name of each placeholder, without an index or an attribute.
+
+  Raises:
+    ValueError: If a brace is unbalanced or a placeholder names no variable.
+  """
+  # the text between placeholders carries no field
+  names = [ re.split(r"[.\[]", field)[0] for _, field, _, _ in Formatter().parse(template) if field is not None ]
+
+  # guard: a placeholder without a name has nothing to be replaced with
+  if not all(name.isidentifier() for name in names):
+    raise ValueError(f"{RoutineKey.PARALLEL}: {template!r} has a placeholder that names no variable")
+  return names
 
 
 # opt: the verdict depends only on the expression — it is searched over one full calendar cycle from a
@@ -595,7 +694,7 @@ def _cron_defect(expression: str) -> str | None:
   return None
 
 
-def validate_routine_entry(name: str, cfg: dict) -> None:
+def validate_routine_entry(name: str, cfg: dict, *, repo: Path | None = None) -> None:
   """
   Validate one entry from the `routines` section.
 
@@ -605,10 +704,16 @@ def validate_routine_entry(name: str, cfg: dict) -> None:
     - A `cron` expression is accepted when it can fire at least once within one full 28-year calendar cycle and
       refused with `RoutineConfigError` when it can never fire; the verdict depends on the expression alone, never
       on the current date.
+    - `parallel` is accepted only on an entry of the `expert` + `request` shape, and is refused with
+      `RoutineConfigError` beside `command`, when it is not an object of `paths` and `keys` lists of non-empty
+      strings, when a templated element has a malformed placeholder, or when an element of `paths` without a
+      placeholder is absolute or leaves the repository root.
 
   Args:
     name: Routine name (used in error messages).
     cfg: Routine configuration dict.
+    repo: Repository root whose providers and experts the entry's `provider` and `run_when` are checked against; None
+      checks the entry's own shape alone.
 
   Raises:
     RoutineConfigError: When the entry is not an object, the type is not a string or is unknown, required
@@ -617,7 +722,12 @@ def validate_routine_entry(name: str, cfg: dict) -> None:
       `interval_sec` or `priority` is present and not a real number (a present `null` and a boolean are
       rejected), a `cron` expression is refused by the parser or cannot fire within a full 28-year calendar
       cycle, whatever the current date, the `filter` block's
-      own shape is invalid, or a per-type constraint fails.
+      own shape is invalid, `parallel` is malformed or stands beside `command`, or a per-type constraint fails. Also
+      when `provider`, `model` or `run_when` is malformed or stands on the pump routine.
+    RoutineProviderError: When `repo` is given and the provider the entry runs on does not resolve or carries
+      conditions although it is paid per token.
+    ValueError: When `repo` is given and a settings file read for the check is not valid JSON or not a JSON object.
+    OSError: When `repo` is given and a settings file read for the check exists and cannot be read.
   """
 
   # Domain(runtime.routines):
@@ -644,6 +754,12 @@ def validate_routine_entry(name: str, cfg: dict) -> None:
   # A `cron` expression is accepted when it can fire at least once within one full 28-year calendar cycle and
   # refused with `RoutineConfigError` when it can never fire; the verdict depends on the expression alone,
   # never on the current date.
+
+  # Contract:
+  # `parallel` is accepted only on an entry of the `expert` + `request` shape. It MUST be refused with
+  # `RoutineConfigError` beside `command`, when it is not an object of `paths` and `keys` lists of non-empty
+  # strings, when a templated element has a malformed placeholder, or when an element of `paths` without a
+  # placeholder is absolute or leaves the repository root.
 
   # guard: an entry that is not an object declares no routine at all
   if not isinstance(cfg, dict):
@@ -701,6 +817,12 @@ def validate_routine_entry(name: str, cfg: dict) -> None:
 
   # the command/expert pair carries its own cross-field rule
   _validate_command_or_expert(name, cfg, rtype)
+
+  # so does the leave to run beside another job, which only an expert routine can give its jobs
+  _validate_parallel(name, cfg, rtype)
+
+  # and the provider, the model and the spend conditions, checked against the repository's providers when it is known
+  _validate_provider_fields(name, cfg, repo)
 
   # the scheduler compares and sorts these two as numbers on every pass of the daemon loop, so a
   # hand-typed string here would raise there and stop every routine, not only this one
@@ -918,6 +1040,36 @@ def validate_routine_entry(name: str, cfg: dict) -> None:
       )
 
 
+def _validate_provider_fields(name: str, cfg: dict, repo: Path | None) -> None:
+  """
+  Validate the provider, the model and the run conditions of a routine entry.
+
+  Args:
+    name: Routine name, used in error messages.
+    cfg: Routine configuration dict.
+    repo: Repository root whose providers the entry is checked against; None checks the entry's own shape alone.
+
+  Raises:
+    RoutineConfigError: When a field is malformed or stands on the pump routine.
+    RoutineProviderError: When the provider does not resolve, or carries conditions although it is paid per token.
+    ValueError: If a settings file of `repo` is not valid JSON or not a JSON object.
+    OSError: If a settings file of `repo` exists and cannot be read.
+  """
+  fields = [ key for key in (RoutineKey.PROVIDER, RoutineKey.MODEL, RoutineKey.RUN_WHEN) if key in cfg ]
+
+  # guard: the pump runs the jobs of every provider, so none of these can speak for it
+  if name == PUMP_ROUTINE and fields:
+    raise RoutineConfigError(
+      f"routine '{name}': {fields} not allowed here — the pump runs the jobs of every provider; "
+      f"set them on the routine that queues the jobs, or on its expert")
+
+  # the entry's own shape first, then what it names in the repository
+  if errors := routine_conditions.find_shape_errors(cfg):
+    raise RoutineConfigError(f"routine '{name}': {'; '.join(errors)}")
+  if repo is not None and (errors := routine_conditions.find_provider_errors(repo, cfg)):
+    raise RoutineProviderError(f"routine '{name}': {'; '.join(errors)}")
+
+
 def _routine_wait_sec(repo_root: Path, name: str, cfg: dict) -> float:
   """
   Return how long the daemon waits for one run of a command routine.
@@ -986,7 +1138,8 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict, *, run: str | Non
         # waiver: small internal subkey, not a reusable domain key
         Path(repo_root).resolve(), cfg[RoutineKey.EXPERT], dict(cfg["request"]),
         protocols = routine_protocols(cfg),
-        dedup_key = name,
+        dedup_key = name, dispatched_by = name,
+        parallel = cfg.get(RoutineKey.PARALLEL),
       )
       return {
         TickResultKey.NAME: name, TickResultKey.EXIT: 0,
@@ -1004,9 +1157,9 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict, *, run: str | Non
 
   # a command routine resolves its binary through the plugin-dir registry and blocks on it
   try:
-    argv = plugin_dirs.resolve_routine_command(cfg[RoutineKey.COMMAND], repo_root)
+    argv = routine_commands.resolve_command(cfg[RoutineKey.COMMAND], repo_root)
     subprocess_env = {
-      **os.environ, **build_routine_subprocess_env(cfg),
+      **os.environ, **build_routine_subprocess_env(cfg, name),
       **incident_closers.build_source_env(name if run else None, run),
     }
     with subprocess.Popen(
@@ -1056,6 +1209,15 @@ def dispatch_routine(repo: Path, name: str, cfg: dict) -> dict:
   delegates to the per-type handler in this module. For `subprocess`, delegates
   to `dispatch_subprocess`.
 
+  A routine whose `run_when` conditions do not hold queues nothing: its result has `exit` 0, `dispatched_count` 0
+  and a note, while an inbox routine still settles the jobs it queued before.
+
+  Guarantees:
+    - Every job queued for a routine that declares `parallel` carries that object rendered for the job's own item,
+      its paths counted from the root of the repository the routine runs in.
+    - An item whose `parallel` path lies outside that repository queues no job, and the tick result carries a
+      non-zero `exit` and an `error`.
+
   Args:
     repo: Path-like reference to the repository the tick runs in.
     name: Routine name.
@@ -1067,9 +1229,33 @@ def dispatch_routine(repo: Path, name: str, cfg: dict) -> dict:
   Raises:
     RoutineConfigError: When `cfg["type"]` is unknown at dispatch time (the
       validator should have caught this earlier; this is a defensive guard).
+    ProviderConfigError: When the routine carries `run_when` and its provider or account is undeclared or invalid.
+    ValueError: When the routine carries `run_when` and a settings file is not a valid JSON object.
   """
+
+  # Contract:
+  # Every job queued for a routine that declares `parallel` MUST carry that object rendered for the job's own
+  # item, its paths counted from the root of the repository the routine runs in.
+
+  # Contract:
+  # An item whose `parallel` path lies outside that repository MUST queue no job, and the tick result carries a
+  # non-zero `exit` and an `error`.
+
   # waiver: routine-type token, single-source set in VALID_TYPES/SCHEMAS, not a reusable cross-module key
   rtype = cfg.get(RoutineKey.TYPE, "subprocess")
+
+  # guard: the routine's conditions do not hold, so it queues nothing now; its next due time asks again
+  started = time.time()
+  if not routine_conditions.may_run(Path(repo), cfg, started):
+    # finished jobs of an inbox are settled all the same, or a cleaned-up one would let its item be queued twice
+    # waiver: routine-type token, single-source set in VALID_TYPES/SCHEMAS, not a reusable cross-module key
+    settled = dispatch_inbox(repo, name, cfg, is_held = True) if rtype == "inbox" else {
+      TickResultKey.NAME: name, TickResultKey.EXIT: 0, TickResultKey.DURATION_SEC: time.time() - started,
+      TickResultKey.DISPATCHED_COUNT: 0,
+    }
+    return { TickResultKey.NOTE: _CONDITIONS_NOTE, **settled }
+
+  # every type has its own dispatcher
   # waiver: routine-type token, single-source set in VALID_TYPES/SCHEMAS, not a reusable cross-module key
   if rtype == "subprocess":
     return dispatch_subprocess(repo, name, cfg)
@@ -1140,6 +1326,21 @@ def _match_frontmatter_filter(flt: dict, frontmatter: dict) -> bool:
   )
 
 
+def _is_folder_note(path: Path, frontmatter: dict) -> bool:
+  """
+  Tell whether an item stands for the folder it lies in.
+
+  Args:
+    path: The item's path.
+    frontmatter: Parsed frontmatter dict of the item.
+
+  Returns:
+    True for a file named after its own folder whose frontmatter carries no non-empty `spec_doc_type`.
+  """
+  # a typed spec document keeps its further files in a folder of its own name, and stays a document there
+  return path.stem == path.parent.name and not str(frontmatter.get(_DOC_TYPE_KEY) or "").strip()
+
+
 def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
   """
   Apply a composite routine filter against one item.
@@ -1151,7 +1352,8 @@ def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
   Absent `any_of`, every declared sub-filter must pass (AND semantics).
   `frontmatter` is evaluated against the item's parsed frontmatter; an item
   without frontmatter parses to `{}`. `folder_note` (tri-state) constrains
-  whether the item is a folder note (`Path(p).stem == Path(p).parent.name`).
+  whether the item is a folder note: a file named after its own folder
+  (`Path(p).stem == Path(p).parent.name`) whose frontmatter carries no non-empty `spec_doc_type`.
   `basename` matches `Path(path).name`. When `path` is `None` the item is
   treated as not a folder note and as having no basename (`None`).
 
@@ -1177,6 +1379,10 @@ def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
   # alternatives on top of the default AND of conditions. Each field-level predicate itself carries an
   # allow-list and a deny-list that both must accept the value, so a field can be constrained from
   # either or both directions independently.
+  #
+  # A folder note is a file named after the folder it lies in: it stands for that folder and is not a document of its
+  # own. A spec document that has further files lies in a folder of its own name too. It names its document type, and
+  # by that it stays a document and never counts as a folder note.
 
   # an OR-composite delegates to its members instead of the flat sub-keys below
   # waiver: filter-block sub-key literal, not a reusable cross-module key
@@ -1200,7 +1406,7 @@ def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
   # not a reusable cross-module key
   want_folder_note = flt.get("folder_note")
   if want_folder_note is not None:
-    is_folder_note = path_str is not None and Path(path_str).stem == Path(path_str).parent.name
+    is_folder_note = path_str is not None and _is_folder_note(Path(path_str), frontmatter)
 
     # a folder-notes-only filter rejects any other file
     if want_folder_note and not is_folder_note:
@@ -1264,6 +1470,104 @@ def _render_template(template: object, values: dict) -> object:
       return values[template[1:-1]]
     return template.format(**values)
   return template
+
+
+def _render_parallel(repo: Path, cfg: dict, values: dict, *, watched: Path | None = None) -> dict | None:
+  """
+  Render the routine's `parallel` object for one item.
+
+  Args:
+    repo: Resolved root of the repository the routine runs in.
+    cfg: Routine configuration dict.
+    values: Mapping of placeholder names to their substitution values.
+    watched: Root of the watched repository when it is not `repo`; an element of `paths` that begins with a
+      placeholder holding a watched path is counted from there.
+
+  Returns:
+    The object with flat lists of rendered text, its paths counted from the repository root; None when the routine
+    declares none.
+
+  Raises:
+    KeyError: When an element references a placeholder absent from `values`.
+    ValueError: When a path lies outside the repository, or a rendered element is empty or not a string.
+  """
+
+  # Domain(runtime.routines):
+  # # One parallel declaration serves all jobs of a routine
+  # A routine declares once, for all of its jobs, what they change and that they may run beside another job. Each
+  # job receives that declaration filled in for its own item, so jobs for different items name different things.
+  #
+  # Paths are counted from the root of the repository the routine runs in. An item that lies outside the repository
+  # has no such path, so it can be named only by a free name.
+
+  # guard: the routine marks none of its jobs
+  if (mark := cfg.get(RoutineKey.PARALLEL)) is None:
+    return None
+
+  # a placeholder standing alone may bring a whole list, whose members become elements of their own
+  rendered: dict[str, list[str]] = { key: [] for key in mark }
+  for key, elements in mark.items():
+    for element in elements:
+      value = _render_template(element, values)
+      members = value if isinstance(value, list) else [ value ]
+
+      # a key is free text and stays as rendered
+      if key != ParallelKey.PATHS:
+        rendered[key].extend(members)
+        continue
+
+      # a path of the watched repository is recognised by the variable the element begins with
+      is_watched = watched is not None and _begins_with_watched_path(element)
+      rendered[key].extend(_to_repo_path(repo, member, base = watched if is_watched else None) for member in members)
+
+  # what the variables brought in is judged here, so a caller learns of a refusal before it queues anything
+  job_parallel.validate_mark(rendered)
+  return rendered
+
+
+def _begins_with_watched_path(template: str) -> bool:
+  """
+  Tell whether a template string begins with an item variable that holds a watched path.
+
+  Args:
+    template: The template string, known to be well formed.
+
+  Returns:
+    True when a path variable of the watch stands first in the string.
+  """
+  # text before the first placeholder makes the element a path of the routine's own repository
+  literal, _, _, _ = next(iter(Formatter().parse(template)))
+  return not literal and _find_placeholders(template)[0] in _WATCHED_PATH_VARIABLES
+
+
+def _to_repo_path(repo: Path, path: str, *, base: Path | None) -> str:
+  """
+  Count a rendered path from the root of the repository.
+
+  Args:
+    repo: Resolved root of the repository.
+    path: The rendered path or mask.
+    base: Directory a relative path is counted from when that is not the repository root.
+
+  Returns:
+    The path from the root, with `/`; a path already relative to the root comes back as it is.
+
+  Raises:
+    ValueError: When an absolute path, or a path counted from `base`, lies outside the repository.
+  """
+  # a watched path is taken as the watch names it; any other absolute path goes by the place it really leads to
+  if base is not None:
+    absolute = Path(os.path.normpath(base / path))
+  elif Path(path).is_absolute():
+    absolute = Path(path).resolve()
+  else:
+    return path
+
+  # guard: what lies outside the repository has no path from its root
+  if not absolute.is_relative_to(repo):
+    raise ValueError(f"{RoutineKey.PARALLEL}.{ParallelKey.PATHS}: {str(absolute)!r} is outside the repository, "
+                     f"name it in '{ParallelKey.KEYS}'")
+  return absolute.relative_to(repo).as_posix()
 
 
 def _is_retryable_transient(done_job: dict) -> bool:
@@ -1400,7 +1704,7 @@ def _is_same_file(path: Path, fingerprint: str | None) -> bool:
   return _item_fingerprint(path) == fingerprint
 
 
-def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
+def dispatch_inbox(repo: Path, name: str, cfg: dict, *, is_held: bool = False) -> dict:
   """
   Scan the routine's inbox directory and hand each ready item to the routine's expert or command.
 
@@ -1468,6 +1772,7 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
     repo: Path-like reference to the repository.
     name: Routine name.
     cfg: Routine configuration dict.
+    is_held: When True, no item is handed over; the tick still settles the jobs queued before.
 
   Returns:
     The standard tick result dict — `exit = 0` and `dispatched_count = N` on
@@ -1639,6 +1944,10 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   book.settle(unready)
   book.forget_departed()
 
+  # a routine whose conditions do not hold queues nothing new, yet the jobs it queued before are still settled
+  if is_held:
+    candidates = []
+
   # a command routine runs a subprocess, an expert routine dispatches a job per item
   if RoutineKey.COMMAND in cfg:
     result = _run_inbox_commands(repo, name = name, cfg = cfg, candidates = candidates, book = book,
@@ -1731,14 +2040,14 @@ def _run_inbox_commands(repo: Path, *, name: str, cfg: dict, candidates: list[Pa
   """
   timeout_sec = cfg.get(RoutineKey.TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC)
   try:
-    resolved_cmd = list(plugin_dirs.resolve_routine_command(list(cfg[RoutineKey.COMMAND]), repo))
+    resolved_cmd = list(routine_commands.resolve_command(list(cfg[RoutineKey.COMMAND]), repo))
   except Exception as error:
     return {
       TickResultKey.NAME: name, TickResultKey.EXIT: -1,
       TickResultKey.DURATION_SEC: time.time() - started,
       TickResultKey.ERROR: f"inbox command resolution failed: {error}",
     }
-  subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg) }
+  subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg, name) }
   dispatched = 0
 
   # the items whose consumer could not be run — candidates are sorted, so stopping at the first
@@ -1843,8 +2152,9 @@ def _dispatch_inbox_jobs(repo: Path, *, name: str, cfg: dict, candidates: list[P
       result = expert_runtime.dispatch_job(
         target_repo, expert, request,
         protocols = folder_protocols if candidate.is_dir() else protocols,
-        dedup_key = str(candidate),
+        dedup_key = str(candidate), dispatched_by = name,
         dedup_fingerprint = fingerprint,
+        parallel = _render_parallel(target_repo, cfg, { "file": str(candidate) }),
       )
     except Exception as error:
       _add_fault(faults, item = candidate, code = -1, reason = f"dispatch raised: {error}")
@@ -2011,7 +2321,7 @@ def dispatch_schedule(repo: Path, name: str, cfg: dict) -> dict:
 
   Returns:
     The standard tick result dict — `exit = 0` and `dispatched_count = 1` on
-    success.
+    success; `exit = -1` with an `error`, and no job queued, when the routine's `parallel` object is refused.
   """
   started = time.time()
 
@@ -2039,17 +2349,31 @@ def dispatch_schedule(repo: Path, name: str, cfg: dict) -> dict:
   # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
   request_template = cfg["request"]
   now = datetime.now(UTC)
-  request = _render_template(request_template, {
+  fire = {
     "cron_fire_ts": now.isoformat(),
     "cron_fire_unix": str(int(now.timestamp())),
-  })
+  }
+  request = _render_template(request_template, fire)
 
   # the dispatch surface takes a real path; symlinks are resolved so a daemon started through a
   # symlinked checkout writes the same bundle paths as one started through the canonical one
   target_repo = Path(repo).resolve()
+
+  # guard: a refused declaration of what the job changes queues no job, and the tick says why
+  try:
+    parallel = _render_parallel(target_repo, cfg, fire)
+  except (KeyError, ValueError) as error:
+    return {
+      TickResultKey.NAME: name, TickResultKey.EXIT: -1,
+      TickResultKey.DURATION_SEC: time.time() - started,
+      TickResultKey.ERROR: f"{RoutineKey.PARALLEL} refused: {error}",
+    }
+
+  # one job per fire
   expert_runtime.dispatch_job(
     target_repo, expert, request,
-    protocols = routine_protocols(cfg), routine = name,
+    protocols = routine_protocols(cfg), routine = name, dispatched_by = name,
+    parallel = parallel,
   )
   return {
     TickResultKey.NAME: name, TickResultKey.EXIT: 0,
@@ -2416,11 +2740,11 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
   if RoutineKey.COMMAND in cfg:
     timeout_sec = cfg.get(RoutineKey.TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC)
     try:
-      resolved_cmd = list(plugin_dirs.resolve_routine_command(list(cfg[RoutineKey.COMMAND]), repo))
+      resolved_cmd = list(routine_commands.resolve_command(list(cfg[RoutineKey.COMMAND]), repo))
     except Exception as error:
       # waiver: one-off routine-outcome note/reason token, not an internal key
       return _err(name, started, "command_resolution_failed", str(error))
-    subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg) }
+    subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg, name) }
     still_failing = []
 
     # the item whose spawn faulted is owed last, behind every item the fault left unattempted —
@@ -2482,6 +2806,12 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
     # symlinked checkout writes the same bundle paths as one started through the canonical one
     target_repo = Path(repo).resolve()
 
+    # the watched repository may be another one than the routine's, and then its paths are counted from elsewhere
+    watched: Path | None = None
+    parallel_template = cfg.get(RoutineKey.PARALLEL)
+    if parallel_template is not None and (toplevel := query_checkout_toplevel(work_dir)) != target_repo:
+      watched = toplevel
+
     # a dedup key stays held until the asker says it is done with the answer, and a git watch
     # has no result to collect — so release this routine's own finished bundles first, or the
     # first change to a place would be the last one that ever dispatched for it
@@ -2501,6 +2831,8 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
       # waiver: this module's own FAILED_ITEMS entry key, not a reusable domain key
       item = { key: value for key, value in queued_item.items() if key != "reason" }
       try:
+        # a variable the item lacks is the same defect in what the job declares it changes as in its request
+        _render_template(parallel_template, item)
         batch.append((item, _render_template(request_template, item)))
       except KeyError:
         # a stored item the current template cannot render was stored before the operator changed
@@ -2518,6 +2850,7 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
         batch = []
         for fresh_item in fresh_items:
           try:
+            _render_template(parallel_template, fresh_item)
             batch.append((fresh_item, _render_template(request_template, fresh_item)))
           except KeyError as error:
             # a template naming a field a fresh item does not carry (a `{path}` kept from before
@@ -2537,7 +2870,8 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
         try:
           expert_runtime.dispatch_job(
             target_repo, expert, rendered, protocols = protocols,
-            dedup_key = _git_dedup_key(name, item),
+            dedup_key = _git_dedup_key(name, item), dispatched_by = name,
+            parallel = _render_parallel(target_repo, cfg, item, watched = watched),
           )
         # waiver: the broad catch is the per-item isolation boundary — whatever one item makes the
         # dispatch raise, the item is owed to the next tick and the rest of the range still runs
@@ -4002,14 +4336,14 @@ def dispatch_md_scan(repo: Path, name: str, cfg: dict) -> dict:
     # uses. Without this, `subprocess.run` tries to find the plugin name
     # on `$PATH` and fails with `No such file or directory`.
     try:
-      resolved_cmd = list(plugin_dirs.resolve_routine_command(list(cfg[RoutineKey.COMMAND]), repo))
+      resolved_cmd = list(routine_commands.resolve_command(list(cfg[RoutineKey.COMMAND]), repo))
     except Exception as error:
       return {
         TickResultKey.NAME: name, TickResultKey.EXIT: -1,
         TickResultKey.DURATION_SEC: time.time() - started,
         TickResultKey.ERROR: f"md-scan command resolution failed: {error}",
       }
-    subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg) }
+    subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg, name) }
 
     # Change-detection state: a candidate whose parent-dir signature is unchanged
     # since the last clean run is skipped instead of re-spawning the consumer
@@ -4116,12 +4450,13 @@ def dispatch_md_scan(repo: Path, name: str, cfg: dict) -> dict:
         result = expert_runtime.dispatch_job(
           target_repo, expert, request,
           protocols = protocols,
-          dedup_key = str(candidate),
+          dedup_key = str(candidate), dispatched_by = name,
           # md-scan is in-place by contract (the consumer edits the file
           # where it lies) → the dispatched expert may write + commit in
           # place (Bug 87). Default True; a routine opts out of in-place
           # writes with `can_commit_in_repo: false` in its config.
           can_commit_in_repo = cfg.get(JobConfigKey.CAN_COMMIT_IN_REPO, True),
+          parallel = _render_parallel(target_repo, cfg, { "file": str(candidate) }),
         )
         # waiver: small internal subkey, not a reusable domain key
         if result.get("status") == "already-queued":
@@ -4187,11 +4522,12 @@ def dispatch_md_scan(repo: Path, name: str, cfg: dict) -> dict:
 #
 # The interval routines declared above declare nothing owned. Every key their defaults carry —
 # `interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`, `ignore_halt` — is a cadence or a
-# posture the operator is expected to retune, and `command` is one the operator may repoint at a
-# wrapper of their own; correcting any of them would overwrite an answer rather than a stale
-# shape. The autocheckup and the memory cleanup own only `type`: the typed dispatch shape is what the daemon reads to
-# decide how to run the entry at all, and an entry that predates the typed shape is unrunnable
-# without it. The `cron` is the operator's cadence, and every other key stays theirs too.
+# posture the operator is expected to retune; correcting any of them would overwrite an answer
+# rather than a stale shape. The `command` is not corrected either: a wrapper of the operator's own
+# is written in the local overlay, which the reconciliation never touches. The autocheckup and the
+# memory cleanup own only `type`: the typed dispatch shape is what the daemon reads to decide how
+# to run the entry at all, and an entry that predates the typed shape is unrunnable without it.
+# The `cron` is the operator's cadence, and every other key stays theirs too.
 _BUILTIN_MANAGED: tuple[str, ...] = ()
 _TYPED_MANAGED = ( "type", )
 
@@ -4251,7 +4587,7 @@ def register_routine(repo: Path, name: str, cfg: dict | None = None, *,
     cfg[RoutineKey.IGNORE_HALT] = ignore_halt
   if hooks_enabled is not None:
     cfg[RoutineKey.HOOKS_ENABLED] = list(hooks_enabled)
-  validate_routine_entry(name, cfg)
+  validate_routine_entry(name, cfg, repo = Path(repo))
 
   # load_tracked_section keeps local-overlay routine entries out of the
   # tracked file on save_section

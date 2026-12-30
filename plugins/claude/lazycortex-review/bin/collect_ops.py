@@ -91,7 +91,6 @@ import argparse
 import contextlib
 import json
 import os
-import re
 import subprocess
 import sys
 import unicodedata
@@ -101,7 +100,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from typing import Final
 
-  from collections.abc import Callable, Collection
+  import re
+  from collections.abc import Callable, Collection, Mapping
 
 
 _BIN = Path(__file__).resolve().parent
@@ -114,9 +114,6 @@ import review_locator as _review_locator  # noqa: E402  # pylint: disable=import
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import atomic_io as _atomic_io  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-import body as _body  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import core_settings as _core_settings  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -151,7 +148,10 @@ import payload as _payload  # noqa: E402  # pylint: disable=import-error,wrong-i
 import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import reapply as _reapply  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+import review_part_landing as _part_landing  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # the two modules name each other, so each reads the other's members only when called, never at import
@@ -163,12 +163,18 @@ import review_continuation as _continuation  # noqa: E402
 from review_termination_hold import TerminationHold, WorkerTerminated  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_spec_doc as _spec_doc  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import size_gate as _size_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import review_stall as _review_stall  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
     Bucket, CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Paths, Phase, PluginErrorCause,
-    PluginErrorIncident, ReportVerdictKind, ReviewKey, Tag, ValidationVerdictKind,
+    PluginErrorIncident, ReportVerdictKind, ReviewKey, Tag, Trailer, ValidationVerdictKind,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -178,16 +184,7 @@ from errors import (  # noqa: E402
 )
 
 
-# A link target pointing into the job's own result dir — what a writer spells when it references
-# an attachment it is returning alongside the document. Four shapes carry such a target: an inline
-# link `(result/x)`, a titled inline link `(result/x "t")`, a reference definition `[a]: result/x`,
-# and an HTML source attribute `src="result/x"`. Only the opening delimiter is captured and
-# replayed, so whatever closes each shape is left exactly as the writer spelled it.
-# ref: lazycortex-specs/bin/land_result.py
-_RESULT_LINK_RE = re.compile(
-    r"""(?P<open>\(|\]:[ \t]*|src[ \t]*=[ \t]*["'])result/(?P<name>[^)"'\s]+)""")
-
-# `_RESULT_LINK_RE`'s capture groups: the delimiter that opened the shape, replayed verbatim,
+# The capture groups of a link to a returned file: the delimiter that opened the shape, replayed verbatim,
 # and the returned file's name behind the `result/` prefix.
 _GROUP_OPEN = "open"
 _GROUP_NAME = "name"
@@ -227,6 +224,8 @@ _ONE_SPELLING: Final = "NFC"
 # The reason a job is reported with when one of its attachments would replace a file that git does not hold
 # unchanged; the paths follow it.
 _DIRTY_ATTACHMENT_REASON = "an attachment would replace a file git cannot give back"
+# The stderr line a job is held back with when its attachments need the document to take a folder of its own first.
+_LONE_DOCUMENT_REASON = "held back, the document takes its own folder at the next sweep before the attachments land"
 # The stderr line a job is held back with when git was never asked about one of its attachment paths before the
 # landing; the paths follow it.
 _UNASKED_ATTACHMENT_REASON = "held back, git was not asked about an attachment path"
@@ -249,6 +248,13 @@ _UNSTATED = "not stated"
 # The key a `failed` entry of the `collect-job` result carries, set to true, when the job was retired because the
 # operator committed to the document after its dispatch; absent on every other entry.
 _STALE = "stale"
+
+# The `collect-job` result key naming the files of a split document that the operator changed or deleted after the
+# main writer was asked; the writer owes each of them an answer again.
+_STALE_PARTS = "stale_parts"
+
+# The field of a main writer's answer that says why the document cannot be shortened.
+_SIZE_WAIVER = "size_waiver"
 
 # The `collect-job` result key naming, as `<expert>/<job id>`, the finished jobs this call left unconsumed because
 # one of their attachments could not be put back to its earlier state; present only when there is such a job.
@@ -295,15 +301,25 @@ FLAT_FALLBACK_TEMPLATE = (
 # waiver: sibling plugin's name and verb per dev.plugin-boundaries § 1c, owned by lazycortex-specs
 _SPECS_PLUGIN = "lazycortex-specs"
 _PLACE_VERB = "attachment-place"
+# The verb that turns a lone spec document into the note of a folder of its own, and commits the move.
+# waiver: sibling plugin's verb and its flag per dev.plugin-boundaries § 1c, owned by lazycortex-specs
+_FOLDER_VERB = "document-folder"
+_FOLDER_CWD_FLAG = "--cwd"
 
-# The keys of the placement verb's stdin object (the document's file name, its returned body, the attachment names,
-# the stderr label) and of its answer (each name's place, and the body with its links rewritten).
+# The keys of the placement verb's stdin object (the document's file name and path, its returned body, the attachment
+# names, the stderr label) and of its answer (each name's place, and the body with its links rewritten).
 # waiver: the placement verb's JSON vocabulary, owned by lazycortex-specs
 _PLACE_DOCUMENT = "document"
+_PLACE_PATH = "path"
 _PLACE_BODY = "body"
 _PLACE_NAMES = "names"
 _PLACE_LABEL = "label"
 _PLACE_PLACES = "places"
+
+# The keys of the folder verb's answer: where the document lies after the call, and why it stayed a lone file.
+# waiver: the folder verb's JSON vocabulary, owned by lazycortex-specs
+_FOLDER_PATH = "path"
+_FOLDER_REASON = "reason"
 
 # The path component that climbs out of a folder; no place of an attachment may carry it.
 _PARENT_HOP = ".."
@@ -338,12 +354,19 @@ class _Step(NamedTuple):
 # ----------------------------------------------------------------------------------------
 class _Placement(NamedTuple):
   """
-  Where a main writer's attachments land, and the body whose links point at them.
+  Where the files a writer returned land, and the body whose links point at them.
 
   Attributes:
-    places: Each attachment name mapped to its path relative to the document's folder.
+    places: Each returned file name, a part's or an attachment's, mapped to its path relative to the document's
+      folder.
     body: The returned document body with its `result/<file>` links pointing at those paths.
     notes: The log lines the placement wrote down for the landing to report, empty when there are none.
+    parts: The names among `places` that are parts of the document rather than attachments.
+    answered: The places of the parts the writer did not return although a question there is answered, or, for a
+      section writer, although its section stands there.
+    created: The place of each part the document lists although it has no file and was not returned, mapped to its
+      title.
+    handed: The places of the parts whose text the job was handed.
   """
 
   # Each attachment name mapped to its path relative to the document's folder.
@@ -352,6 +375,15 @@ class _Placement(NamedTuple):
   body: str
   # The log lines the placement wrote down for the landing to report, empty when there are none.
   notes: str
+  # The names among `places` that are parts of the document rather than attachments.
+  parts: frozenset[str] = frozenset()
+  # The places of the parts the writer did not return although a question there is answered, or, for a section
+  # writer, although its section stands there.
+  answered: tuple[str, ...] = ()
+  # The place of each part the document lists although it has no file and was not returned, mapped to its title.
+  created: dict[str, str] = {}
+  # The places of the parts whose text the job was handed.
+  handed: tuple[str, ...] = ()
 
 
 # ------------------------------------------------------------- plan verdict
@@ -397,8 +429,9 @@ def _query_operator_overtook(repo: Path, file_path: Path, dispatch_sha: str | No
     dispatch_sha: The document's newest commit recorded at the dispatch, or `None` when none was recorded.
 
   Returns:
-    True when a commit newer than `dispatch_sha` on the document has an author outside the review system; False
-    when none has, when no commit was recorded, or when the recorded commit is not in the document's history.
+    True when a commit newer than `dispatch_sha` on the document has an author outside the review system and is not
+    marked as bookkeeping (`Lazy-Watch: skip`); False when none is such, when no commit was recorded, or when the
+    recorded commit is not in the document's history.
 
   Raises:
     ValueError: When the settings naming the system's authors, or the document's history, cannot be read.
@@ -421,7 +454,11 @@ def _query_operator_overtook(repo: Path, file_path: Path, dispatch_sha: str | No
   for record in history:
     if record.sha == dispatch_sha:
       return any(not _coordinator_dispatch.is_bot_email(email, bot_emails) for email in newer)
-    newer.append(record.author_email)
+
+    # a commit marked as bookkeeping, such as the document's move into its own folder, is never an operator edit
+    marks = [ val.lower() for val in _git_ops.parse_trailer_values(record.body, Trailer.WATCH) ]
+    if Trailer.WATCH_SKIP not in marks:
+      newer.append(record.author_email)
 
   # the recorded commit is not in the history, so nothing can be told from it
   sys.stderr.write(f"collect-job: {file_path}: dispatch commit {dispatch_sha} is not in the document's history\n")
@@ -450,13 +487,14 @@ def _has_main_job(candidates: list[Path]) -> bool:
   return False
 
 
-def _read_dispatch_sha(repo: Path, file_path: Path) -> str | None:
+def _read_dispatch_marker(repo: Path, file_path: Path, marker: str) -> str | None:
   """
   Read the commit recorded at the dispatch of the document's main writer.
 
   Args:
     repo: Absolute path to the repository root.
     file_path: The review document.
+    marker: The marker that holds it: the document's newest commit or the repository's.
 
   Returns:
     The recorded sha, or `None` when none is recorded.
@@ -466,7 +504,7 @@ def _read_dispatch_sha(repo: Path, file_path: Path) -> str | None:
   """
   # markers that cannot be read say nothing; reading them as "nothing recorded" would land an answer unjudged
   try:
-    return _job_markers.read_checked(repo, file_path)[JobMarker.DISPATCH_SHA]
+    return _job_markers.read_checked(repo, file_path)[marker]
   except (OSError, MarkerStoreCorruptError) as error:
     raise ValueError(f"the job markers cannot be read, so the dispatch commit is unknown: {error}") from error
 
@@ -684,7 +722,8 @@ def _read_bundle_target(repo: Path, jdir: Path) -> Path | None:
     jdir: The job-bundle directory.
 
   Returns:
-    The targeted document's path, or `None` when the bundle is addressed to no review document.
+    The path the targeted document has now, or `None` when the bundle is addressed to no review document. A spec
+    document that became the note of its own folder after the dispatch is answered at its new path.
 
   Raises:
     OSError: When the request cannot be read right now, the target is a link loop that cannot be resolved right now,
@@ -710,7 +749,9 @@ def _read_bundle_target(repo: Path, jdir: Path) -> Path | None:
     target.resolve()
   except RuntimeError as error:
     raise OSError(f"the target {target} cannot be resolved right now: {error}") from error
-  return target
+
+  # the job named the document by the path it had at the dispatch
+  return _spec_doc.follow(target)
 
 
 def _list_dir(repo: Path, folder: Path) -> list[Path]:
@@ -806,6 +847,151 @@ def _is_spec_document(path: Path) -> bool:
   except (OSError, UnicodeDecodeError):
     return False
   return _SPEC_ROLE_KEY in meta
+
+
+def _is_lone_spec_document(document: Path) -> bool:
+  """
+  Tell whether a spec document is still a lone file, with no folder of its own.
+
+  Args:
+    document: The review document.
+
+  Returns:
+    True for a spec catalog's note that is not named after the folder it lies in; False for every other file.
+  """
+  return document.stem != document.parent.name and _is_spec_document(document)
+
+
+def _brings_attachments(jdir: Path) -> bool:
+  """
+  Tell whether a finished job is a main writer's edit that delivered every attachment it names.
+
+  Args:
+    jdir: The job-bundle directory.
+
+  Returns:
+    True when the job names at least one attachment and each is a plain file of the bundle; False otherwise, also for
+    a bundle that cannot be read or whose entries are malformed, which the landing judges.
+  """
+  # a bundle's own files are untrusted data: whatever is wrong with them is the landing's to judge
+  try:
+    request = _read_json_object(jdir / JobFile.REQUEST) or {}
+    response = _read_json_object(jdir / JobFile.RESPONSE) or {}
+
+    # guard: only a main writer's completed edit carries attachments
+    if request.get(JobKey.MODE) != Phase.MAIN or response.get(JobKey.OUTCOME) != Outcome.EDITED:
+      return False
+    sources = [ jdir / _RESULT_DIR / name for name in _attachment_names(request, response, jdir) ]
+    return bool(sources) and all(source.is_file() and not source.is_symlink() for source in sources)
+  except (OSError, PayloadError, KeyError, TypeError, ValueError):
+    return False
+
+
+def _find_specs_cli(document: Path) -> Path | None:
+  """
+  Find the spec catalog's CLI for a document.
+
+  Args:
+    document: The review document.
+
+  Returns:
+    The path of the CLI, or `None` when it cannot be resolved.
+  """
+  try:
+    return _git_ops.resolve_plugin_cli(_SPECS_PLUGIN, repo = document.parent)
+  except RuntimeError:
+    return None
+
+
+def _move_into_folder(repo: Path, document: Path, cli: Path) -> Path:
+  """
+  Have the spec catalog turn a lone document into the note of its own folder, and carry its job markers along.
+
+  Notes:
+    - The spec catalog moves the document, rewrites the links to it and commits the move itself.
+
+  Args:
+    repo: Absolute path to the repository root.
+    document: The document as a lone file.
+    cli: The spec catalog's CLI.
+
+  Returns:
+    The document's path now.
+
+  Raises:
+    OSError: When the CLI cannot be launched, or the job markers cannot be carried over.
+    ValueError: When the document stays a lone file; the message carries the reason.
+  """
+  proc = subprocess.run(
+      [ sys.executable, str(cli), _FOLDER_VERB, str(document), _FOLDER_CWD_FLAG, str(repo) ],
+      capture_output = True, text = True, check = False, encoding = "utf-8",
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+  )
+
+  # an answer that is no object says nothing the reason below does not
+  try:
+    answer = json.loads(proc.stdout)
+  except ValueError:
+    answer = None
+  fields = answer if isinstance(answer, dict) else {}
+
+  # guard: the document stays where it is, and the verb says why
+  if proc.returncode != 0:
+    raise ValueError(f"`{_FOLDER_VERB}` left the document a lone file: "
+                     f"{fields.get(_FOLDER_REASON) or proc.stderr.strip() or proc.returncode}")
+
+  # guard: a move whose end nothing is found at gives no document to land in
+  place = fields.get(_FOLDER_PATH)
+  moved = repo / place if isinstance(place, str) and place else None
+  if moved is None or not moved.is_file():
+    raise ValueError(f"`{_FOLDER_VERB}` answered no document: {proc.stdout.strip()!r}")
+  _job_markers.move_row(repo, document, moved)
+  return moved
+
+
+def _settle_document(repo: Path, document: Path, job_dirs: list[Path]) -> Path:
+  """
+  Give a document its own folder when the finished work brings its first attachments.
+
+  Args:
+    repo: Absolute path to the repository root.
+    document: The review document.
+    job_dirs: The document's finished jobs.
+
+  Returns:
+    The document's path now: its new one after a move, else the path as given. A document whose spec catalog cannot
+    be reached, whose main writer the operator overtook, or whose history cannot be read to tell, stays where it is.
+
+  Raises:
+    OSError: When the spec catalog's CLI cannot be launched, or the job markers cannot be carried over.
+    ValueError: When the spec catalog leaves the document a lone file.
+  """
+
+  # Domain(review.dispatch):
+  # # The first attachment gives a spec document its folder
+  # A spec document with no other file is one file. When a writer returns its first attachment, the document first
+  # becomes the note of a folder of its own, and only then is the writer's work taken in, so the attachment lands
+  # beside the document inside that folder. The spec catalog makes the move and records it; the review's memory of
+  # the jobs in flight follows the document to its new place, and the review goes on there with its round and its
+  # approval state unchanged. While the document cannot move, for instance because another job is still working on
+  # it, the finished work waits and the reason is reported.
+
+  # guard: a document that has its folder, or work that brings no attachment, needs no move
+  if not _is_lone_spec_document(document) or not any(_brings_attachments(jdir) for jdir in job_dirs):
+    return document
+
+  # guard: an answer the operator overtook will not land, so it gives the document no folder; a history that cannot
+  # be read is the landing's to refuse
+  try:
+    if _query_operator_overtook(repo, document, _read_dispatch_marker(repo, document, JobMarker.DISPATCH_SHA)):
+      return document
+  except ValueError:
+    return document
+
+  # guard: without the spec catalog the attachments land beside the lone document, so the work is not lost
+  cli = _find_specs_cli(document)
+  return document if cli is None else _move_into_folder(repo, document, cli)
 
 
 def _is_case_clash(entry: str, name: str) -> bool:
@@ -1006,7 +1192,7 @@ def _is_superseded_failure(repo: Path, jdir: Path, target: Path) -> bool:
     return False
 
 
-def _attachment_names(request: dict, response: dict, jdir: Path) -> list[str]:
+def _attachment_names(request: dict, response: dict, jdir: Path, document: Path | None = None) -> list[str]:
   """
   Resolve the response's attachment entries to their basenames.
 
@@ -1014,10 +1200,12 @@ def _attachment_names(request: dict, response: dict, jdir: Path) -> list[str]:
     request: Parsed `request.json` contents.
     response: Parsed `response.json` contents.
     jdir: Job-bundle directory, named in the dropped-entry log line.
+    document: The review document, whose parts a section writer may return too; `None` when only a main writer's
+      entries matter.
 
   Returns:
-    The attachment basenames in declaration order; empty when the response carries none or
-    the dispatch's mode does not accept them.
+    The attachment basenames in declaration order; of a section writer's entries, only the names of the document's
+    parts.
 
   Raises:
     PayloadError: When an entry resolves to anything but a plain filename under `result/`,
@@ -1025,13 +1213,17 @@ def _attachment_names(request: dict, response: dict, jdir: Path) -> list[str]:
   """
   entries = response[JobKey.RESULT][1:]
 
-  # only a main-writer payload may carry attachments — every other mode drops the extras
+  # only a main-writer payload may carry attachments — every other mode drops the extras, its section in one of the
+  # document's parts excepted
   if request.get(JobKey.MODE) != Phase.MAIN:
-    if entries:
+    names = [ str(entry.get(JobKey.PATH) or "").removeprefix(f"{_RESULT_DIR}/") for entry in entries
+              if isinstance(entry, dict) ]
+    kept = [] if document is None else _part_landing.list_known(document, names)
+    if len(entries) > len(kept):
       sys.stderr.write(DROPPED_ATTACHMENTS_TEMPLATE.format(
-          job = jdir.name, count = len(entries), mode = request.get(JobKey.MODE),
+          job = jdir.name, count = len(entries) - len(kept), mode = request.get(JobKey.MODE),
       ))
-    return []
+    return kept
   return [_payload.attachment_basename(entry) for entry in entries]
 
 
@@ -1082,8 +1274,8 @@ def _query_places(document: Path, body: str, names: list[str], jdir: Path) -> _P
     jdir: Job-bundle directory, named in the stderr lines the spec catalog writes.
 
   Returns:
-    Each name's place relative to the document's folder, the body with its links pointing there, and the lines the
-    spec catalog logged about the links.
+    Each name's place relative to the folder the document lies in, the body with its links pointing there, and the
+    lines the spec catalog logged about the links.
 
   Raises:
     RuntimeError: When the spec catalog's CLI cannot be resolved.
@@ -1093,7 +1285,7 @@ def _query_places(document: Path, body: str, names: list[str], jdir: Path) -> _P
   """
   cli = _git_ops.resolve_plugin_cli(_SPECS_PLUGIN, repo = document.parent)
   request = {
-      _PLACE_DOCUMENT: document.name, _PLACE_BODY: body, _PLACE_NAMES: names,
+      _PLACE_DOCUMENT: document.name, _PLACE_PATH: str(document), _PLACE_BODY: body, _PLACE_NAMES: names,
       _PLACE_LABEL: f"collect-job: {jdir.name}",
   }
   proc = subprocess.run(
@@ -1124,8 +1316,8 @@ def _place_attachments(document: Path, body: str, names: list[str], jdir: Path) 
   Decide where a main writer's attachments land and rewrite the body's links to those places.
 
   Notes:
-    - Never raises and writes nothing: a spec document whose attachments the spec catalog cannot place gets the
-      flat placement, with one log line naming the reason among the placement's notes.
+    - Writes nothing: a spec document whose attachments the spec catalog cannot place gets the flat placement, with
+      one log line naming the reason among the placement's notes.
 
   Args:
     document: The review document this job targets.
@@ -1137,18 +1329,59 @@ def _place_attachments(document: Path, body: str, names: list[str], jdir: Path) 
     For a spec document, the places the spec catalog gives the attachments and the body it rewrote; for any other
     document, each attachment flat in the document's folder under its own name and the body with every
     `result/<file>` link rewritten to `<file>`; with the log lines about the links and the placement, which the
-    landing reports when it uses the placement.
+    landing reports when it uses the placement. A returned part of the document keeps the place it lies at. The
+    placement also names the parts among the files, the parts to settle although the writer did not return them, and
+    the parts the document lists that still have no file.
+
+  Raises:
+    PayloadError: When a returned file fits two parts of the document or belongs to another document.
+    OSError: When a returned file or a part cannot be read.
   """
 
   # Domain(review.dispatch):
   # # A spec document's attachments sit where the spec catalog puts them
   # An attachment a writer returns with a spec catalog document is placed the way the catalog's own landing
-  # places it: a non-markdown file in a folder named after the document, a test report's file in the folder of
-  # the build entry that links it, a markdown file beside the document; the document's links point at those
-  # places. Any other document keeps its attachments beside it under their own names. When the catalog cannot be
-  # reached or gives no usable answer, the attachments of that job land beside the document, so a lost placement
-  # never loses the round's work, and the log says why.
+  # places it. The document is the note of a folder of its own by then, and its attachments lie in that folder: a
+  # test report's file that is not markdown in the folder of the build entry that links it, any other right beside
+  # the document; the document's links point at those places. Any other document keeps its attachments beside it
+  # under their own names. When the catalog cannot be reached or gives no usable answer, the attachments of that job
+  # land beside the document, so a lost placement never loses the round's work, and the log says why.
 
+  # a part of the document lies where it lies, and only the rest is placed as attachments
+  listed = _part_landing.list_new(document, body)
+  known = {
+      **{ PurePosixPath(place).name: place for place in listed if PurePosixPath(place).name in names },
+      **_part_landing.find_places(document, names, jdir / _RESULT_DIR),
+  }
+  others = [ name for name in names if name not in known ]
+  body = _part_landing.fix_links(body, PurePosixPath(), known)
+  placed = _place_others(document, body, others, jdir)
+
+  # a further markdown file of a document that is the note of its own folder is a new part of it
+  parts = frozenset(known) | (
+      { name for name in others if name.endswith(Path(document.name).suffix) }
+      if document.stem == document.parent.name and _spec_doc.is_typed_document(document) else frozenset()
+  )
+  return placed._replace(
+      places = { **placed.places, **known }, parts = parts,
+      answered = tuple(_part_landing.list_answered(document, known.values())),
+      created = { place: title for place, title in listed.items() if PurePosixPath(place).name not in names },
+  )
+
+
+def _place_others(document: Path, body: str, names: list[str], jdir: Path) -> _Placement:
+  """
+  Decide where the returned files that are no known parts of the document land.
+
+  Args:
+    document: The review document this job targets.
+    body: The document body the writer returned.
+    names: The names of those files.
+    jdir: Job-bundle directory, named in each log line.
+
+  Returns:
+    The placement of those files and the body with its links to them rewritten.
+  """
   # guard: a document that is not a spec document, or a job without attachments, keeps the flat placement
   if not names or not _is_spec_document(document):
     return _Placement({ name: name for name in names }, *_fix_attachment_links(body, names, jdir))
@@ -1224,7 +1457,7 @@ def _fix_attachment_links(body: str, names: list[str], jdir: Path) -> tuple[str,
     return f"{match.group(_GROUP_OPEN)}{name}"
 
   # rewrite every result/ link in one pass, then report the two mismatch directions
-  out = _RESULT_LINK_RE.sub(_neighbour, body)
+  out = _part_landing.RESULT_LINK_RE.sub(_neighbour, body)
 
   # an attachment nobody references is still landed — the operator is told, the job is not failed
   for name in sorted(delivered - linked):
@@ -1247,24 +1480,25 @@ def _build_agent_body(
 
   Returns:
     An `(agent_body, phase, owned_owner, places)` tuple — the first three ready to pass
-    into `reapply.reapply`, the fourth each attachment name this response delivered mapped to its
+    into `reapply.reapply`, the fourth each returned file name this response delivered mapped to its
     place relative to the document's folder, resolved once here so the caller never re-reads the
     array. `mode == "main"` yields a main-writer's full document body — every `result/<file>` link
     already rewritten to the place its attachment takes — with `owned_owner` `None`; any
     other mode (`"validation"` / `"terminal"`) yields the body wrapped in the owned section's
-    heading and ownership tag, with `owned_owner` identifying that section and no
-    attachments.
+    heading and ownership tag, with `owned_owner` identifying that section, and only returned
+    parts of the document among the files.
 
   Raises:
     PayloadError: When any `result` entry — the document's own included — resolves to anything
-      but a plain deliverable file inside the bundle that is safe to land at its place.
+      but a plain deliverable file inside the bundle that is safe to land at its place, or a returned
+      file fits two parts of the document or belongs to another document.
     OSError: When a result file cannot be read, or an attachment's folder exists and cannot be listed.
   """
   result_body = _read_result_body(jdir, response, document)
-  names = _attachment_names(request, response, jdir)
 
   # a main-writer payload is the full document body, no owned section
   if request.get(JobKey.MODE) == Phase.MAIN:
+    names = _attachment_names(request, response, jdir, document)
     placed = placement if placement is not None else _place_attachments(document, result_body, names, jdir)
 
     # the placement's log lines are reported once, by the landing that uses it
@@ -1276,15 +1510,113 @@ def _build_agent_body(
       _require_entry_lands(jdir / _RESULT_DIR / name, document.parent / place, document)
     return placed.body, Phase.MAIN, None, placed.places
 
+  # Domain(review.dispatch):
+  # # A section writer may write only in the parts beside its section
+  # A writer of one section returns that section, and it may also return text for parts of a split document, which
+  # lands under the same section in each of those parts. Only files that are already parts of the document are taken
+  # from it. Attachments and new files are dropped, since only the main writer may add files to the document.
+
+  # a section writer's text for a part goes under its own section there, and each file must be a plain one
+  places = placement.places if placement is not None else _part_landing.find_places(
+      document, _attachment_names(request, response, jdir, document), jdir / _RESULT_DIR)
+  for name, place in places.items():
+    _require_entry_lands(jdir / _RESULT_DIR / name, document.parent / place, document)
+
   # wrap the response body in the owned section's heading and ownership tag, per _reassemble_section
+  head, owner, _position = _build_section_head(request)
+  stripped = result_body.strip("\n")
+  return f"{head}\n{stripped}\n" if stripped else head, Phase.SECTION, owner, places
+
+
+def _build_section_head(request: dict) -> tuple[str, tuple[str, str], str | None]:
+  """
+  Build the heading and the ownership tag of a section writer's section.
+
+  Args:
+    request: Parsed `request.json` contents.
+
+  Returns:
+    The two lines, the expert and section that own them, and the section's position when the request names one.
+  """
   section_id = request[JobKey.SECTION_ID]
   flat_expert = _parser.flatten_expert_name(request[JobKey.EXPERT])
-  owner = (flat_expert, section_id)
   title = request.get(JobKey.SECTION) or section_id.replace("_", " ").capitalize()
-  owner_tag = f"{Tag.EXPERT_PREFIX}{flat_expert}/{section_id}"
-  stripped = result_body.strip("\n")
-  agent_body = f"# {title}\n{owner_tag}\n\n{stripped}\n" if stripped else f"# {title}\n{owner_tag}\n"
-  return agent_body, Phase.SECTION, owner, {}
+  return (
+      f"# {title}\n{Tag.EXPERT_PREFIX}{flat_expert}/{section_id}\n", ( flat_expert, section_id ),
+      request.get(JobKey.POSITION),
+  )
+
+
+def _read_payloads(
+    jdir: Path, request: dict, document: Path, places: dict[str, str], placement: _Placement | None, stale: set[str],
+    deleted: Mapping[str, str],
+) -> dict[str, bytes]:
+  """
+  Read what a job writes beside the document.
+
+  Args:
+    jdir: Job-bundle directory.
+    request: Parsed `request.json` contents.
+    document: The review document.
+    places: The place of each returned file, relative to the document's folder.
+    placement: The placement decided for the job, or `None` when none was.
+    stale: The places of the parts that keep the operator's text.
+    deleted: The parts the operator deleted, by file name; none of them comes back.
+
+  Returns:
+    The bytes of each file to write by its place; a part the answer leaves as it is has bytes only when it takes the
+    mark of a changed part.
+
+  Raises:
+    OSError: When a file cannot be read, or the job brings files and its bundle could not be read when their places
+      were decided.
+  """
+  # guard: without a placement nothing tells a part from an attachment, and a part must not be overwritten
+  if places and placement is None:
+    raise OSError(f"where the files of {jdir.name} belong could not be read before the landing")
+  parts = frozenset() if placement is None else placement.parts
+  answered = () if placement is None else placement.answered
+  has_section = request.get(JobKey.MODE) != Phase.MAIN and bool(parts or answered)
+  section = _build_section_head(request) if has_section else None
+  written: dict[str, bytes] = {}
+
+  # an attachment is copied, and a part is grafted onto the part as it stands
+  for name, place in places.items():
+    source = jdir / _RESULT_DIR / name
+
+    # guard: a part the operator took away meanwhile stays away
+    if name in parts and _parts.fold_name(name) in deleted:
+      continue
+    if name not in parts:
+      written[place] = source.read_bytes()
+    elif place not in stale and (content := _part_landing.compose(
+        document, place, source, places = places, section = section)) is not None:
+      written[place] = content
+
+  # a question answered in a part the writer left alone is folded with the round, as it is in the document, and a
+  # section writer's earlier text there makes way for its new answer, which has none for that part
+  for place in answered:
+    if place not in stale and (content := _part_landing.compose(
+        document, place, None, places = places, section = section)) is not None:
+      written[place] = content
+
+  # a part the author listed and did not write gets its file
+  for place, title in ({} if placement is None else placement.created).items():
+    if _parts.fold_name(PurePosixPath(place).name) not in deleted:
+      written[place] = _part_landing.build_new(document, title)
+
+  # Domain(review.jobs):
+  # # A part the author had to answer counts as changed
+  # A part whose text the author was handed holds something the author had to answer. Once the answer has landed, the
+  # part counts as changed in this review even when the author left it as it was, so whoever judges the result reads
+  # it too.
+
+  # a handed part the answer left alone is shown as changed all the same
+  for place in () if placement is None else placement.handed:
+    if place not in stale and place not in written and (
+        content := _part_landing.mark_handed(document, place)) is not None:
+      written[place] = content
+  return written
 
 
 def _apply_one_job(
@@ -1304,7 +1636,7 @@ def _apply_one_job(
     placement: The placement already decided for this job's attachments, or `None` to decide it here.
 
   Returns:
-    A `(document_text, places)` tuple — the updated document text and each attachment name the
+    A `(document_text, places)` tuple — the updated document text and each returned file name the
     response delivered mapped to its place relative to the document's folder — or `None` when
     the response's outcome is not `edited`, carries no `result`, or the payload is otherwise
     malformed (an entry that is not a plain filename, one the bundle never wrote or symlinked,
@@ -1329,40 +1661,14 @@ def _apply_one_job(
   # attachment entry yields nothing to apply either, and the caller retires the job the same way;
   # a result file that cannot be read right now is no verdict on the job, so that error goes up
   try:
-    agent_body, phase, owner, attachments = _build_agent_body(jdir, request, response, document, placement)
+    agent_body, _phase, owner, attachments = _build_agent_body(jdir, request, response, document, placement)
   except (KeyError, PayloadError):
     return None
 
-  # the payload's fenced blocks take the document's ending now, since the write-back conversion
-  # never reaches inside a fence; every other line stays LF through the whole pipeline
-  agent_body = _atomic_io.to_fence_ending(agent_body, ending)
-
-  # a fence the agent left open would swallow every operator section grafted after the payload
-  agent_body = _parser.close_open_fence(agent_body, ending)
-  section_layout = (
-      {owner: request[JobKey.POSITION]} if owner is not None and JobKey.POSITION in request else None
-  )
-
-  # graft the response onto the operator's current document via the existing reapply pipeline
-  reapply_result = _reapply.reapply(
-      operator_text = text,
-      agent_body = agent_body,
-      phase = phase,
-      agent_frontmatter_overlay = {},
-      owned_owner = owner,
-      section_layout = section_layout,
-  )
-
-  # an answered question or decision-candidate is a settled decision the round just folded —
-  # the callout must not survive it, or the next wake reads the same tick as fresh operator
-  # input and reopens forever, and finalize refuses a document still carrying the candidate
-  _landed_meta, landed_body = _fm.parse(reapply_result.text)
-  stripped_body = _body.strip_answered_questions(landed_body)
-
-  # nothing answered in this round — the landed text is already final
-  if stripped_body == landed_body:
-    return reapply_result.text, attachments
-  return reapply_result.text[:len(reapply_result.text) - len(landed_body)] + stripped_body, attachments
+  # the answer goes into the operator's current document the way it goes into a part of it
+  return _part_landing.graft(
+      text, agent_body, ending = ending, owner = owner, position = request.get(JobKey.POSITION),
+  ), attachments
 
 
 # ------------------------------------------------------------- consume (§1c)
@@ -1458,18 +1764,36 @@ def _folder_in_repo(repo: Path, file_path: Path) -> Path:
   return folder.relative_to(repo)
 
 
-def _read_placements(candidates: list[Path], document: Path) -> dict[Path, _Placement]:
+def _list_handed(repo: Path, document: Path, request: dict) -> tuple[str, ...]:
   """
-  Decide, before anything is written, where the attachments of every main writer's completed edit land.
+  List the parts whose text a job was handed.
 
   Args:
+    repo: Absolute path to the repository root.
+    document: The review document.
+    request: Parsed `request.json` contents.
+
+  Returns:
+    Their places relative to the document's folder; a part that is gone or lies outside that folder is left out.
+  """
+  named = { entry.get(JobKey.PATH) for entry in request.get(JobKey.PARTS) or () if entry.get(JobKey.SOURCE) }
+  return tuple(part.relative_to(document.parent).as_posix() for part in _parts.list_parts(document)
+               if part.relative_to(repo).as_posix() in named)
+
+
+def _read_placements(repo: Path, candidates: list[Path], document: Path) -> dict[Path, _Placement]:
+  """
+  Decide, before anything is written, where the files that finished writers' jobs bring land.
+
+  Args:
+    repo: Absolute path to the repository root.
     candidates: The job bundles about to be landed.
     document: The review document the jobs target.
 
   Returns:
-    Each main writer's completed edit whose bundle reads mapped to the placement of its attachments. A bundle
-    whose files cannot be read, or whose entries name no plain file, has no entry, and each such job is judged by
-    the landing itself.
+    Each writer's completed edit, and each main writer's empty answer to parts it was handed, mapped to the
+    placement of its files. A bundle whose files cannot be read, or whose entries name no plain file, has no entry,
+    and each such job is judged by the landing itself.
   """
   placements: dict[Path, _Placement] = {}
 
@@ -1479,15 +1803,32 @@ def _read_placements(candidates: list[Path], document: Path) -> dict[Path, _Plac
       request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
       response = json.loads((jdir / JobFile.RESPONSE).read_text(encoding = "utf-8"))
 
-      # guard: only a main writer's completed edit carries attachments
-      if response.get(JobKey.OUTCOME) != Outcome.EDITED or request.get(JobKey.MODE) != Phase.MAIN:
+      # the parts the author was given as text
+      handed = _list_handed(repo, document, request) if request.get(JobKey.MODE) == Phase.MAIN else ()
+
+      # an author that changed nothing has answered the parts it was handed all the same
+      if handed and response.get(JobKey.OUTCOME) == Outcome.EMPTY:
+        placements[jdir] = _Placement({}, "", "", handed = handed)
+
+      # guard: only a completed edit carries further files
+      if response.get(JobKey.OUTCOME) != Outcome.EDITED:
         continue
-      names = _attachment_names(request, response, jdir)
+      names = _attachment_names(request, response, jdir, document)
+
+      # a section writer brings nothing but its section in the document's parts
+      if request.get(JobKey.MODE) != Phase.MAIN:
+        places = _part_landing.find_places(document, names, jdir / _RESULT_DIR)
+        tag = _build_section_head(request)[0].splitlines()[1]
+        placements[jdir] = _Placement(
+            places, "", "", frozenset(places),
+            tuple(_part_landing.list_owned(document, tag, places.values())),
+        )
+        continue
       body = _read_result_body(jdir, response, document)
+      placements[jdir] = _place_attachments(document, body, names, jdir)._replace(handed = handed)
     # waiver: a bundle's own files are untrusted data — whatever their content raises is the landing's to judge
     except Exception:  # pylint: disable=broad-exception-caught
       continue
-    placements[jdir] = _place_attachments(document, body, names, jdir)
   return placements
 
 
@@ -1495,19 +1836,19 @@ def _read_attachment_states(
     repo: Path, rel_folder: Path, placements: dict[Path, _Placement],
 ) -> tuple[set[str], set[str], set[str]]:
   """
-  Ask git, before anything is written, about every file an attachment of the jobs may replace, and name the paths
+  Ask git, before anything is written, about every file the jobs may replace beside the document, and name the paths
   asked about.
 
   Args:
     repo: Absolute path to the repository root.
-    rel_folder: The document's folder relative to the repository root; the attachments land in or under it.
-    placements: The placement of every main writer's completed edit that could be read ahead of the landing.
+    rel_folder: The document's folder relative to the repository root; the files land in or under it.
+    placements: The placement of every job that could be read ahead of the landing.
 
   Returns:
     Three sets: the repo-relative paths git cannot give back as they lie (untracked, ignored, modified, staged or
-    deleted); the places (relative to the document's folder) of the attachments that are tracked, unmodified files
-    right now; and every repo-relative attachment path git was asked about. An attachment whose path is in the first
-    set or whose place is in the second is a file git knows; any other asked-about path is a new file. A job without
+    deleted); the places (relative to the document's folder) of the files that are tracked, unmodified files
+    right now; and every repo-relative path git was asked about. A file whose path is in the first set or whose
+    place is in the second is a file git knows; any other asked-about path is a new file. A job without
     a placement adds no path, so it is held back by the landing.
 
   Raises:
@@ -1516,7 +1857,8 @@ def _read_attachment_states(
   # every place of every placed job, by the repo-relative path git is asked about
   paths = {
       (rel_folder / place).as_posix(): place
-      for placement in placements.values() for place in placement.places.values()
+      for placement in placements.values()
+      for place in ( *placement.places.values(), *placement.answered, *placement.created, *placement.handed )
   }
 
   # guard: a batch that puts nothing beside the document asks git nothing
@@ -1653,10 +1995,17 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
   Nothing is stored between calls.
 
   An attachment of a spec catalog document (its frontmatter carries `spec_role`) lands where the spec catalog
-  places it, which may be a folder under the document's folder, and the document's links point there; an undo also
-  removes the folders the landing created once they are empty again. When the placement cannot be had, that job's
-  attachments land beside the document, with one stderr line. Wherever an attachment is said below to sit beside
-  the document, it sits at that place.
+  places it inside the document's own folder, and the document's links point there. A job that brings attachments to
+  a spec document that is still a lone file is held back while the spec catalog can be reached: nothing of it is
+  written, it stays finished and unconsumed, one stderr line names it, and the next sweep gives the document its
+  folder and lands the job. An undo also removes the folders the landing created once they are empty again. When the
+  placement cannot be had, that job's attachments land beside the document, with one stderr line. Wherever an
+  attachment is said below to sit beside the document, it sits at that place.
+
+  A returned file that is a part of the document is grafted onto that part as it stands and marked as changed, and
+  what is said below of an attachment's file holds for a part's file too. A part the operator changed or deleted
+  after a main writer was asked keeps the operator's state: what that writer returned for it is left out. A main
+  writer's reason for keeping the document above its size limit lands with its edit.
 
   A consume of an applied job that core refuses raises `JobConsumeError` out of the call. The jobs before it stay
   applied and consumed, the document is rewritten to the text holding exactly their results, and the attachments of
@@ -1786,12 +2135,17 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
       be committed. The attachments of those jobs stay beside the document so its links to them hold, stderr names
       the jobs, and a later pass may apply them a second time.
     - A main writer's finished job does not land when the document's `dispatch_sha` marker is set and a later commit
-      on the document has an author outside the review system: nothing of it is written, it is consumed, and its
-      `failed` entry carries `stale: true`. With the marker absent, or with only system commits after it, the job
-      lands as any other; jobs of every other mode are not judged by the marker, and a batch holding none of a
-      main writer's jobs is never refused on its account. With such a job in the batch, job markers that cannot
-      be read refuse the call with `ValueError`, and so do, with the marker set, settings or a history that cannot
-      be read: nothing is written and no job is consumed. The marker is only read: a landing never clears it.
+      on the document, not marked `Lazy-Watch: skip`, has an author outside the review system: nothing of it is
+      written, it is consumed, and its `failed` entry carries `stale: true`. An answer that returns parts of the
+      document lands them, and only its text for the document itself, the parts that text alone lists included, is
+      left out. With the marker absent, or with only system and bookkeeping commits after it, the job lands as any
+      other; jobs of every other mode are not judged by the marker, and a batch holding none of a main writer's jobs
+      is never refused on its account. With such a job in the batch, job markers that cannot be read refuse the call
+      with `ValueError`, and so do, with the marker set, settings or a history that cannot be read: nothing is
+      written and no job is consumed. The marker is only read: a landing never clears it.
+    - When a main writer's answer was taken in or retired as stale, the summary names under `stale_parts` every file
+      of the document that somebody outside the review system committed to after the dispatch, a deleted part
+      included, whether or not the answer brought it.
 
   Args:
     repo: Absolute path to the repository root.
@@ -1812,11 +2166,17 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
     not be put back, the summary also carries an `"unfinished"` key listing them as `<expert>/<job id>`, and omits
     it otherwise; a caller must not commit a landing whose summary carries it. The document is left untouched
     when `N` is `0`. A returned summary never carries `"unconsumed"`; that key rides only on
-    `JobConsumeError.summary`, as stated under `Raises`.
+    `JobConsumeError.summary`, as stated under `Raises`. When files the operator changed after a main writer was
+    asked are named for its answer, the summary carries `"stale_parts"` with their repo-relative paths. When a
+    landed main writer's edit left a file above its size limit that its request did not name, the summary carries
+    `"oversize"` with one record per such file.
 
   Raises:
     OSError: When the document cannot be read, or when the marker sidecar or the document cannot be written; the
-      attachments this call put beside the document were undone and no job was consumed.
+      attachments this call put beside the document were undone and no job was consumed. Also when the landed
+      document cannot be read for its size, after the jobs are consumed.
+    ParseError: When the landed document, read for its size after the jobs are consumed, has an opening frontmatter
+      fence with no matching closing fence.
     JobConsumeError: When core refuses a consume or cannot be reached for it; its `summary` says what landed,
       carries `"unfinished"` when an attachment of the jobs taken out could not be put back (such a landing is
       not to be committed), and the results of the unconsumed jobs were taken out again. When
@@ -1877,7 +2237,9 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
   # where each main writer's attachments land is decided once, before anything is written; git is then asked
   # once which files an attachment may replace it can give back, and each job is judged by the answer for its own
   # attachments
-  placements = _read_placements(candidates, file_path)
+  is_waiting = _is_lone_spec_document(file_path) and _find_specs_cli(file_path) is not None
+  held = { jdir for jdir in candidates if is_waiting and _brings_attachments(jdir) }
+  placements = _read_placements(repo, [ jdir for jdir in candidates if jdir not in held ], file_path)
   dirty, tracked, asked = _read_attachment_states(repo, rel_folder, placements)
 
   # the document text accumulates payloads across the batch; `steps` keeps, per applied job in order, what
@@ -1906,33 +2268,54 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
 
   # the verdicts the applied validators gave, by section: whether each asked for its own document to be fixed
   source_verdicts: dict[str, bool] = {}
+  returned_request: tuple[dict, list[str]] | None = None
 
   # Contract:
   # A main writer's finished job (outcome `edited` or `empty`) MUST NOT land when the document's `dispatch_sha`
-  # marker is set and a commit newer than it on the document has an author outside the review system: nothing of
-  # the job is written, it is consumed, and its `failed` entry carries `stale: true`. With the marker absent, or
-  # with only system commits after it, the job lands as any other. Jobs of every other mode are not judged by the
-  # marker, and a batch holding none of a main writer's jobs is never refused on its account. With such a job in
-  # the batch, job markers that cannot be read refuse the whole call with `ValueError`, and so do, with the marker
-  # set, settings or a history that cannot be read: nothing is written and no job is consumed. The marker is only
-  # read: a landing NEVER clears it.
+  # marker is set and a commit newer than it on the document has an author outside the review system and carries no
+  # `Lazy-Watch: skip` trailer: nothing of the job is written, it is consumed, and its `failed` entry carries
+  # `stale: true`. The one exception is an answer that returns parts of the document: its files land, but for the
+  # parts named under `stale_parts`, and its text for the document itself, the parts that text alone lists
+  # included, is left out. With the marker absent, or with only system and bookkeeping commits after it, the job
+  # lands as any other. Jobs of every other mode are not judged by the marker, and a batch holding none of a main
+  # writer's jobs is never refused on its account. With such a job in the batch, job markers that cannot be read
+  # refuse the whole call with `ValueError`, and so do, with the marker set, settings or a history that cannot be
+  # read: nothing is written and no job is consumed. The marker is only read: a landing NEVER clears it.
 
   # Domain(review.jobs):
   # # The operator wins over a main writer's answer written before the operator spoke
   # A main writer replaces the whole document with its answer. When the operator changed the document after that
   # writer was asked and before its answer came back, the answer was written without the operator's change and
-  # would erase it. Such an answer is thrown away: nothing of it reaches the document, the job is closed so it
-  # cannot come back, and the review is told the answer was stale so the writer is asked again on the document as
-  # it now stands. Changes the review system made itself in between do not make an answer stale. A writer asked
-  # before this safeguard existed carries no remembered revision, and its answer lands as it always did. Writers of
-  # a single section are not judged this way, because their answers replace only their own section.
+  # would erase it. So the answer's text for the document is thrown away. An answer that brings no parts of a split
+  # document is thrown away whole and its job is closed so it cannot come back. An answer that does bring parts still
+  # lands them, and only the document's own text is left out. Either way the review is told the answer was stale, so
+  # the writer is asked again on the document as it now stands. Changes the review system made itself in between do
+  # not make an answer stale, and neither does bookkeeping another system did, such as the document's move into a
+  # folder of its own. A writer asked before this safeguard existed carries no remembered revision, and its answer
+  # lands as it always did. Writers of a single section are not judged this way, because their answers replace only
+  # their own section.
 
   # only a batch holding a main writer's job is judged by the dispatch commit; a request that cannot be read
   # names no mode here and is judged where its job is opened
   has_main = _has_main_job(candidates)
 
   # whether the operator overtook the main writer is asked once, before any job, so a refusal stops the whole call
-  is_overtaken = has_main and _query_operator_overtook(repo, file_path, _read_dispatch_sha(repo, file_path))
+  is_overtaken = has_main and _query_operator_overtook(
+      repo, file_path, _read_dispatch_marker(repo, file_path, JobMarker.DISPATCH_SHA))
+  dispatch_head = _read_dispatch_marker(repo, file_path, JobMarker.DISPATCH_HEAD) if has_main else None
+  stale = _part_landing.list_stale(repo, file_path, dispatch_head) if has_main else set()
+  deleted = _part_landing.find_deleted(repo, file_path, dispatch_head) if has_main else {}
+
+  # Contract:
+  # When a main writer's answer was taken in or retired as stale, the summary names under `stale_parts` every file
+  # of the document that somebody outside the review system committed to after the dispatch, and every part that
+  # was deleted since, whether or not the answer brought it. The writer has to be asked again before the document
+  # is approved.
+
+  # the files the operator changed after the author was asked, named once an answer of the author is met
+  overtaken = sorted({ *stale, *deleted.values(), *([ file_path.name ] if is_overtaken else []) })
+  left_out: list[str] = []
+  is_answered = False
 
   # Contract:
   # A DONE job with `outcome == "empty"` is consumed and counted with the document left
@@ -2015,8 +2398,16 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
       is_consumable = response.get(JobKey.OUTCOME) in (Outcome.EDITED, Outcome.EMPTY)
       is_main_job = is_consumable and request.get(JobKey.MODE) == Phase.MAIN
 
-      # guard: a main writer's answer the operator overtook lands nothing and is retired as stale
-      if is_overtaken and is_main_job:
+      # guard: a main writer's answer the operator overtook lands nothing and is retired as stale; one that also
+      # brings parts of the document loses only the document's own text
+      placement = placements.get(jdir)
+      is_text_stale = is_overtaken and is_main_job
+
+      # a list of parts that is thrown away with the text makes no part
+      if is_text_stale and placement is not None:
+        placement = placement._replace(created = {})
+      left_out = overtaken if is_main_job else left_out
+      if is_text_stale and not (placement is not None and placement.parts):
         sys.stderr.write(f"collect-job: {jdir}: {_STALE_REASON}\n")
         failed.append(( jdir, _STALE_REASON ))
         continue
@@ -2051,20 +2442,39 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
             response.get(JobKey.VALIDATION_VERDICT) == ValidationVerdictKind.FIX_SOURCE,
         )
 
-      # an `empty` writer finished with nothing to change — count it for consumption as-is
-      if response.get(JobKey.OUTCOME) == Outcome.EMPTY:
+      # an `empty` writer finished with nothing to change — count it for consumption as-is, unless the parts it was
+      # handed still have to be marked
+      is_empty = response.get(JobKey.OUTCOME) == Outcome.EMPTY
+      if is_empty and placement is None:
+        is_answered = is_answered or is_main_job
         steps.append(_Step(jdir, text, {}, [], []))
         verdict = job_verdict or verdict
         source_verdicts.update([ job_source ] if job_source else [])
         continue
-      outcome_applied = _apply_one_job(text, jdir, request, response, file_path, ending, placements.get(jdir))
+
+      # Contract:
+      # A main writer's completed edit that brings attachments to a spec document still lying as a lone file is held
+      # back while the spec catalog's CLI resolves: NOTHING of it is written, it is NOT consumed and NOT named under
+      # `failed`, and one stderr line names it. The next sweep gives the document its folder and hands the job over
+      # again. When the CLI does not resolve, the job lands with its attachments beside the document.
+
+      # guard: a lone document takes its folder before its first attachments land, and only the sweep moves it
+      if jdir in held:
+        sys.stderr.write(f"collect-job: {jdir}: {_LONE_DOCUMENT_REASON}\n")
+        continue
+      outcome_applied = ( text, {} ) if is_empty \
+          else _apply_one_job(text, jdir, request, response, file_path, ending, placement)
+
+      # a main writer that could not shorten the document says why, and the reason lands with the edit
+      if outcome_applied and is_main_job and not is_empty and not is_text_stale and _SIZE_WAIVER in response:
+        outcome_applied = ( _add_waiver(file_path, outcome_applied[0], response), outcome_applied[1] )
 
       # the attachments are read here, inside the boundary, by the place each takes: one that cannot be read right
       # now leaves the job queued like any other unreadable bundle file
-      payloads = {
-          place: (jdir / _RESULT_DIR / name).read_bytes()
-          for name, place in (outcome_applied[1] if outcome_applied else {}).items()
-      }
+      payloads = _read_payloads(
+          jdir, request, file_path, outcome_applied[1] if outcome_applied else {}, placement,
+          stale if is_main_job else set(), deleted if is_main_job else {},
+      )
     except OSError as error:
 
       # Contract:
@@ -2158,14 +2568,17 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
     # held before this job, and what the job wrote beside it, is kept so the job can be taken out again
     landed = [ (rel_folder / place).as_posix() for place in payloads ]
     steps.append(_Step(jdir, text, payloads, landed, created))
-    text = outcome_applied[0]
+    text = text if is_text_stale else outcome_applied[0]
+    is_answered = is_answered or is_main_job
+    returned_request = ( request, landed ) if is_main_job and not is_empty else returned_request
     verdict = job_verdict or verdict
     source_verdicts.update([ job_source ] if job_source else [])
 
   # nothing landed — the document stays exactly as found, and the unappliable jobs are retired:
   # left unconsumed they would be counted as finished work by every later sweep
   if not steps:
-    return _retire_failed(repo, failed, consumed = 0, landed = [], unfinished = unfinished)
+    return { **_retire_failed(repo, failed, consumed = 0, landed = [], unfinished = unfinished),
+             **_name_stale(rel_folder, left_out) }
 
   # the LF result takes the document's own line ending once, just before it is written
   text = _atomic_io.restore_ending(text, ending)
@@ -2251,6 +2664,10 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
     # verdict is keyed by the document's repository root, so a document in another, nested checkout gets it its own
     # write
     markers: dict[str, str | None] = { JobMarker.ACTIVE_JOB: None }
+
+    # what the author was handed is answered now
+    if is_answered:
+      markers[JobMarker.EDITED_PARTS] = None
     verdict_repo = _finalize.query_repo_root_for(file_path)
     verdicts = _cycle_verdict_markers(verdict_repo, file_path, verdict, source_verdicts)
     if verdict_repo.resolve() == repo.resolve():
@@ -2337,6 +2754,7 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
       left = [ _job_ref(later.jdir) for later in steps[index:] ]
 
       # results that could not be taken out are named for the caller, which must not commit the document
+      error.summary.update(_name_stale(rel_folder, left_out))
       if not _take_out(file_path, steps[index:], kept_text):
         error.summary[_UNCONSUMED] = left
 
@@ -2351,7 +2769,49 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
       raise
     consumed += 1
   all_landed = [ path for step in steps for path in step.landed ]
-  return _retire_failed(repo, failed, consumed = consumed, landed = all_landed, unfinished = unfinished)
+  oversize = _size_gate.find_returned(file_path, *returned_request) if returned_request is not None else []
+  return {
+      **_retire_failed(repo, failed, consumed = consumed, landed = all_landed, unfinished = unfinished),
+      **_name_stale(rel_folder, left_out),
+      **({ _size_gate.OVERSIZE: oversize } if oversize else {}),
+  }
+
+
+def _add_waiver(document: Path, text: str, response: Mapping) -> str:
+  """
+  Put a main writer's reason for keeping the document above its size limit into the document's new text.
+
+  Args:
+    document: The document.
+    text: The text the writer's edit lands as.
+    response: The writer's answer.
+
+  Returns:
+    The text with the reason, or the same text when the reason is unusable or the document takes none, which stderr
+    says.
+  """
+  reason = response.get(_SIZE_WAIVER)
+
+  # guard: a reason is a line of text
+  if not isinstance(reason, str) or not reason.strip():
+    sys.stderr.write(f"collect-job: {document}: `{_SIZE_WAIVER}` is no reason, the edit lands without it\n")
+    return text
+  return _size_gate.add_waiver(document, text, reason)
+
+
+def _name_stale(rel_folder: Path, left_out: list[str]) -> dict:
+  """
+  Name the files the operator changed after the writer was asked.
+
+  Args:
+    rel_folder: The document's folder relative to the repository root.
+    left_out: The places of those files relative to that folder.
+
+  Returns:
+    The summary key with their repo-relative paths; empty when there are none.
+  """
+  paths = sorted({ (rel_folder / place).as_posix() for place in left_out })
+  return { _STALE_PARTS: paths } if paths else {}
 
 
 def _summarize(consumed: int, landed: list[str], failures: list[dict], unfinished: list[str]) -> dict:
@@ -2687,6 +3147,11 @@ def collect_tick(repo: Path) -> dict:
       finished, died or been cancelled dispatches them, unless a `collect-job` in the coordinator's wake has landed
       them first. A document whose job-marker sidecar cannot be read at that check is named in `error`, with no wake
       raised and no coordinator dispatched.
+    - A spec document that is still a lone file and whose finished work brings its first attachments takes its own
+      folder before the work is handed on, and every later step of the sweep uses its new path. A document the spec
+      catalog refuses to move, or whose move fails, is logged to stderr and named in `error`: its jobs stay finished,
+      no wake is raised and no coordinator is dispatched, and a later sweep tries again. When the spec catalog's CLI
+      cannot be resolved, the document stays a lone file and the work is handed on as it is.
     - A document whose dispatch raises is logged to stderr and named in the summary's `error`. The failed dispatch
       consumes no job: every finished job the sweep did not land stays finished, so a future sweep meets the
       document again, and the `job-done` wake raised before the dispatch stays raised. One failing target never
@@ -3058,8 +3523,12 @@ def collect_tick(repo: Path) -> dict:
   dispatched = 0
   continued = 0
   failed: list[str] = []
-  for doc, job_dirs in sorted(targets.items()):
+  handled: set[Path] = set(targets)
+  for named, job_dirs in sorted(targets.items()):
+    doc = named
     try:
+      # markers a cut-short sweep left under the path the document had before its folder are carried over first
+      _heal_markers(repo, doc)
 
       # Contract:
       # A document whose coordinator job is still live NEVER gets a wake raised and NEVER gets a coordinator
@@ -3086,6 +3555,16 @@ def collect_tick(repo: Path) -> dict:
       # and the finished jobs wait for the sweep after it is done or for a landing in its wake
       if _coordinator_dispatch.query_live_coordinator(repo, doc):
         continue
+
+      # Contract:
+      # A spec document that is still a lone file and whose finished work brings its first attachments is turned
+      # into the note of its own folder before the work is handed on, and its job markers follow it. When the spec
+      # catalog refuses or fails, the document is named in `error`, its jobs stay finished, no wake is raised and no
+      # coordinator is dispatched. When its CLI cannot be resolved, the document stays a lone file.
+
+      # the document takes its folder before anything of the finished work is taken in
+      doc = _settle_document(repo, doc, job_dirs)
+      handled.add(doc)
 
       # Contract:
       # A document whose next move the continuation made itself is counted in `continued`: no wake is raised for it
@@ -3175,7 +3654,25 @@ def collect_tick(repo: Path) -> dict:
   # sound again.
 
   # the corrupt marker store is set aside only after the sweep, so a bundle addressed through it was named above
-  return _finish_pass(repo, summary, handled = targets.keys())
+  return _finish_pass(repo, summary, handled = handled)
+
+
+def _heal_markers(repo: Path, doc: Path) -> None:
+  """
+  Carry over the job markers still recorded under the path a document had as a lone file.
+
+  Args:
+    repo: Absolute path to the repository root.
+    doc: The review document.
+
+  Raises:
+    OSError: When the marker store cannot be read, is no store, or cannot be written.
+  """
+  # guard: only a document that is its own folder's note, with no file left at the lone path, had another path
+  lone = doc.parent.parent / doc.name
+  if doc.stem != doc.parent.name or lone.exists() or not _spec_doc.is_typed_document(doc):
+    return
+  _job_markers.move_row(repo, lone, doc)
 
 
 def _finish_pass(

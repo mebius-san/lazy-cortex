@@ -151,7 +151,7 @@
     {
       "type": "table",
       "title": "Daemons ($period)",
-      "description": "One row per runtime daemon: liveness, halt state (LIMIT marks a daemon halted by a rate limit or deferring its queue until the closed window reopens), the expert queue standing on disk right now (queued + active jobs across every expert of that repo), problem jobs now, errors and tokens over the selected period. Cost is an estimate: tokens priced at Anthropic list rates per model family (fable/mythos $10, opus $5, sonnet-5 $2, sonnet-4 $3, haiku $1 per 1M input; output 5x, cache read 0.1x, cache write 1.25x). Provider models, matched on the model name after the route prefix, are priced in USD per 1M tokens (input / cached input / output / cache write): gpt-6-astra 10 / 1 / 50 / 10, gpt-6.1-sol 2 / 0.10 / 10 / 2, gpt-6.1-terra 1 / 0.05 / 5 / 1, gpt-6-luna 0.10 / 0.01 / 0.50 / 0.10 (source: https://developers.openai.com/api/docs/pricing; OpenAI has no separate cache-write fee, so written tokens bill as ordinary input), kimi-k3.1-pro 2 / 0.20 / 10 / 2 (source: https://platform.kimi.ai/). A row with tokens from any other model shows unpriced instead of a cost.",
+      "description": "One row per runtime daemon: liveness, halt state (LIMIT marks a daemon halted by a rate limit or deferring its queue because every waiting job's provider is stopped: its window is closed or spent to that project's own boundary, or it refused requests or was down), the expert queue standing on disk right now (queued + active jobs across every expert of that repo), problem jobs now, errors and tokens over the selected period. Cost is an estimate: tokens priced at Anthropic list rates per model family (fable/mythos $10, opus $5, sonnet-5 $2, sonnet-4 $3, haiku $1 per 1M input; output 5x, cache read 0.1x, cache write 1.25x). Provider models, matched on the model name after the route prefix, are priced in USD per 1M tokens (input / cached input / output / cache write): gpt-6-astra 10 / 1 / 50 / 10, gpt-6.1-sol 2 / 0.10 / 10 / 2, gpt-6.1-terra 1 / 0.05 / 5 / 1, gpt-6-luna 0.10 / 0.01 / 0.50 / 0.10 (source: https://developers.openai.com/api/docs/pricing; OpenAI has no separate cache-write fee, so written tokens bill as ordinary input), kimi-k3.1-pro 2 / 0.20 / 10 / 2 (source: https://platform.kimi.ai/). A row with tokens from any other model shows unpriced instead of a cost.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -656,7 +656,7 @@
     {
       "type": "table",
       "title": "Open incidents by group",
-      "description": "One row per group of not-yet-closed error-ledger incidents that share repo, kind, cause, source (the expert of a job, the routine of a routine, empty for a daemon halt), state and severity. The colour of the Severity cell shows the level: info blue, warn yellow, error orange, crit red. Count is the number of incidents in the group; age is the time since the group's newest event. The 100 freshest groups are shown.",
+      "description": "One row per group of not-yet-closed error-ledger incidents that share repo, kind, cause, source (the expert of a job, the routine of a routine, empty for a daemon halt), state and severity. The colour of the Severity cell shows the level: Info blue, Warning yellow, Error orange, Critical red. Count is the number of incidents in the group; age is the time since the group's newest event. The 100 freshest groups are shown.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -768,6 +768,600 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Kind"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "job_dead": {
+                        "text": "Job dead",
+                        "index": 0
+                      },
+                      "job_error": {
+                        "text": "Job error",
+                        "index": 1
+                      },
+                      "routine_error": {
+                        "text": "Routine error",
+                        "index": 2
+                      },
+                      "daemon_halt": {
+                        "text": "Daemon halted",
+                        "index": 3
+                      },
+                      "daemon_error": {
+                        "text": "Daemon error",
+                        "index": 4
+                      },
+                      "worktree_task_error": {
+                        "text": "Worktree task error",
+                        "index": 5
+                      },
+                      "unpinned_model": {
+                        "text": "Model not pinned",
+                        "index": 6
+                      },
+                      "plugin_error": {
+                        "text": "Plugin error",
+                        "index": 7
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cause"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "uncommitted_changes": {
+                        "text": "Uncommitted changes",
+                        "index": 0
+                      },
+                      "suspected_loop": {
+                        "text": "Suspected loop",
+                        "index": 1
+                      },
+                      "git_pull_diverged": {
+                        "text": "Git pull diverged",
+                        "index": 2
+                      },
+                      "git_push_failed": {
+                        "text": "Git push failed",
+                        "index": 3
+                      },
+                      "git_remote_unavailable": {
+                        "text": "Git remote unavailable",
+                        "index": 4
+                      },
+                      "git_local_failed": {
+                        "text": "Local git command failed",
+                        "index": 5
+                      },
+                      "git_rebase_not_started": {
+                        "text": "Git rebase not started",
+                        "index": 6
+                      },
+                      "inbox_collision": {
+                        "text": "Inbox collision",
+                        "index": 7
+                      },
+                      "routine_config_invalid": {
+                        "text": "Invalid routine config",
+                        "index": 8
+                      },
+                      "rate_limit": {
+                        "text": "Rate limit",
+                        "index": 9
+                      },
+                      "forbidden_commit": {
+                        "text": "Forbidden commit",
+                        "index": 10
+                      },
+                      "logical": {
+                        "text": "Logical failure",
+                        "index": 11
+                      },
+                      "transient": {
+                        "text": "Transient failure",
+                        "index": 12
+                      },
+                      "technical": {
+                        "text": "Technical failure",
+                        "index": 13
+                      },
+                      "sandbox_denied": {
+                        "text": "Denied by sandbox",
+                        "index": 14
+                      },
+                      "retry": {
+                        "text": "Retry",
+                        "index": 15
+                      },
+                      "permanent_fail": {
+                        "text": "Permanent failure",
+                        "index": 16
+                      },
+                      "dispatch_never_armed": {
+                        "text": "Dispatch never armed",
+                        "index": 17
+                      },
+                      "crashed_at_startup": {
+                        "text": "Crashed at startup",
+                        "index": 18
+                      },
+                      "long_running_killed_or_hung": {
+                        "text": "Killed or hung after a long run",
+                        "index": 19
+                      },
+                      "crashed_mid_processing": {
+                        "text": "Crashed mid-processing",
+                        "index": 20
+                      },
+                      "unknown": {
+                        "text": "Unknown",
+                        "index": 21
+                      },
+                      "config_violation": {
+                        "text": "Config violation",
+                        "index": 22
+                      },
+                      "external_dir_broken": {
+                        "text": "External directory broken",
+                        "index": 23
+                      },
+                      "timeout": {
+                        "text": "Timeout",
+                        "index": 24
+                      },
+                      "git_pre_failed": {
+                        "text": "Git sync before the run failed",
+                        "index": 25
+                      },
+                      "git_post_failed": {
+                        "text": "Git sync after the run failed",
+                        "index": 26
+                      },
+                      "error": {
+                        "text": "Error",
+                        "index": 27
+                      },
+                      "publish_held": {
+                        "text": "Publishing held",
+                        "index": 28
+                      },
+                      "agent_unavailable": {
+                        "text": "Agent unavailable",
+                        "index": 29
+                      },
+                      "plugin_unavailable": {
+                        "text": "Plugin unavailable",
+                        "index": 30
+                      },
+                      "queued-too-long": {
+                        "text": "Queued too long",
+                        "index": 31
+                      },
+                      "stray_result_copy": {
+                        "text": "Stray result copy",
+                        "index": 32
+                      },
+                      "job_unclosable": {
+                        "text": "Job cannot be closed",
+                        "index": 33
+                      },
+                      "claude_launch_quarantined": {
+                        "text": "Claude launch quarantined",
+                        "index": 34
+                      },
+                      "job_log_unwritten": {
+                        "text": "Job log not written",
+                        "index": 35
+                      },
+                      "token_log_unwritten": {
+                        "text": "Token log not written",
+                        "index": 36
+                      },
+                      "transcript_unwritten": {
+                        "text": "Transcript not written",
+                        "index": 37
+                      },
+                      "job_tmp_unremoved": {
+                        "text": "Job temporary directory not removed",
+                        "index": 38
+                      },
+                      "job_leftover_unkept": {
+                        "text": "Leftover work not kept",
+                        "index": 39
+                      },
+                      "rate_limit_flag_unwritten": {
+                        "text": "Rate limit flag not written",
+                        "index": 40
+                      },
+                      "local_settings_unreadable": {
+                        "text": "Local settings unreadable",
+                        "index": 41
+                      },
+                      "queue_unlistable": {
+                        "text": "Queue cannot be listed",
+                        "index": 42
+                      },
+                      "expert_timeout_invalid": {
+                        "text": "Invalid expert timeout",
+                        "index": 43
+                      },
+                      "routine_timeout_invalid": {
+                        "text": "Invalid routine timeout",
+                        "index": 44
+                      },
+                      "inbox_folder_incomplete": {
+                        "text": "Inbox folder incomplete",
+                        "index": 45
+                      },
+                      "inbox_item_quarantined": {
+                        "text": "Inbox item quarantined",
+                        "index": 46
+                      },
+                      "sweep_locked": {
+                        "text": "Worktree locked",
+                        "index": 47
+                      },
+                      "sweep_failed": {
+                        "text": "Worktree sweep failed",
+                        "index": 48
+                      },
+                      "cursor_probe_failed": {
+                        "text": "Cursor probe failed",
+                        "index": 49
+                      },
+                      "internal_exception": {
+                        "text": "Internal exception",
+                        "index": 50
+                      },
+                      "startup_exception": {
+                        "text": "Startup exception",
+                        "index": 51
+                      },
+                      "loop_tail_exception": {
+                        "text": "Exception at the end of the loop",
+                        "index": 52
+                      },
+                      "cleanup_failed": {
+                        "text": "Cleanup failed",
+                        "index": 53
+                      },
+                      "hook_filter_exception": {
+                        "text": "Hook filter exception",
+                        "index": 54
+                      },
+                      "polling_interval_invalid": {
+                        "text": "Invalid polling interval",
+                        "index": 55
+                      },
+                      "metrics_port_conflict": {
+                        "text": "Metrics port conflict",
+                        "index": 56
+                      },
+                      "dropbox_denied": {
+                        "text": "Checkout inside a Dropbox folder",
+                        "index": 57
+                      },
+                      "run_here_denied": {
+                        "text": "Not allowed to run here",
+                        "index": 58
+                      },
+                      "pending_reload_failed": {
+                        "text": "Pending reload failed",
+                        "index": 59
+                      },
+                      "unit_reload_failed": {
+                        "text": "Service unit reload failed",
+                        "index": 60
+                      },
+                      "unit_unreadable": {
+                        "text": "Service unit unreadable",
+                        "index": 61
+                      },
+                      "unit_unparseable": {
+                        "text": "Service unit cannot be parsed",
+                        "index": 62
+                      },
+                      "repo_missing": {
+                        "text": "Repository missing",
+                        "index": 63
+                      },
+                      "settings_unreadable": {
+                        "text": "Settings unreadable",
+                        "index": 64
+                      },
+                      "metrics_port_unreadable": {
+                        "text": "Metrics port unreadable",
+                        "index": 65
+                      },
+                      "flag_dir_unlocatable": {
+                        "text": "Rate limit flag directory not found",
+                        "index": 66
+                      },
+                      "flag_dir_unlistable": {
+                        "text": "Rate limit flag directory cannot be listed",
+                        "index": 67
+                      },
+                      "flag_record_unreadable": {
+                        "text": "Rate limit flag record unreadable",
+                        "index": 68
+                      },
+                      "flag_record_undeletable": {
+                        "text": "Rate limit flag record cannot be deleted",
+                        "index": 69
+                      },
+                      "continuation-journal-unwritten": {
+                        "text": "Continuation journal not written",
+                        "index": 70
+                      },
+                      "continuation-failed": {
+                        "text": "Review continuation failed",
+                        "index": 71
+                      },
+                      "operator-move-failed": {
+                        "text": "Operator move failed",
+                        "index": 72
+                      },
+                      "settle-failed": {
+                        "text": "Review settling failed",
+                        "index": 73
+                      },
+                      "document-unreadable": {
+                        "text": "Document unreadable",
+                        "index": 74
+                      },
+                      "dispatch-commit-unread": {
+                        "text": "Dispatch commit not read",
+                        "index": 75
+                      },
+                      "job-bundle-unreadable": {
+                        "text": "Job bundle unreadable",
+                        "index": 76
+                      },
+                      "job-bundle-unusable": {
+                        "text": "Job bundle unusable",
+                        "index": 77
+                      },
+                      "job-queue-unreadable": {
+                        "text": "Job queue unreadable",
+                        "index": 78
+                      },
+                      "release-owner-wake-failed": {
+                        "text": "Release owner wake failed",
+                        "index": 79
+                      },
+                      "icon-repaint-failed": {
+                        "text": "Icon repaint failed",
+                        "index": 80
+                      },
+                      "landing-refused": {
+                        "text": "Landing refused",
+                        "index": 81
+                      },
+                      "release-member-wake-failed": {
+                        "text": "Release member wake failed",
+                        "index": 82
+                      },
+                      "release-start-wake-failed": {
+                        "text": "Release start wake failed",
+                        "index": 83
+                      },
+                      "upstream-sync-failed": {
+                        "text": "Upstream sync failed",
+                        "index": 84
+                      },
+                      "queued-job-cancel-failed": {
+                        "text": "Queued job cancel failed",
+                        "index": 85
+                      },
+                      "runtime-sidecar-corrupt": {
+                        "text": "Runtime sidecar corrupt",
+                        "index": 86
+                      },
+                      "cascade-wake-failed": {
+                        "text": "Cascade wake failed",
+                        "index": 87
+                      },
+                      "asset-materialized-wake-failed": {
+                        "text": "Materialized asset wake failed",
+                        "index": 88
+                      },
+                      "coherence-apply-failed": {
+                        "text": "Coherence result not applied",
+                        "index": 89
+                      },
+                      "requires-dispatch-failed": {
+                        "text": "Requirements dispatch failed",
+                        "index": 90
+                      },
+                      "requires-apply-failed": {
+                        "text": "Requirements not applied",
+                        "index": 91
+                      },
+                      "uncancel-stamp-drop-failed": {
+                        "text": "Uncancel stamp not removed",
+                        "index": 92
+                      },
+                      "uncancel-wake-failed": {
+                        "text": "Uncancel wake failed",
+                        "index": 93
+                      },
+                      "review-rewake-failed": {
+                        "text": "Review rewake failed",
+                        "index": 94
+                      },
+                      "cancelled-job-state-unreadable": {
+                        "text": "Cancelled job state unreadable",
+                        "index": 95
+                      },
+                      "icon-map-unusable": {
+                        "text": "Icon map unusable",
+                        "index": 96
+                      },
+                      "icon-registry-unusable": {
+                        "text": "Icon registry unusable",
+                        "index": 97
+                      },
+                      "icon-callback-failed": {
+                        "text": "Icon callback failed",
+                        "index": 98
+                      },
+                      "sync-path-rejected": {
+                        "text": "Sync path rejected",
+                        "index": 99
+                      },
+                      "icon-repaint-not-committed": {
+                        "text": "Icon repaint not committed",
+                        "index": 100
+                      },
+                      "retire-finished-failed": {
+                        "text": "Finished job retirement failed",
+                        "index": 101
+                      },
+                      "terms-operator-needed": {
+                        "text": "Terms need the operator",
+                        "index": 102
+                      },
+                      "terms-operation-refused": {
+                        "text": "Terms operation refused",
+                        "index": 103
+                      },
+                      "terms-batch-refused": {
+                        "text": "Terms batch refused",
+                        "index": 104
+                      },
+                      "terms-legacy-line-unsettled": {
+                        "text": "Legacy terms line unsettled",
+                        "index": 105
+                      },
+                      "domain-code-unreadable": {
+                        "text": "Domain code unreadable",
+                        "index": 106
+                      },
+                      "domain-dictionary-unreadable": {
+                        "text": "Domain dictionary unreadable",
+                        "index": 107
+                      },
+                      "relink-node-unreadable": {
+                        "text": "Relink node unreadable",
+                        "index": 108
+                      },
+                      "relink-name-skipped": {
+                        "text": "Relink name skipped",
+                        "index": 109
+                      },
+                      "mirror-file-unreadable": {
+                        "text": "Mirror file unreadable",
+                        "index": 110
+                      },
+                      "doctor-mirror-unreadable": {
+                        "text": "Doctor could not read the mirror",
+                        "index": 111
+                      },
+                      "doctor-domains-failed": {
+                        "text": "Doctor domain check failed",
+                        "index": 112
+                      },
+                      "link-fingerprint-unwritten": {
+                        "text": "Link fingerprint not written",
+                        "index": 113
+                      },
+                      "structure-name-skipped": {
+                        "text": "Structure name skipped",
+                        "index": 114
+                      },
+                      "terms-name-skipped": {
+                        "text": "Terms name skipped",
+                        "index": 115
+                      },
+                      "link-recall-failed": {
+                        "text": "Link recall failed",
+                        "index": 116
+                      },
+                      "relink-status-unread": {
+                        "text": "Relink status not read",
+                        "index": 117
+                      },
+                      "provider_refused": {
+                        "text": "Provider refused requests",
+                        "index": 118
+                      },
+                      "provider_outage": {
+                        "text": "Provider outage",
+                        "index": 119
+                      },
+                      "provider_usage_unknown": {
+                        "text": "Provider usage unknown",
+                        "index": 120
+                      },
+                      "spend_unrecorded": {
+                        "text": "Spend not recorded",
+                        "index": 121
+                      },
+                      "provider_unusable": {
+                        "text": "Provider cannot be judged",
+                        "index": 122
+                      },
+                      "routine_command_refused": {
+                        "text": "Routine command not allowed",
+                        "index": 123
+                      },
+                      "rights_file_in_commit": {
+                        "text": "Commit carries a local rights file",
+                        "index": 124
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "open": {
+                        "text": "Open",
+                        "index": 0
+                      },
+                      "needs_operator": {
+                        "text": "Needs operator",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "Severity"
             },
             "properties": [
@@ -785,18 +1379,22 @@
                     "type": "value",
                     "options": {
                       "info": {
+                        "text": "Info",
                         "color": "rgba(87, 148, 242, 0.14)",
                         "index": 0
                       },
                       "warn": {
+                        "text": "Warning",
                         "color": "rgba(250, 222, 42, 0.14)",
                         "index": 1
                       },
                       "error": {
+                        "text": "Error",
                         "color": "rgba(255, 152, 48, 0.16)",
                         "index": 2
                       },
                       "crit": {
+                        "text": "Critical",
                         "color": "rgba(245, 54, 54, 0.22)",
                         "index": 3
                       }
@@ -1275,6 +1873,211 @@
     },
     {
       "type": "table",
+      "title": "Providers",
+      "description": "One row per provider of each repo: the spent percent of its week and, where the provider has one, of its five-hour window, and whether its jobs wait now. claude and a ChatGPT subscription report the percent themselves; an API is measured by the money the runtime's own sessions spent under its account, against the account's weekly limit, so sessions started by hand are not in it. An empty cell means the percent is unknown or the provider has no such window; an API without a weekly limit has none and is never stopped by spend.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "targets": [
+        {
+          "expr": "max by (repo, provider) (lazycortex_runtime_provider_stopped{repo=~\"$repo\"})",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "expr": "max by (repo, provider) (lazycortex_runtime_provider_spent_percent{repo=~\"$repo\",window=\"seven_day\"})",
+          "legendFormat": "",
+          "refId": "B",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "expr": "max by (repo, provider) (lazycortex_runtime_provider_spent_percent{repo=~\"$repo\",window=\"five_hour\"})",
+          "legendFormat": "",
+          "refId": "C",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "indexByName": {
+              "repo": 0,
+              "provider": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #A": 4
+            },
+            "renameByName": {
+              "repo": "Repo",
+              "provider": "Provider",
+              "Value #A": "Jobs",
+              "Value #B": "Week spent",
+              "Value #C": "5 hours spent"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false,
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Week spent"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 80
+                    },
+                    {
+                      "color": "red",
+                      "value": 95
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "5 hours spent"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 80
+                    },
+                    {
+                      "color": "red",
+                      "value": 95
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Jobs"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "start",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "wait",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "type": "table",
       "title": "Experts ($period)",
       "description": "One row per expert \u00d7 repo: job attempts over the selected period by outcome (done / failed / dead), attempt-level errors that left the job queued for retry, and busy time. Cost is an estimate: tokens priced at Anthropic list rates per model family (fable/mythos $10, opus $5, sonnet-5 $2, sonnet-4 $3, haiku $1 per 1M input; output 5x, cache read 0.1x, cache write 1.25x). Provider models, matched on the model name after the route prefix, are priced in USD per 1M tokens (input / cached input / output / cache write): gpt-6-astra 10 / 1 / 50 / 10, gpt-6.1-sol 2 / 0.10 / 10 / 2, gpt-6.1-terra 1 / 0.05 / 5 / 1, gpt-6-luna 0.10 / 0.01 / 0.50 / 0.10 (source: https://developers.openai.com/api/docs/pricing; OpenAI has no separate cache-write fee, so written tokens bill as ordinary input), kimi-k3.1-pro 2 / 0.20 / 10 / 2 (source: https://platform.kimi.ai/). A row with tokens from any other model shows unpriced instead of a cost.",
       "datasource": {
@@ -1285,7 +2088,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 43
+        "y": 51
       },
       "targets": [
         {
@@ -1755,7 +2558,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 53
+        "y": 61
       },
       "targets": [
         {
@@ -1887,7 +2690,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 63
+        "y": 71
       },
       "targets": [
         {
@@ -1929,7 +2732,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 63
+        "y": 71
       },
       "targets": [
         {
@@ -1971,7 +2774,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 71
+        "y": 79
       },
       "targets": [
         {
@@ -2013,7 +2816,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 71
+        "y": 79
       },
       "targets": [
         {

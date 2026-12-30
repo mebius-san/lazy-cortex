@@ -44,6 +44,15 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -113,6 +122,8 @@ _ANSWER_CHAIN = "chain"
 _ANSWER_MATERIAL = "material"
 _ANSWER_FILES = "files"
 _ANSWER_FOLDERS = "folders"
+# The documents a review job is handed as text, beside the answer itself.
+_ANSWER_EMBED = "embed"
 # The pieces of an included asset's wikilink, a note's suffix, a hidden file's prefix and the truth literal.
 _WIKILINK_OPEN = "[["
 _WIKILINK_CLOSE = "]]"
@@ -1265,6 +1276,7 @@ def build_chain_by_path(vault: Path, rel_path: str) -> dict:
   Guarantees:
     - The chain lists the enclosing products outermost first and ends with the owner named by `key`.
     - A path no product covers is answered with a None key and an empty chain; it never raises.
+    - `embed` names the note of every split document of the included assets, and is absent when there is none.
     - The settings are read from the settings root of `vault`, which the command line finds from `--cwd`, never from
       the directory of the document.
 
@@ -1274,12 +1286,13 @@ def build_chain_by_path(vault: Path, rel_path: str) -> dict:
     rel_path: Doc path relative to the vault root; the design material is found by this form alone.
 
   Returns:
-    `{ "key", "chain", "material" }` — the owning product's key, a list of `{ "key", "spec_path" }` links,
-    outermost product first and the owner last, each `spec_path` the one registered for that product, and the design
-    material of the document as `build_design_material` answers it. Key None, an empty chain and empty material
-    when no product covers the path.
+    `{ "key", "chain", "material" }`, with `embed` beside them when there is a split document: the owning product's
+    key; a list of `{ "key", "spec_path" }` links, outermost product first and the owner last, each `spec_path` the
+    one registered for that product; and the design material of the document as `build_design_material` answers it.
+    Key None, an empty chain and empty material when no product covers the path.
 
   Raises:
+    OSError: If a file of an included asset cannot be read.
     ValueError: If the merged settings cannot be read; a `spec_paths.SettingsError` naming the settings file, also
       when no core CLI resolves.
   """
@@ -1293,6 +1306,10 @@ def build_chain_by_path(vault: Path, rel_path: str) -> dict:
   # Contract:
   # The settings are read from the settings root of `vault`, which the command line finds from `--cwd`,
   # never from the directory of the document.
+
+  # Contract:
+  # `embed` names, relative to the vault root, the note of every split document of the included assets, and is absent
+  # when there is none. The review hands the files named there to the expert as text.
 
   # Domain(spec.config):
   # # The product chain of a document runs from the broadest context to the most specific
@@ -1314,8 +1331,13 @@ def build_chain_by_path(vault: Path, rel_path: str) -> dict:
       { _ANSWER_KEY: link, _SPEC_PATH_KEY: registry[link][_SPEC_PATH_KEY] }
       for link in ( *ancestor_chain(vault, key, products = registry), key )
   ]
-  return { _ANSWER_KEY: key, _ANSWER_CHAIN: chain, _ANSWER_MATERIAL: build_design_material(vault, rel_path,
-                                                                                           products = registry) }
+  material = build_design_material(vault, rel_path, products = registry)
+
+  # a split document of an included asset is read from its note, so whoever asks hands that note over as text
+  notes = [ note.relative_to(vault).as_posix()
+            for folder in material[_ANSWER_FOLDERS] for note in doc_parts.list_split(vault / folder) ]
+  answer = { _ANSWER_KEY: key, _ANSWER_CHAIN: chain, _ANSWER_MATERIAL: material }
+  return { **answer, _ANSWER_EMBED: notes } if notes else answer
 
 
 def build_design_material(vault: Path, rel_path: str, *, products: dict | None = None) -> dict:
@@ -1323,9 +1345,9 @@ def build_design_material(vault: Path, rel_path: str, *, products: dict | None =
   List the design material a writer or a job working on a document is handed.
 
   Guarantees:
-    - `files` holds every file that lies directly in the folder of the product owning the document, each followed by
-      the files of its attachment folder when it is a document that has one, and no file of any other sub-folder,
-      the products in order and each product's files by name.
+    - `files` holds every file that lies directly in the folder of the product owning the document, a document with a
+      folder of its name standing with every file of that folder, whether or not the document lies inside, and no
+      file of any other sub-folder, the products in order and each product's files by name.
     - For a document of a release, `folders` holds the folder of every included asset that is not cancelled, in the
       order the release lists them, and `files` also holds the top-level files of each product between the
       release's product and the product owning such an asset.
@@ -1345,22 +1367,20 @@ def build_design_material(vault: Path, rel_path: str, *, products: dict | None =
 
   # Contract:
   # `files` holds every file that lies directly in the folder of the product owning the document and every file of
-  # such a document's attachment folder, the sub-folder named after it that carries no note of its own, and no file
-  # of any other sub-folder. For a document of a release, `folders` holds the folder of every included asset that is
-  # not cancelled, in the order the release lists them, and `files` also holds the top-level files of every product
-  # between the release's product and the product owning such an asset. A path no product covers is answered with
-  # two empty lists.
+  # such a document's own folder, or of the noteless sub-folder named after it, and no file of any other sub-folder.
+  # For a document of a release, `folders` holds the folder of every included asset that is not cancelled, in the
+  # order the release lists them, and `files` also holds the top-level files of every product between the release's
+  # product and the product owning such an asset. A path no product covers is answered with two empty lists.
 
   # Domain(spec.dispatch):
   # # The design material of a release
-  # Whoever plans, builds or tests a release works from the whole design of what it ships, so each of them is
-  # handed the same material. It is the folder of every asset the release includes, whole, with every document and
-  # every attachment of any kind in it, and every file that lies directly in the folder of the product: its own
-  # documents, the markdown attachments beside them, and the other attachments in each document's own folder. The
-  # product's other sub-folders are not part of it, because they hold its assets and releases, and the included ones
-  # arrive as folders already. When an included asset belongs to a
-  # nested product, the files of each product from the release's own down to that one are part of it too. A
-  # cancelled asset is built into nothing and brings nothing.
+  # Whoever plans, builds or tests a release works from the whole design of what it ships, so each of them is handed
+  # the same material. It is the folder of every asset the release includes, whole, with every document and every
+  # attachment of any kind in it, and every file that lies directly in the folder of the product: its own documents,
+  # each with everything in its own folder. The product's other sub-folders are not part of it, because they hold its
+  # assets and releases, and the included ones arrive as folders already. When an included asset belongs to a nested
+  # product, the files of each product from the release's own down to that one are part of it too. A cancelled asset
+  # is built into nothing and brings nothing.
 
   registry = products if products is not None else read_runtime_products(vault)
 
@@ -1385,7 +1405,8 @@ def list_lineage_files(vault: Path, rel_path: str, member_paths: list[str], *, p
     - The files of the product owning `rel_path` come first, then those of each product between it and the product
       owning a member path, outermost first, in the order the members are given; no path is listed twice.
     - A product's files are every file lying directly in its folder, by name, hidden ones excluded, each document
-      followed by the files of its attachment folder; no file of any other sub-folder is listed.
+      with a folder of its name standing with every file of that folder, whether or not the document lies inside; no
+      file of any other sub-folder is listed.
     - A path no product covers is answered with an empty list, and a member no product covers adds nothing.
 
   Args:
@@ -1425,24 +1446,34 @@ def list_lineage_files(vault: Path, rel_path: str, member_paths: list[str], *, p
     product_dir = content_root / str(registry[key].get(_SPEC_PATH_KEY) or "")
     if product_dir.is_dir():
       files += [ entry.resolve().relative_to(vault.resolve()).as_posix()
-                 for entry in _list_product_files(product_dir) ]
+                 for entry in list_own_files(product_dir) ]
   return list(dict.fromkeys(files))
 
 
-def _list_product_files(product_dir: Path) -> list[Path]:
+def list_own_files(product_dir: Path) -> list[Path]:
   """
-  List a product folder's own files and the files of its documents' attachment folders.
+  List a folder's own files and the files of its documents' own folders.
 
   Args:
-    product_dir: The product's folder.
+    product_dir: The folder of a product or of an asset.
 
   Returns:
-    Each top-level file by name, and right after a document the files of its attachment folder, the sub-folder named
-    after it that carries no note of its own, walked in name order.
+    The files in the name order of the folder's entries. A document's own folder contributes every file in it at the
+    folder's place, walked in name order, and a folder of a document's name without a note of its own brings its
+    files right after the document. Nothing hidden, no separate history file of a document, and no file of any other
+    sub-folder.
+
+  Raises:
+    OSError: When a file cannot be read.
   """
   found: list[Path] = []
   for entry in sorted(product_dir.iterdir()):
-    # guard: a hidden entry and a folder are no file of the product's own
+    # a document's own folder brings everything in it, the document included
+    if entry.is_dir() and doc_paths.is_document_folder(entry):
+      found += _list_all_files(entry)
+      continue
+
+    # guard: a hidden entry and any other folder are no file of the product's own
     if entry.name.startswith(_HIDDEN_PREFIX) or not entry.is_file():
       continue
     found.append(entry)
@@ -1453,10 +1484,26 @@ def _list_product_files(product_dir: Path) -> list[Path]:
     if entry.suffix != _MD_SUFFIX or not attachments.is_dir() or is_asset:
       continue
 
-    # the attachment folder's files, every level walked in name order
-    for dirpath, dirnames, filenames in os.walk(attachments):
-      dirnames[:] = sorted(name for name in dirnames if not name.startswith(_HIDDEN_PREFIX))
-      found += [ Path(dirpath) / name for name in sorted(filenames) if not name.startswith(_HIDDEN_PREFIX) ]
+    # the attachment folder's files follow the document
+    found += _list_all_files(attachments)
+  return found
+
+
+def _list_all_files(folder: Path) -> list[Path]:
+  """
+  List every file below a folder.
+
+  Args:
+    folder: The folder to walk.
+
+  Returns:
+    The files, every level walked in name order; nothing hidden, and no separate history file of a document.
+  """
+  found: list[Path] = []
+  for dirpath, dirnames, filenames in os.walk(folder):
+    dirnames[:] = sorted(name for name in dirnames if not name.startswith(_HIDDEN_PREFIX))
+    found += [ path for path in ( Path(dirpath) / name for name in sorted(filenames)
+                                  if not name.startswith(_HIDDEN_PREFIX) ) if not doc_paths.is_history_file(path) ]
   return found
 
 
@@ -1473,7 +1520,8 @@ def _find_all_live_members(vault: Path, rel_path: str) -> list[Path]:
     the path is no file of a folder whose own note lists included assets.
   """
   doc = vault / rel_path
-  note = doc.parent / f"{doc.parent.name}{_MD_SUFFIX}"
+  folder = doc_paths.home(doc)
+  note = folder / f"{folder.name}{_MD_SUFFIX}"
 
   # guard: a folder without a note of its own is no release
   if not note.is_file():
@@ -1738,30 +1786,36 @@ def resolve_asset_token(asset_dir: Path, token: str) -> Path | None:
 
   A token is a path relative to the owning product's root, any number of segments deep:
   `changes/foo` for a standard asset, `changes/foo/bugs/crash` for one nested inside another,
-  a bare `foo` for one sitting at the product root. Without a registered product the fixed
-  `<spec_path>/<category>/<slug>/` nesting is assumed and the product root is taken two levels
-  above `asset_dir`.
+  a bare `foo` for one sitting at the product root. An asset that moved on or off a shelf of finished
+  assets is found by either spelling. Without a registered product the fixed
+  `<spec_path>/<category>/<slug>/` nesting is assumed and the product root is taken as the folder above
+  the one `asset_dir` belongs to.
 
   Args:
     asset_dir: The asset folder the token is declared on.
     token: The product-relative path token.
 
   Returns:
-    The named asset folder, or None when the token is empty, climbs out of the product, or
-    names no folder-note that exists on disk.
+    The named asset folder, or None when the token is empty, climbs out of the product,
+    names no folder-note that exists on disk, or names a document's own folder.
+
+  Raises:
+    OSError: When a file cannot be read.
   """
   parts = [ part for part in token.split("/") if part ]
 
   # guard: an empty token, or one stepping out of the product tree, names nothing
   if not parts or any(part in (".", "..") for part in parts):
     return None
-  product_root = owning_product_root(asset_dir) or asset_dir.resolve().parent.parent
-  target_dir = product_root.joinpath(*parts)
+  product_root = owning_product_root(asset_dir) or asset_shelves.group_folder(asset_dir.resolve()).parent
 
-  # guard: a token whose folder-note is not on disk names no asset
-  if not (target_dir / f"{target_dir.name}.md").is_file():
+  # the asset is looked for on the shelves too: its token stays the same when it is finished
+  note = asset_shelves.locate(product_root, product_root.joinpath(*parts, f"{parts[-1]}.md"))
+
+  # guard: a token whose folder-note is not on disk names no asset, and neither does a document's own folder
+  if note is None or not note.is_file() or doc_paths.is_document_folder(note.parent):
     return None
-  return target_dir
+  return note.parent
 
 
 def main(argv: list[str]) -> int:

@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: Answers to common questions about installing, configuring, and running the lazycortex-review document-review loop.
-last_regen: 2026-12-25
+summary: "Answers to common questions about installing, configuring, and running the lazycortex-review document-review loop."
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-review.install
@@ -12,8 +12,9 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: fd07850546d6c2cc21d74a451db5d4fe20bea552
-surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
+source_sha: 3e31261a56aa1f45712991344ac83b0a90734838
+surface_sha: 7bbecc2286f2485a7caeff169560584d8d894d3a340502cf68d8f130972b5fab
+code_sha: 653d9ba088c3c057ade180e5ac161fde6a654fd8d695d81059ea724f17c31d7f
 ---
 # Frequently asked questions
 
@@ -25,7 +26,7 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 ## What routines does `/lazy-review.install` register, and does the daemon have to be running?
 
-Three routines carry the review loop: `lazy-review.coordinator-watch` (the git-watch that turns a commit into a coordinator wake — one worker call per tick carrying every changed document, with a failing document reported back in a trailing `failed_paths` line so only it is retried), `lazy-review.collect` (the interval postman that wakes the coordinator directly when an expert job finishes), and `lazy-review.sanitize` (a daily deterministic sweep that repairs lost writer wakes, orphaned reviews, and markers on documents that have since vanished). All three are registered unconditionally, whatever the repo's daemon posture is — `/lazy-runtime.tick` fires the same interval, git-watch, and cron routines on a checkout with no daemon running, so withholding registration behind `daemon.enabled` would only leave the manual tick with less config to work from. If a routine is missing after install, re-run `/lazy-review.install` — Step 1 is idempotent and re-applies the seed.
+Three routines carry the review loop: `lazy-review.coordinator-watch` (the git-watch that turns a commit into a coordinator wake — one worker call per tick carrying every changed document, with a failing document reported back in a trailing `failed_paths` line so only it is retried), `lazy-review.collect` (the interval postman that takes in the result of a finished expert job and wakes the coordinator), and `lazy-review.sanitize` (a daily deterministic sweep that repairs lost writer and coordinator wakes, orphaned reviews, and markers on documents that have since vanished). All three are registered unconditionally, whatever the repo's daemon posture is — `/lazy-runtime.tick` fires the same interval, git-watch, and cron routines on a checkout with no daemon running, so withholding registration behind `daemon.enabled` would only leave the manual tick with less config to work from. If a routine is missing after install, re-run `/lazy-review.install` — Step 1 is idempotent and re-applies the seed.
 
 ---
 
@@ -43,6 +44,12 @@ The runtime writes operator-private state into `.experts/` (job queue, trackers,
 .experts/
 .logs/lazy-review/
 ```
+
+---
+
+## I updated the plugin. Is there anything to do besides `/lazy-review.install`?
+
+Run `/lazy-core.setup`. It runs every plugin's install and then the pending migration steps, which install alone does not do. Two steps matter for reviews that were set up earlier. One renames the round-by-round section of spec catalog documents with an open review from `# History` to `# Review log`. The other widens the filter of an existing `lazy-review.coordinator-watch` routine, so that a commit in a part of a split document wakes the review. Without it, an answer you write in a part wakes nobody.
 
 ---
 
@@ -78,43 +85,67 @@ Both operations are idempotent — re-running on an already-opted-in document is
 
 ---
 
+## `/lazy-review.start` or `/lazy-review.submit` answered `split first: <file>`. Did the review open?
+
+No, not yet. The document belongs to the spec catalog (`lazycortex-specs`) and has outgrown its size limit. The catalog first divides it into parts and then opens the same review itself, so do not repeat the command. Without the spec catalog there is no size limit, and if the catalog cannot answer, the review opens as usual.
+
+---
+
+## How does review work for a document split into parts?
+
+It is one review. A question stands in the file of the part it is about, so answer it or edit the text right there and commit; the review continues from that commit. You approve the whole document with a single tick on its main note. Finalize removes the review markup from the main note and every part in one commit.
+
+---
+
 ## I changed the edit-marker style in `/lazy-review.configure`, but a document already under review still uses the old one. Why?
 
-Because the style is pinned to the document, not read live from settings. The first time a document enters the loop — via `/lazy-review.start` or `/lazy-review.submit` — the class's `edit_marker_style` is copied into that document's own `review_marker_style` frontmatter key, and every later step of that cycle (dispatch, strip-markup, finalize) reads the pin instead of going back to `lazy.settings.json`. A settings change made mid-cycle therefore never reaches a review that is already open; it only takes effect on the next document that opts in fresh. To pick up the new style on the current document, `/lazy-review.stop` it and `/lazy-review.start` it again — re-opening seeds a new pin from whatever the class carries now.
+Because the style is pinned to the document, not read live from settings. The first time a document enters the loop — via `/lazy-review.start` or `/lazy-review.submit` — the class's `edit_marker_style` is copied into that document's own `review_marker_style` frontmatter key, and every later step of that cycle (dispatch, strip-markup, finalize) reads the pin instead of going back to `lazy.settings.json`. A settings change made mid-cycle therefore never reaches a review that is already open; it only takes effect on the next document that opts in fresh. Stopping and restarting the review does not change the pin either: `/lazy-review.stop` keeps it, and `/lazy-review.start` only fills in a pin that is missing. Once the review is finalized the pin is removed, so a later review of the same document takes the current setting.
 
 ---
 
 ## Can I pause review on a document without losing my progress?
 
-Yes. Run `/lazy-review.stop <file>`. This sets `review_active` to false but preserves `review_round`, `review_approved`, and the `# History` section. When you are ready to resume, run `/lazy-review.start <file>` again and the daemon picks up from the same round — the document keeps whatever `review_marker_style` it was pinned with at entry.
+Yes. Run `/lazy-review.stop <file>`. It first cancels the coordinator job and the expert job in flight on the document, so nothing lands into it afterwards. It then sets `review_active` to false and commits. The round, phase, approval state, and document body stay as they were, including `# Review log` and `# History`; only the autorun and skip-validation choices of the cycle are dropped. If a job cannot be confirmed cancelled, the stop is refused and the document is left unchanged. To resume, run `/lazy-review.start <file>` again and the review picks up from the same round, with the same `review_marker_style` pin.
 
 ---
 
 ## How do I check where a document is in the review cycle?
 
-Run `/lazy-review.status <file>`. It prints one-line JSON with `review_active`, `review_round`, `review_approved`, the current banner state, and the list of owned sections with their assigned experts. The call is read-only and never modifies the document.
+Run `/lazy-review.status <file>`. It prints a JSON record with `review_active`, `review_round`, `review_approved`, the current banner state, and the list of owned sections with their assigned experts. The call is read-only and never modifies the document.
 
 ---
 
 ## Can I drop a free-text instruction into a document under review?
 
-Yes. Write it into a `> [!todo]` callout with a non-empty body and commit — the `#review/command` tag is optional, any `[!todo]` callout with text in it counts as a command. This is the operator's channel for redoing a round, asking for something out of band, or nudging a document that looks stuck. The coordinator treats a pending command as first business on its very next wake, whatever trigger caused that wake, and it runs even on a document with a turn in flight or a barrier held. It unfolds the instruction into a small numbered plan inside the same callout so you can see progress before it lands; when the whole chain finishes (or fails partway), the callout is cleared and one line is added to `# History` describing what changed.
+Yes. Write it into a `> [!todo]` callout with a non-empty body and commit — the `#review/command` tag is optional, any `[!todo]` callout with text in it counts as a command. This is the operator's channel for redoing a round, asking for something out of band, or nudging a document that looks stuck. The coordinator treats a pending command as first business on its very next wake, whatever trigger caused that wake, and it runs even on a document with a turn in flight or a barrier held. It unfolds the instruction into a small numbered plan inside the same callout so you can see progress before it lands; when the whole chain finishes (or fails partway), the callout is cleared and one line is added to `# Review log` describing what changed. On a document of a report class, a command is treated as a remark instead: the writer answers how it would be carried out and does not carry it out.
+
+---
+
+## Where did the round-by-round history go?
+
+While a review runs, one line per round is written into the `# Review log` section at the end of the document. Approval removes that section. What survives is `# History`, which holds only what was turned down or taken out, so that later writers and validators do not bring it back by accident. A document split into parts keeps this in `history.md` beside its main file. Earlier rounds remain in the git history of the document.
 
 ---
 
 ## The daemon finalized my document automatically. Can I also finalize manually?
 
-Yes. `/lazy-review.finalize <file>` is the operator's hand-crank. It folds all edit-annotation markers into final text, strips the review banner and approve checkbox, removes system callouts (the `# History` section survives), sets `review_active: false`, and leaves `review_result: approved` standing as the one `review_*` key the strip does not remove — the record that the document cleared review. The commit carries a `Doc-Review-Phase: finalize` trailer. If the document is already in finalized shape the call is a no-op.
+Yes. `/lazy-review.finalize <file>` is the operator's hand-crank. It folds all edit-annotation markers into final text, strips the review banner and approve checkbox, removes system callouts and `# Review log` (the lines recording something turned down or taken out move to `# History`), and removes every `review_*` frontmatter key. It leaves one, `review_result`, as the record that the document cleared review: `approved`, or `approved-with-concerns` when you chose to skip validation and a validator's concern still stands. The commit carries a `Doc-Review-Phase: finalize` trailer. If the document is already in finalized shape the call is a no-op.
 
 ---
 
 ## `/lazy-review.finalize` refuses with `unfolded operator callouts remain in <file>`. What do I do?
 
-The document still carries a `[!decision-candidate]` callout — ticked or not — or a `[!todo]` command callout with a non-empty body, with or without a leftover `#review/command` tag, whose mini-plan has not finished. Either one is an unfinished questionnaire, and finalize will not ship it inside an approved document: nothing is written, and the refusal names every offending line so you know where to look.
+The document, or one of its parts, still carries a `[!decision-candidate]` callout — ticked or not — a `[!todo]` command callout with a non-empty body, with or without a leftover `#review/command` tag, or a ticked question inside a terminal section (named `unfolded answer` in the refusal). Each one is unfinished business, and finalize will not ship it inside an approved document: nothing is written, and the refusal names every offending line so you know where to look.
 
-A `[!decision-candidate]` is a call an expert made while producing code, data, or a report, carried into the document for you to accept or reject; ticking it is not the end of the story — the writer still owes a pass that folds your choice into the surrounding prose and removes the callout. If the candidate is already ticked, the writer simply never got that pass — reopen the document for another main-writer round (the same way an operator edit does) so it can finish the fold. If the candidate is unticked, it is waiting on you: tick `accept` or `reject`, or write your own reasoning underneath, and commit. An unfinished command mini-plan means the coordinator's own instruction-unfolding is still mid-flight; give it another wake (a commit is enough) to complete before finalizing.
+A `[!decision-candidate]` is a call an expert made while producing code, data, or a report, carried into the document for you to accept or reject; ticking it is not the end of the story — the writer still owes a pass that folds your choice into the surrounding prose and removes the callout. If the candidate is already ticked, the writer simply never got that pass — reopen the document for another main-writer round (the same way an operator edit does) so it can finish the fold. If the candidate is unticked, it is waiting on you: tick `accept` or `reject`, or write your own reasoning underneath, and commit. An unfinished command mini-plan means the coordinator's own instruction-unfolding is still mid-flight; give it another wake (a commit is enough) to complete before finalizing. An unfolded answer means the terminal writer has not yet worked your tick into its section, so let it take that turn first.
 
 Never delete the callout by hand to get past the refusal — that discards the decision instead of recording it, and the document loses the trail of what was actually chosen.
+
+---
+
+## `/lazy-review.finalize` refuses with `line(s) of an old journal are not sorted`. What do I do?
+
+The review of this document began before the log and the history were separated, so its old lines still mix every round with what was turned down. Nothing is changed by the refusal. The coordinator sorts these lines first thing on its next wake, so give the document a wake (a commit is enough) and finalize again.
 
 ---
 

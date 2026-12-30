@@ -9,9 +9,10 @@ source_skills:
   - js/js-template.js
   - js/scaffold.entries.json
   - js/test-template.test.js.template
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 source_sha: 66a521c0084cf75317c2ba71834294c340455cfd
 surface_sha: 9753fdafc4bd21130e67078ece67390741b3f682365a1b01ea6ee66258484834
+code_sha: c1df2b54dd5513c47a2fa8952d4899cca4a33a580717cd2bf770927165557b55
 ---
 # Canonical JavaScript file skeletons
 
@@ -25,7 +26,7 @@ You do nothing to use it beyond running `/lazy-js.install`. The install copies t
 
 **The test-file template (`test-template.test.js.template`).** The skeleton for a `*.test.js` or `*.test.mjs` file. It opens with the `node:assert/strict` and `node:test` imports, shows a documented helper that builds test data and registers its own cleanup through the test context, then one `describe` titled with the class under test and one `test` inside it. Every `describe` and every `test` has a comment line above it, and every assertion carries a message. The class under test is imported by its full relative specifier in a block of its own.
 
-**The index-file template (`index-template.js`).** The skeleton for a directory's `index.js`. It opens with a module documentation block that states what the package is for without listing its members by name, followed by re-export lines and nothing else. You uncomment one re-export per submodule, core functionality first.
+**The index-file template (`index-template.js`).** The skeleton for a directory's `index.js`. It opens with a module documentation block that states what the package is for without listing its members by name, followed by re-export lines and nothing else. You uncomment one re-export per submodule, core functionality first. Its authoring comment sits below the module documentation block, not above it, and the project's copyright header, when it has one, goes above that block.
 
 **The registration list (`scaffold.entries.json`).** The small manifest that says which template answers which file names: the source template answers `**/*.js` and `**/*.mjs`, the test template answers `**/*.test.js` and `**/*.test.mjs`, and the index template answers `**/index.js`. `/lazy-js.install` reads it to register the templates; you never edit it.
 
@@ -37,7 +38,7 @@ The flow is the same each time:
 
 1. You run `/lazy-js.install`. It copies the templates into `.claude/templates/js/` and registers them in the project's scaffold registry. Re-running the install syncs them again, so a plugin update reaches your project the same way.
 2. You ask Claude for a new file, or Claude decides it needs one. Before writing, it reads the template that matches the path.
-3. Claude replaces every angle-bracket placeholder with real content, deletes the authoring comment block at the top, and removes every import line it does not need.
+3. Claude replaces every angle-bracket placeholder with real content and deletes the authoring comment block. In the source and test skeletons that comment is at the top of the file. In the index skeleton it sits below the module documentation block, and that block stays. In a source file, Claude also removes every import line it does not need.
 
 Each template's authoring comment names the guideline section it encodes, so the skeleton and the canon stay tied together. Your own project rules still apply on top: the skeletons are the canon's shape, and a project overlay under `docs/guidelines/js/` overrides the canon where the two disagree.
 

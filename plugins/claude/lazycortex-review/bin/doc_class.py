@@ -30,10 +30,16 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import core_settings as _core_settings  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-from keys import JobKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+from errors import SettingsReadError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+from keys import JobKey, Phase  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # The specs plugin's own frontmatter key, mirrored file-wise rather than imported — a
@@ -193,6 +199,8 @@ def class_for_file(settings: dict, repo: Path, file_path: Path) -> dict | None:
       `paths` cover the document always outranks the bare, type-only class.
     - Among the product-scoped classes covering a typed document, the one whose globs anchor
       deepest — the innermost product's — wins; equal depth falls back to configuration order.
+    - A typed document that is the note of its own folder is covered by every glob that would cover it as a lone
+      file.
     - A `spec_doc_type` with no matching class resolves to `None`.
     - A document carrying no `spec_doc_type` resolves to the first configured class whose
       `paths` cover it, in configuration order.
@@ -229,6 +237,10 @@ def class_for_file(settings: dict, repo: Path, file_path: Path) -> dict | None:
   # breaking an equal-depth tie; a type with no matching class resolves to `None`. A document carrying no
   # `spec_doc_type` resolves to the first configured class whose `paths` cover it, in configuration order.
 
+  # Contract:
+  # A typed document that is the note of its own folder is covered by every glob that would cover it as a lone file,
+  # so its class does not change when it takes its folder.
+
   rel = _rel_for(repo, file_path)
 
   # guard: not a readable file inside the repo — no class
@@ -247,6 +259,9 @@ def class_for_file(settings: dict, repo: Path, file_path: Path) -> dict | None:
         return class_cfg
     return None
 
+  # a document that is the note of its own folder is covered by a glob that names it as a lone file too
+  lone = rel.parent.parent / rel.name if rel.stem == rel.parent.name else rel
+
   # a typed document matches on the label, with the innermost product-scoped entry preferred
   fallback = None
   scoped: list[tuple[int, int, dict]] = []
@@ -257,7 +272,7 @@ def class_for_file(settings: dict, repo: Path, file_path: Path) -> dict | None:
     # a class serving some other type has nothing to say about this document
     if type_part != doc_type:
       continue
-    if scope and _has_path_match(class_cfg, rel):
+    if scope and ( _has_path_match(class_cfg, rel) or _has_path_match(class_cfg, lone) ):
       scoped.append((-_scope_depth(class_cfg), index, class_cfg))
     if not scope and fallback is None:
       fallback = class_cfg
@@ -280,3 +295,48 @@ def is_report_class(settings: dict, repo: Path, file_path: Path) -> bool:
     class without the flag read as False.
   """
   return (class_for_file(settings, repo, file_path) or {}).get(JobKey.REPORT) is True
+
+
+def load_settings(settings_root: Path) -> dict:
+  """
+  Read the `review` and `experts` sections for a settings root as core sees them, local overlay merged.
+
+  Notes:
+    - Core routes each section: the daemon-read `experts` section comes from the checkout toplevel, and `review`
+      from the nearest settings root `settings_root`.
+
+  Args:
+    settings_root: The nearest settings root of the document.
+
+  Returns:
+    Settings-shaped dict holding the merged `review` and `experts` sections, or `{}` when the
+    settings are unreadable.
+
+  Raises:
+    RuntimeError: When no core CLI is resolvable.
+  """
+  # an unreadable settings layer registers nothing, exactly as an absent one does
+  try:
+    return _core_settings.read_merged_sections(settings_root, JobKey.REVIEW, JobKey.EXPERTS)
+  except SettingsReadError:
+    return {}
+
+
+def resolve_main_writers(file_path: Path, expert: str | None) -> list[str] | None:
+  """
+  Resolve the writer set to pre-seed into `review_main_done`.
+
+  Args:
+    file_path: The document being submitted, used to locate its review class.
+    expert: Per-document main-writer override; when provided the result is `[expert]`.
+
+  Returns:
+    List of expert names to seed, or `None` when no review class matches and no expert was given.
+  """
+  if expert:
+    return [expert]
+  settings_root = _core_settings.query_settings_root_for(file_path)
+  class_cfg = class_for_file(load_settings(settings_root), settings_root, file_path)
+  if not class_cfg:
+    return None
+  return [m[JobKey.NAME] for m in (class_cfg.get(JobKey.EXPERTS, {}).get(Phase.MAIN) or [])]

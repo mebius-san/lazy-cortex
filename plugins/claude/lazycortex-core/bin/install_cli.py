@@ -31,6 +31,7 @@ from lazy_install_phases import (  # pylint: disable=import-error
   ensure_gitattributes_lf,
   ensure_gitignore_lines,
   has_index_crlf,
+  install_live_session_launcher,
   migrate_log_hooks,
   record_python_env,
   PermissionOutcome,
@@ -237,6 +238,7 @@ _PHASES: dict[str, Callable[[Path, Path], None]] = {
   "daemon-git": lambda root, _template: print(bootstrap_daemon_git(root)),
   "repo-id": lambda root, _template: print(compute_repo_id(root)),
   "interpreter": lambda root, _template: print(resolve_unit_interpreter(root)),
+  "live-session": lambda root, _template: print(install_live_session_launcher(root, Path.home())),
 }
 # waiver: phase names are the install-phase verb's own vocabulary
 # The phases whose root is the nearest directory holding the settings files they read or write, not the checkout's
@@ -301,6 +303,10 @@ def cmd_install_phase(argv: list[str]) -> int:
   Raises:
     SystemExit: On an argument error, with exit code 2, raised by the argument parser.
     json.JSONDecodeError: If the tracked settings file, or for `interpreter` the local one, is not valid JSON.
+    ValueError: If `live-session` finds no interpreter fit for the launcher, or a settings file it reads is not valid
+      JSON or does not hold a JSON object where one is required.
+    OSError: If `live-session` cannot read or write a file.
+    RightsWriteError: If a routine's process runs a phase that changes a file that grants rights.
   """
 
   # Contract:

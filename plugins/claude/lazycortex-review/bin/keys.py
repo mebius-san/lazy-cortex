@@ -95,6 +95,7 @@ class ContinuationKind(StrEnum):
   Attributes:
     NEXT_MAIN: A main writer finished and the next main writer takes the turn.
     LAST_MAIN: The last main writer finished and the turn passes to the operator.
+    SHORTEN: A main writer's edit left a file above its size limit and the same writer was asked to shorten it.
     AUTORUN_APPROVE: The last main writer finished under autorun and the document is approved automatically.
     CLEAN_FINALIZE: The validators finished clean and the document is finalized.
     CLEAN_STOP: The validators finished clean and autorun stops.
@@ -110,6 +111,7 @@ class ContinuationKind(StrEnum):
 
   NEXT_MAIN = "next-main"
   LAST_MAIN = "last-main"
+  SHORTEN = "shorten"
   AUTORUN_APPROVE = "autorun-approve"
   CLEAN_FINALIZE = "clean-finalize"
   CLEAN_STOP = "clean-stop"
@@ -149,11 +151,14 @@ class HandoverKind(StrEnum):
     NO_CASE: The document's state matches no continuation case.
     VALIDATOR_CONCERNS: A validator left concerns.
     BARRIER_OPEN: A validator of the barrier has not finished cleanly.
-    HISTORY_EMPTY: The document's history section holds no line.
+    HISTORY_EMPTY: The document's review log holds no line.
+    REMOVALS_UNDECLARED: The writer did not say what its edit removed or turned down.
+    JOURNAL_UNSORTED: The document carries an old journal nobody has sorted.
     QUESTION_AFTER_LANDING: An unanswered question or decision candidate stands after the landing.
     LANDING_FAILED: The landing failed.
     LANDING_UNFINISHED: The landing could not be finished or taken back.
-    STALE_ANSWER: The main writer's answer was discarded because the operator committed after its dispatch.
+    STALE_ANSWER: The operator committed after the main writer's dispatch, so its answer was left out in whole or
+      in part.
     DISPATCH_REFUSED: The next writer's dispatch was refused.
     FINALIZE_REFUSED: The finalize was refused.
     FINALIZE_UNCOMMITTED: The finalize wrote the document but could not commit it.
@@ -166,6 +171,8 @@ class HandoverKind(StrEnum):
     VALIDATOR_CONDITION: A validator the approve would ask carries a condition of its own.
     FOLD_FAILED: The edit markers could not be folded.
     ENTRY_NOT_FRESH: The review entry resumes a cycle or is not fully seeded.
+    PART_EDIT: The operator changed a part of the document.
+    PART_WAITING: A part of the document holds an unanswered question or decision candidate.
     ERROR: Any other failure.
   """
 
@@ -188,6 +195,8 @@ class HandoverKind(StrEnum):
   VALIDATOR_CONCERNS = "validator-concerns"
   BARRIER_OPEN = "barrier-open"
   HISTORY_EMPTY = "history-empty"
+  REMOVALS_UNDECLARED = "removals-undeclared"
+  JOURNAL_UNSORTED = "journal-unsorted"
   QUESTION_AFTER_LANDING = "question-after-landing"
   LANDING_FAILED = "landing-failed"
   LANDING_UNFINISHED = "landing-unfinished"
@@ -204,6 +213,8 @@ class HandoverKind(StrEnum):
   VALIDATOR_CONDITION = "validator-condition"
   FOLD_FAILED = "fold-failed"
   ENTRY_NOT_FRESH = "entry-not-fresh"
+  PART_EDIT = "part-edit"
+  PART_WAITING = "part-waiting"
   ERROR = "error"
 
 
@@ -221,6 +232,8 @@ class LockitKey:
   BANNER_READY_TRIPLE = "banner.ready-triple"
   # The ready banner of a report class, carrying the accept box and the fix box.
   BANNER_READY_REPORT = "banner.ready-report"
+  # The line above the boxes that states why the document stays above its size limit.
+  BANNER_SIZE_WAIVER = "banner.size-waiver"
   # The line under a report banner's fix box when the writer's verdict is that the plan suffices.
   BANNER_REPORT_FIX_REWORK = "banner.report.fix-rework"
   # The line under a report banner's fix box when the writer's verdict is that a new plan is needed.
@@ -235,15 +248,23 @@ class LockitKey:
   CANDIDATE_BOTH_TICKED = "candidate.both-ticked"
   # The line a report's in-process banner carries while the implementer's answer is owed.
   BANNER_REPORT_WAITING = "banner.report.waiting"
+  # The banner's line above the list of the document's parts the review changed or that wait for the operator.
+  BANNER_PARTS_TITLE = "banner.parts.title"
+  # What the banner's list says of a part that waits for the operator's answer.
+  BANNER_PARTS_WAITING = "banner.parts.waiting"
   # The ready banner's opening line after an autorun stopped.
   AUTORUN_STOP_LINE = "autorun.stop-line"
   # The prefix of an autorun stop-reason key; an `AutorunState` stop token follows it.
   AUTORUN_STOP_REASON_PREFIX = "autorun.stop-reason."
   # The in-process banner's progress line while an autorun is turning.
   AUTORUN_RUNNING_LINE = "autorun.running-line"
-  # The explainer line seeded under the `# History` heading.
+  # The explainer line under the `# Review log` heading.
+  LOG_EXPLAINER = "log.explainer"
+  # The explainer line under the `# History` heading.
   HISTORY_EXPLAINER = "history.explainer"
-  # The `# History` line of a send-back the watch worker made itself; `{count}` is the number of items sent back.
+  # The explainer line of a journal written before the log and the history were told apart.
+  HISTORY_EXPLAINER_LEGACY = "history.explainer-legacy"
+  # The review log line of a send-back the watch worker made itself; `{count}` is the number of items sent back.
   HISTORY_SENT_BACK = "history.sent-back"
 
 
@@ -269,6 +290,7 @@ class ReviewKey:
     SKIP_VALIDATION: Whether the operator chose to finalize without the validation barrier.
     AUTORUN: The autorun state, one of the `AutorunState` tokens.
     AUTORUN_CYCLES: The count of autorun cycles run in this review.
+    PART: The mark of a document's part the open review changed.
     PREFIX: The shared prefix of every review-lifecycle frontmatter key.
     RETIRED: The retired key names, which only accept deletion and are never written again.
   """
@@ -297,6 +319,8 @@ class ReviewKey:
   AUTORUN = "review_autorun"
   # The count of autorun cycles run in this review.
   AUTORUN_CYCLES = "review_autorun_cycles"
+  # The mark of a document's part the open review changed.
+  PART = "review_part"
   # The shared prefix of every review-lifecycle frontmatter key.
   PREFIX = "review_"
   # The retired key names, which only accept deletion and are never written again.
@@ -344,6 +368,10 @@ class JobMarker:
       fixed, their ids sorted and joined by single spaces.
     RETRIED_SHA: The `LAST_SEEN_SHA` a failed coordinator job was already dispatched again for.
     DISPATCH_SHA: The document's newest commit when its main writer job in flight was dispatched.
+    DISPATCH_HEAD: The repository's newest commit when that job was dispatched, against which the document's parts
+      are judged.
+    EDITED_PARTS: The parts whose text was handed to a main writer and that no landed answer covers yet, their
+      repo-relative paths joined by line breaks.
     STALL_SHA: The document's newest commit when the postman last woke its stalled review.
     JOB_DONE: The `PENDING_WAKE` value a landed expert payload raises.
     KIND_COORDINATOR: The `mark-job` CLI token selecting `COORDINATOR_JOB`.
@@ -367,6 +395,11 @@ class JobMarker:
   RETRIED_SHA = "retried_sha"
   # The document's newest commit when its main writer job in flight was dispatched.
   DISPATCH_SHA = "dispatch_sha"
+  # The repository's newest commit when that job was dispatched, against which the document's parts are judged.
+  DISPATCH_HEAD = "dispatch_head"
+  # The parts whose text was handed to a main writer and that no landed answer covers yet, their repo-relative paths
+  # joined by line breaks.
+  EDITED_PARTS = "edited_parts"
   # The document's newest commit when the postman last woke its stalled review.
   STALL_SHA = "stall_sha"
   # The `PENDING_WAKE` value a landed expert payload raises.
@@ -504,8 +537,10 @@ class JobKey:
     GIT_AUTHOR: An expert git-author block.
     COMMAND: A routine command field.
     HISTORY_ENTRY: A history-entry payload field.
+    HISTORY_REMOVED: The response field listing what the writer's edit turned down or took out.
     PAYLOAD: A job-bundle request-payload field.
     SOURCE: A job-bundle source work-file field.
+    PARTS: The request field naming the parts of a document split into parts.
     CONTEXT: A request / job-bundle context-file field.
     PATH: A path-entry field inside a source / context / result list item.
     ROOT: A path-entry field naming what a source / context entry's path is relative to.
@@ -642,10 +677,14 @@ class JobKey:
   COMMAND = "command"
   # A history-entry payload field.
   HISTORY_ENTRY = "history_entry"
+  # The response field listing what the writer's edit turned down or took out.
+  HISTORY_REMOVED = "history_removed"
   # A job-bundle request-payload field.
   PAYLOAD = "payload"
   # A job-bundle source work-file field.
   SOURCE = "source"
+  # The request field naming the parts of a document split into parts.
+  PARTS = "parts"
   # A request / job-bundle context-file field.
   CONTEXT = "context"
   # A path-entry field inside a source / context / result list item.
@@ -825,6 +864,7 @@ class Tag:
     EXPERT_PREFIX: The ownership-tag prefix `#expert/`.
     REVIEW_PREFIX: The system-callout tag prefix `#review/`.
     PROTECTED_PREFIX: The cross-plugin persistent-owner tag prefix `#protected/`.
+    LOG: The ownership tag of the `# Review log` section, which lives while the review runs.
     HISTORY: The persistent ownership tag of the `# History` section.
     STATUS_PREFIX: The terminal status-callout tag prefix `#status/`.
     SEND_BACK: The tag a producer's task line carries to offer its problem for sending back.
@@ -837,6 +877,8 @@ class Tag:
   REVIEW_PREFIX = "#review/"
   # The cross-plugin persistent-owner tag prefix `#protected/`.
   PROTECTED_PREFIX = "#protected/"
+  # The ownership tag of the `# Review log` section, which lives while the review runs.
+  LOG = "#protected/review/log"
   # The persistent ownership tag of the `# History` section.
   HISTORY = "#protected/review/history"
   # The terminal status-callout tag prefix `#status/`.

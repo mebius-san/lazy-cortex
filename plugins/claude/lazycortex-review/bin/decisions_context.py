@@ -45,6 +45,9 @@ import review_locator as _review_locator  # noqa: E402  # pylint: disable=import
 import core_settings as _core_settings  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_spec_doc as _spec_doc  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from errors import SettingsReadError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -76,11 +79,11 @@ def resolve_asset_dir(doc_path: Path) -> Path | None:
     doc_path: Absolute path to the document under review.
 
   Returns:
-    `doc_path`'s parent folder, when that folder carries its own status folder-note
+    The folder that holds the document, never the document's own folder, when it carries its own status folder-note
     (`<dir>/<dir.name>.md` with `spec_role: status`); `None` when the sibling note is absent,
     unreadable, or carries a different role.
   """
-  asset_dir = doc_path.parent
+  asset_dir = _spec_doc.find_home(doc_path)
   status_note = asset_dir / f"{asset_dir.name}.md"
 
   # guard: no sibling status note at all — doc_path is not inside a spec asset folder
@@ -255,12 +258,13 @@ def _resolve_registries(doc_path: Path) -> tuple[list[tuple[str, Path]], list[st
     the owning product's root unknown, none otherwise.
   """
   asset_dir = resolve_asset_dir(doc_path)
+  home = _spec_doc.find_home(doc_path)
 
-  # the owning product's root, attributed from the asset folder, else the document's own folder; a refused content
-  # root leaves it unknown and is reported, never silently dropped
+  # the owning product's root, attributed from the asset folder, else the folder that holds the document; a refused
+  # content root leaves it unknown and is reported, never silently dropped
   warnings: list[str] = []
   try:
-    owner_root = _owning_product_root(asset_dir if asset_dir is not None else doc_path.parent)
+    owner_root = _owning_product_root(asset_dir if asset_dir is not None else home)
   except SettingsReadError as error:
     owner_root = None
     warnings.append(_ROOT_REFUSED_TEMPLATE.format(error = error))
@@ -273,16 +277,16 @@ def _resolve_registries(doc_path: Path) -> tuple[list[tuple[str, Path]], list[st
     # at the asset folder's grandparent
     product_root = owner_root or asset_dir.parent.parent
     candidates = [
-        ( ASSET_CONTEXT_KEY, asset_dir / _DECISIONS_FILENAME ),
-        ( PRODUCT_CONTEXT_KEY, product_root / _DECISIONS_FILENAME ),
+        ( ASSET_CONTEXT_KEY, _spec_doc.locate(asset_dir, _DECISIONS_FILENAME) ),
+        ( PRODUCT_CONTEXT_KEY, _spec_doc.locate(product_root, _DECISIONS_FILENAME) ),
     ]
     return [ ( key, path ) for key, path in candidates if path.is_file() ], warnings
 
   # guard: no asset-level status note, and doc_path is not a product-level document sitting directly at a
   # registered product's own root either
-  if owner_root is None or owner_root != doc_path.parent:
+  if owner_root is None or owner_root != home:
     return [], warnings
 
   # a product-root document has only the product half to resolve — no asset registry exists here
-  product_decisions = owner_root / _DECISIONS_FILENAME
+  product_decisions = _spec_doc.locate(owner_root, _DECISIONS_FILENAME)
   return ( [ ( PRODUCT_CONTEXT_KEY, product_decisions ) ] if product_decisions.is_file() else [] ), warnings

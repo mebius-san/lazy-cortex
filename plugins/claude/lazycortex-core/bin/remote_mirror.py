@@ -18,6 +18,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from rights_guard import refuse_from_routine  # pylint: disable=import-error
+
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   pass
@@ -392,6 +395,12 @@ class RemoteMirror:
 
     Returns:
       The applied plan, in the same shape as an unapplied plan.
+
+    Raises:
+      RightsWriteError: If a routine's process would add, update or remove a file that grants rights; nothing is
+        applied then.
+      subprocess.CalledProcessError: If a git query step fails while the plan is computed.
+      OSError: If reading a source file or writing or deleting a destination file fails.
     """
 
     # Domain(runtime.remote-mirror):
@@ -402,6 +411,11 @@ class RemoteMirror:
     # always produces a plan with nothing left to apply.
 
     items = self.plan()
+
+    # a mirror a routine runs never brings or removes a file that grants rights: one such file stops every write
+    for item in items:
+      if item[_Key.ACTION] in ( ACTION_ADDED, ACTION_UPDATED, ACTION_REMOVED ):
+        refuse_from_routine(self._dest / item[_Key.PATH])
 
     # apply each classification: added/updated copy source bytes, removed deletes, the rest no-op
     for item in items:
@@ -520,6 +534,7 @@ def run(payload: dict) -> dict:
     subprocess.CalledProcessError: A git query step (`rev-parse`, `ls-files`) failed after a
       successful fetch — distinct from a fetch/clone failure, which is reported in-band.
     OSError: Reading a source file or writing/deleting a destination file failed.
+    RightsWriteError: If a routine's process syncs a file that grants rights; the destination tree is left untouched.
   """
   mode = payload[_Key.MODE]
 

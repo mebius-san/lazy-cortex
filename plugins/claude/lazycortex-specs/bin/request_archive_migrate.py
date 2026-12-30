@@ -122,7 +122,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   notes = { plan.note for plan in plans }
   return {
       _MOVED_KEY: [
-          { _FROM_KEY: plan.request.relative_to(settings_root).as_posix(),
+          { _FROM_KEY: plan.source.relative_to(settings_root).as_posix(),
             _TO_KEY: plan.note.relative_to(settings_root).as_posix() }
           for plan in plans
       ],

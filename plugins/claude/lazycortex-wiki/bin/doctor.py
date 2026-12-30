@@ -1965,8 +1965,7 @@ class DomainDoctor:
       ]
     return sorted(docs)
 
-  @staticmethod
-  def _is_claimed_by_scope(scfg: dict, rel: str, matcher: _scope.GlobMatcher) -> bool:
+  def _is_claimed_by_scope(self, scfg: dict, rel: str, matcher: _scope.GlobMatcher) -> bool:
     """
     Report whether one scope's globs claim a repo-relative path.
 
@@ -1976,11 +1975,11 @@ class DomainDoctor:
       matcher: Glob matcher shared across the scan.
 
     Returns:
-      True when an include glob hits and no exclude glob does.
+      True when an include glob hits and no exclude glob covers the file or a document it belongs to.
     """
     return (
       any(matcher.match(rel, pat) for pat in scfg.get(_CFG_PATHS) or [])
-      and not any(matcher.match(rel, pat) for pat in scfg.get(_CFG_EXCLUDE) or [])
+      and not _scope.is_excluded(self._repo, rel, scfg.get(_CFG_EXCLUDE) or [], matcher)
     )
 
   # ── check: domain-doc-unknown ─────────────────────────────────────────────

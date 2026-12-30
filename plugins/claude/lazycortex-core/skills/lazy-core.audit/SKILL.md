@@ -25,8 +25,8 @@ Severity is the shared vocabulary of `lazy-core.audit-contract.md` and nothing e
 
 Resolution says what kind of change the finding implies, and `/lazy-core.checkup` reads it to decide whether to offer a fix-flow at all:
 
-- **`mechanical`** — the repair follows unambiguously from what the check already read; there is no second defensible answer. Checks: L1 consumer-scope copy absent, L2, L3; Agent B scaffold-registry `plugin_root_var`, path hygiene, Python runtime FAIL, rule-writing 3 (inline-array `paths:`) and 9 (missing template pointer), model routing 4 (orphans) and 5 (gaps), audit-shape S4 (contract not named); Agent D D3, D4, D10 index desync, D11 rows other than `not_a_symlink` / `source_missing`, D13, D20.
-- **`selective`** — a repair exists, but which one is right is the operator's call. Checks: L1 missing plugin-source `description:`, L4, L6; Agent A oversize rule, oversize `MEMORY.md`, and every non-`PASS` description grade; Agent B MCP enablement, scaffold-registry `parse_error` / `bad_shape` / `glob_overlap` / `missing_template` / `orphan_key`, naming hygiene, every skill-writing, agent-writing and rule-writing check not listed as mechanical above, dirty-tree write-without-commit, reference-writing 11 and 12, audit-shape S1–S3; Agent D D1, D2, D5, D7, D8, D9, D11 `not_a_symlink` / `source_missing`, D12, D14, D15, D16, D17, D18, D19 `[WARN]`, D21.
+- **`mechanical`** — the repair follows unambiguously from what the check already read; there is no second defensible answer. Checks: L1 consumer-scope copy absent, L2, L3; Agent B scaffold-registry `plugin_root_var`, path hygiene, Python runtime FAIL, rule-writing 3 (inline-array `paths:`) and 9 (missing template pointer), model routing 4 (orphans) and 5 (gaps), audit-shape S4 (contract not named); Agent D D3, D4, D10 index desync, D11 rows other than `not_a_symlink` / `source_missing`, D13.
+- **`selective`** — a repair exists, but which one is right is the operator's call. Checks: L1 missing plugin-source `description:`, L4, L6; Agent A oversize rule, oversize `MEMORY.md`, and every non-`PASS` description grade; Agent B MCP enablement, scaffold-registry `parse_error` / `bad_shape` / `glob_overlap` / `missing_template` / `orphan_key`, naming hygiene, every skill-writing, agent-writing and rule-writing check not listed as mechanical above, dirty-tree write-without-commit, reference-writing 11 and 12, audit-shape S1–S3; Agent D D1, D2, D5, D7, D8, D9, D11 `not_a_symlink` / `source_missing`, D12, D14, D15, D16, D17, D18, D19 `[WARN]`, D20, D21, D22.
 - **`report-only`** — a measurement or an observation with no change expected. Checks: every sizing row, the `total_kb` and `descriptions_total` lines from Agents A and B, the Python-runtime `[INFO]` line, model routing 1 (`_version` provenance), 3 (merged entries) and 7 (env var), every visible-waiver `[INFO]` (execution-discipline, `size-waiver:`, dirty-tree), Agent C H1 and H2 (both clear at the next publish bump — there is no manual route), D1's experts-count line, D3's absent-section lines, D10's persona-but-empty line, and D19's not-scanned `[INFO]` lines.
 
 A check added here is assigned a resolution in the same edit; an unassigned finding counts as `report-only` downstream, which silently drops a real repair out of `/lazy-core.checkup`'s question.
@@ -143,7 +143,7 @@ Emit one `[INFO]` per enabled server. Emit `[WARN]`:
 
 Skip both probes silently if neither runs (sandbox restriction); the renderer treats the section as absent.
 
-**Scaffold registry validation** — for each in-scope registry file (`.claude/scaffold.registry.json`: scope `project`; `$HOME/.claude/scaffold.registry.json`: scope `user`), run `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" scaffold validate --scope <scope> --cwd <repo-root>` (`${CLAUDE_PLUGIN_ROOT}` is this plugin's own root, so in a checkout that authors the plugin that is `plugins/claude/lazycortex-core/` and in a consumer the installed copy; a scope without the file returns no finding). Map each returned finding: `parse_error` / `bad_shape` / `plugin_root_var` → `[FAIL]`; `glob_overlap` / `missing_template` / `orphan_key` → `[WARN]`. The primitive's deterministic parse is the single source of structural truth — do not also eyeball the file.
+**Scaffold registry validation** — for each in-scope registry file (`.claude/scaffold.registry.json`: scope `project`; `$HOME/.claude/scaffold.registry.json`: scope `user`), run `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" scaffold validate --scope <scope> --cwd <repo-root>` (`${CLAUDE_PLUGIN_ROOT}` is the root this skill runs from: the installed copy, or a source tree when the session was started from one; a scope without the file returns no finding). Map each returned finding: `parse_error` / `bad_shape` / `plugin_root_var` → `[FAIL]`; `glob_overlap` / `missing_template` / `orphan_key` → `[WARN]`. The primitive's deterministic parse is the single source of structural truth — do not also eyeball the file.
 
 **Path hygiene** — grep every project-level config file (`.claude/agents/*.md`, `.claude/rules/*.md`, `.claude/skills/*/SKILL.md`, `.claude/commands/*.md`, `CLAUDE.md`) and emit `[WARN]` for:
 
@@ -221,7 +221,7 @@ Missing files are a silent no-op — the verb prints a stub with `_version` inta
 1. **Built-ins** — hardcoded list: `Explore`, `Plan`, `general-purpose`, `statusline-setup`. Group: `_builtin`. Dispatch string: bare name.
 2. **User-authored, global** — `$HOME/.claude/agents/*.md`. Group: `_user`. Dispatch string: bare filename stem.
 3. **User-authored, project** — `./.claude/agents/*.md`. Group: `_project`. Dispatch string: bare filename stem. (Project entries shadow global entries of the same stem — both still listed separately with provenance.)
-4. **Plugin-shipped** — for every plugin name `installed_plugins.json` records (plus, in a repo that authors plugins, every `plugins/claude/<name>/` carrying a manifest), glob `<root>/agents/*.md` where `<root>` is what `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" plugin-root <name>` prints — the `$LAZYCORTEX_PLUGIN_DIRS` entry first, then the dev-vault sibling, then the repo's own `plugins/claude/<name>/`, and last the `installPath` of the highest-version record in `~/.claude/plugins/installed_plugins.json` among those this repo may use (the install-scope filter below); a walk of `$HOME/.claude/plugins/cache/**` is never the route — it keeps every version ever installed and surfaces copies the registry no longer names. Group: **domain** derived from plugin name via the domain-extraction rule (first `-`-delimited segment, or full name if no `-`). Dispatch string: `<plugin-name>:<stem>`. **Install-scope filter:** the registry is machine-global — keep a plugin's agents only when `~/.claude/plugins/installed_plugins.json` shows it installed at `user` scope, or at `project` / `local` scope with a `projectPath` equal to the main checkout of the current repo (what `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/plugin_locator.py" checkout` prints; a subdirectory or a linked worktree maps to it); a plugin installed only into another project's scope is not part of this repo's surface and its agents are never flagged missing here.
+4. **Plugin-shipped** — for every plugin name `installed_plugins.json` records (plus, in a repo that authors plugins, every `plugins/claude/<name>/` carrying a manifest), glob `<root>/agents/*.md` where `<root>` is what `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" plugin-root <name>` prints — the `$LAZYCORTEX_PLUGIN_DIRS` entry first, then the dev-vault sibling beside core's own tree, and last the `installPath` of the highest-version record in `~/.claude/plugins/installed_plugins.json` among those this repo may use (the install-scope filter below); a walk of `$HOME/.claude/plugins/cache/**` is never the route — it keeps every version ever installed and surfaces copies the registry no longer names. Group: **domain** derived from plugin name via the domain-extraction rule (first `-`-delimited segment, or full name if no `-`). Dispatch string: `<plugin-name>:<stem>`. **Install-scope filter:** the registry is machine-global — keep a plugin's agents only when `~/.claude/plugins/installed_plugins.json` shows it installed at `user` scope, or at `project` / `local` scope with a `projectPath` equal to the main checkout of the current repo (what `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/plugin_locator.py" checkout` prints; a subdirectory or a linked worktree maps to it); a plugin installed only into another project's scope is not part of this repo's surface and its agents are never flagged missing here.
 
 **Rule-writing compliance** — see `lazy-core.rule-writing`. File set: `.claude/rules/*.md`, `$HOME/.claude/rules/*.md`, `plugins/claude/*/rules/*.md`. **Exclude** `**/templates/**/*-template.md` from every check below — templates are skeletons, not rules; their placeholder frontmatter and example clauses would otherwise misfire. Checks:
 
@@ -283,7 +283,7 @@ Scope: the `experts` settings section, the flat `daemon` and `routines` settings
 
 **Path layout constant**: plugin cache lives under `$HOME/.claude/plugins/cache/<registry>/<plugin>/<version>/bin/<plugin>`.
 
-Perform these 21 sub-checks in order:
+Perform these 22 sub-checks in order:
 
 **D1 — `experts` section schema**
 
@@ -375,7 +375,7 @@ Validate the returned sections (`daemon_version` / `routines_version` below are 
 For each key/value in `routines` (skip if D3 found the section absent):
 
 - A routine names its worker in one of two shapes, and the registry validator accepts exactly one of them per routine: a `command` list, or an `expert` name together with a `request` template. Carrying neither, or carrying both, → `[FAIL] routine <name> names neither a command nor an expert + request | .claude/lazy.settings.json` (respectively `... names both a command and an expert`). Do not report a missing `command` on a routine that correctly carries `expert` + `request` — that is the shape every curator and coordinator routine ships in.
-- **`command` shape only.** The `command` value must be a plugin bin path under the 4-level plugin cache layout: `$HOME/.claude/plugins/cache/<registry>/<plugin>/<version>/bin/<plugin>`. Resolve `$HOME` via `Bash(echo $HOME)`. Check path existence via `Bash(test -f '<path>' && echo ok || echo missing)`. Missing → `[FAIL] routine <name> command path does not exist: <path> | .claude/lazy.settings.json`.
+- **`command` shape only.** Run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" routine-validate --cwd <repo-root>)`. It prints one `<name>\t<message>` line per broken entry. A message that starts with `routine <name> does not run` is a command the daemon refuses, because no installed plugin declared it and it is not in the local file → `[FAIL] routine <name> command refused by the daemon | .claude/lazy.settings.json`, `detail:` the message verbatim, `fix: ${CLAUDE_PLUGIN_ROOT}/references/lazy-core.routine-commands.md § 6`.
 - **`expert` shape only.** The named expert must be a key of the `experts` section (from D1). Absent → `[FAIL] routine <name> dispatches unregistered expert <expert> | .claude/lazy.settings.json`.
 
 **D5 — Orphan jobs**
@@ -403,10 +403,12 @@ Stale → `[WARN] stale completed/failed job not yet cleaned: .jobs/<expert>/<jo
 Best-effort check. Three signals (any one passing = alive):
 
 1. `Bash(pgrep -f bin/runner 2>/dev/null && echo running || echo stopped)` → `running`.
-2. `Bash(launchctl list com.lazycortex.runtime.$(basename $(pwd)) 2>/dev/null | grep -q '"PID"' && echo running || echo stopped)` → `running`.
+2. `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit status --repo-root "$PWD")` → `"state": "running"`. The verb looks at the unit started at login and the one started at boot alike.
 3. Compute `5 × max(polling_interval_sec)` across all routines (default 300 s if not available). Find newest `.logs/lazy-core/runtime/*.jsonl` via `Bash(ls -t .logs/lazy-core/runtime/*.jsonl 2>/dev/null | head -1)`. If a file is found, check its mtime: `Bash(find '<newest jsonl>' -maxdepth 0 -mmin +<threshold-minutes>)` prints the path when the file is older than the threshold (`stale`) and nothing when it is fresh (`ok`, → alive); `<threshold-minutes>` is the threshold in seconds divided by 60, rounded down.
 
-If all three signals indicate stopped/stale/absent → `[WARN] runtime daemon appears stale — no pgrep match, no launchctl PID, and no JSONL log line in the last <threshold>s | .logs/lazy-core/runtime/`.
+The same status line carries `awaiting_operator`. `true` → `[WARN] the daemon's service started at boot has to be installed, refreshed or removed — run /lazy-core.daemon-setup and the command it prints | .claude/lazy.settings.local.json`, whatever the liveness signals say; with `daemon.enabled` not `true` the setup skill offers no removal, so the line names `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit remove --repo-root <repo-root>` instead, which prints the command. `null` → the settings are unreadable, which their own check reports.
+
+If all three signals indicate stopped/stale/absent → `[WARN] runtime daemon appears stale — no pgrep match, no running supervisor unit, and no JSONL log line in the last <threshold>s | .logs/lazy-core/runtime/`.
 
 If none of the three probes run (e.g. not on macOS, no runtime configured) → skip silently.
 
@@ -418,7 +420,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" external-dirs check)
 ```
 
-The verb prints JSON rows `{path, status, source, gitignored, ignore_rule}`. Empty list → emit nothing (the repo declares no external directories; this is the common case). Otherwise, one finding per non-`ok` row:
+The verb prints JSON rows `{path, status, source, gitignored, ignore_rule, confirmed}`; `confirmed` is D13's to report. Empty list → emit nothing (the repo declares no external directories; this is the common case). Otherwise, one finding per non-`ok` row:
 
 - `[FAIL]` status `dangling` / `missing` / `wrong_target` — `external dir <path> is <status> | <source>`; `fix: run /lazy-core.doctor and accept Fix L4, or re-run /lazy-core.install`.
 - `[WARN]` status `unconfigured` — `external dirs declared but no source root on record for this checkout | .claude/lazy.settings.local.json`; `fix: re-run /lazy-core.install and answer the external-dirs question`.
@@ -449,14 +451,16 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-audit --repo-root "$PWD")
 ```
 
-The verb prints `{path, present, enabled, allow_unsandboxed, missing_read, missing_write, drift}`. `present: false` → emit nothing (no sandbox file, so expert spawns run unconfined) unless `drift` is non-empty: then `[FAIL]` `sandbox settings are declared (<comma-joined drift>) but no sandbox file records them | .claude/lazy.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`. `enabled: false` → emit nothing (confinement is off; the allowlist neither grants nor denies). Otherwise:
+The verb prints `{path, present, enabled, allow_unsandboxed, missing_read, missing_write, drift, closed_links}`. `present: false` → emit nothing (no sandbox file, so expert spawns run unconfined) unless `drift` is non-empty: then `[FAIL]` `sandbox settings are declared (<comma-joined drift>) but no sandbox file records them | .claude/lazy.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`. `enabled: false` → emit nothing (confinement is off; the allowlist neither grants nor denies). Otherwise:
 
 - `[FAIL]` `allow_unsandboxed` is not `false` — `sandbox allowUnsandboxedCommands is not recorded false, so a command the sandbox blocks is retried unsandboxed | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"` when `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get sandbox --key allowUnsandboxedCommands --scope local)` prints `null` (the local overlay is the only layer the switch counts from; a `true` there is the operator's decision — report it, never flip it).
 - `[FAIL]` each entry of `missing_write` — `sandbox allowWrite does not record <path>, which its sources grant | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`.
 - `[WARN]` each entry of `missing_read` — `sandbox allowRead does not record <path>, which its sources grant | .runtime/sandbox.settings.json`; same fix.
+- `[FAIL]` each `closed_links` item of `kind` `external_dir` or `named_link` — `jobs cannot write <path> -> <target> | .claude/lazy.settings.local.json`; `fix: <remedy>`. Report only: opening a directory to jobs is the operator's decision.
+- `[INFO]` each `closed_links` item of `kind` `link` — `link <path> -> <target> opens nothing to jobs | <path>`; no fix unless a job has to write there, then `<remedy>`.
 - `[WARN]` each entry of `drift`, with the message `sandbox <key> is declared in lazy.settings.local.json but the sandbox file records it differently | .runtime/sandbox.settings.json` (for `enabled` and `allowUnsandboxedCommands`: the file records a value other than the one the local overlay sets, or its default `true` / `false`; a tracked `sandbox` section is ignored, D20 reports it); same fix (the expert pump re-derives the file before the next spawn on its own).
 
-The sync rebuilds both allowlists from their sources — the checkout and the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` (read and write), on macOS the host's per-user temporary directory (read and write), the plugin cache (read), the paths the local-overlay setting `sandbox.filesystem` declares, and every location those reach through a symlink — and drops every recorded entry no source names; `missing_*` therefore never names an entry the rebuild would drop. The confinement is checked against the resolved path, so a source reached through a symlink grants nothing where the data lives until its target is recorded: every write there fails with `Operation not permitted` while the recorded config still reads as correct.
+The sync rebuilds both allowlists from their sources — the checkout and the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<checkout name>/` (read and write), on macOS the host's per-user temporary directory (read and write), the plugin cache (read), the paths the local-overlay setting `sandbox.filesystem` declares, and the external directories `external_dirs.confirmed` names there — and drops every recorded entry no source names; `missing_*` therefore never names an entry the rebuild would drop. The confinement is checked against the resolved path, so a source reached through a symlink grants nothing where the data lives until its target is recorded: every write there fails with `Operation not permitted` while the recorded config still reads as correct.
 
 **D14 — Protocol response envelope**
 
@@ -474,11 +478,11 @@ No entries → emit nothing.
 
 **D15 — Operator git hooks undecided under the runtime**
 
-A hook the operator keeps in this repo is written for a person at a keyboard. Under the runtime the same hook fires on autonomous commits, and one that rewrites files after the commit is assembled leaves a dirty tree the runtime halts on. The daemon therefore runs only the hooks named in `daemon.git.allowed_hooks`; every other one is silently absent from its filtered directory. Silently is the problem — an operator who adds a guard hook expecting it to gate the daemon's commits gets no signal that it never ran.
+A hook the operator keeps in this repo is written for a person at a keyboard. Under the runtime the same hook fires on autonomous commits, and one that rewrites files after the commit is assembled leaves a dirty tree the runtime halts on. The daemon therefore runs only the hooks named in `daemon.git.allowed_hooks`, a key that counts only from the local overlay (read it with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get daemon --key git/allowed_hooks --scope local)`); every other one is silently absent from its filtered directory. Silently is the problem — an operator who adds a guard hook expecting it to gate the daemon's commits gets no signal that it never ran.
 
 The filtered hook directory is the routine subprocess's, so this applies to a manually ticked checkout exactly as to a supervised one; `daemon.enabled` does not gate it. Resolve the operator's hook directory — `core.hooksPath` when set (relative values resolve against the repo root), else `<git-common-dir>/hooks` — and list the executable files in it, ignoring `*.sample`.
 
-- `[WARN]` per executable hook whose filename is absent from `daemon.git.allowed_hooks` — `operator hook <name> does not run under the daemon | <hooks-dir>/<name>`; `fix: add "<name>" to daemon.git.allowed_hooks, or leave it out deliberately — the daemon runs no unlisted hook`.
+- `[WARN]` per executable hook whose filename is absent from `daemon.git.allowed_hooks` — `operator hook <name> does not run under the daemon | <hooks-dir>/<name>`; `fix: add "<name>" to daemon.git.allowed_hooks in .claude/lazy.settings.local.json of the daemon's checkout, or leave it out deliberately — the daemon runs no unlisted hook`.
 
 A hook the plugin family itself installs is still reported: whether a shipped shim should run under the daemon is the operator's decision, not the plugin's, and the shim's own allow-list check is a second, independent gate.
 
@@ -523,18 +527,18 @@ The verb prints `{findings, scanned, skipped}` (exit 1 with an `error` when the 
 - `[INFO]` each `skipped` entry with reason `not_scanned` — `routine <routine> runs <path>, which the check does not read (not Python or shell, or it does not parse) | <path>`; no route.
 - `skipped` entries with reason `plugin_cli` or `unresolved` → emit nothing (an unresolved plugin is D4's finding).
 
-**D20 — Local-only keys still in the tracked file**
+**D20 — Local-only keys in the tracked file**
 
-The daemon runs outside the sandbox and a job can write the tracked settings of its checkout, so a few keys count only from the local overlay: the whole `sandbox` section, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env`, and the whole `providers` section. A tracked value of any of them is ignored. Run:
+The daemon runs outside the sandbox and a job can write the tracked settings of its checkout, so a few keys count only from the local overlay: the whole `sandbox` section, `daemon.git.worktree_bootstrap_cmd`, `daemon.git.post_push_hook`, `daemon.git.allowed_hooks`, the whole `daemon.supervisor` block, `daemon.token_env`, the whole `providers` section, the whole `live_session` section, `external_dirs.root`, and `external_dirs.confirmed`. A tracked value of any of them is ignored and never copied into the overlay. Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-localize --check --cwd "$PWD")
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-ignored --cwd "$PWD")
 ```
 
-The verb prints `{"tracked": [<dotted key>, ...]}` and exits 0 when the list is non-empty, 1 when it is empty; exit 2 with one stderr line means a settings file does not parse — that is D3's `[FAIL]`, emit nothing here.
+The verb prints `{"ignored": [<dotted key>, ...], "file": <path>}` and exits 0 when the list is non-empty, 1 when it is empty; exit 2 with one stderr line means a settings file does not parse — that is D3's `[FAIL]`, emit nothing here. Exit 1 without that JSON is a crash: `[FAIL] settings-ignored gave no answer: <stderr> | .claude/lazy.settings.json`. `commands` is present only when the tracked file records `daemon.git.post_push_hook` and maps that key to the recorded command. No other value is printed; never read or quote one yourself.
 
-- `[WARN]` each entry of `tracked` — `<key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json`; `fix: run /lazy-core.setup — its core migration steps 001-local-only-daemon-keys and 004-local-only-sandbox-section move the value into the local overlay of this checkout and of the daemon checkout, then drop it from the tracked file`.
-- Empty `tracked` → emit nothing.
+- `[WARN]` each entry of `ignored` — `<key> is recorded in the tracked file, where it enables nothing: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json`; `fix: find in git who wrote it, commit or copy uncommitted changes of that file, then remove the key with <the command above, ${CLAUDE_PLUGIN_ROOT} substituted, plus --drop>; to enable it, set it yourself in .claude/lazy.settings.local.json of the checkout that needs it (for jobs and the daemon, the one the daemon runs from)`. For a key `commands` holds, append `; command: <the command, whole and verbatim>` to the `fix:`. Only the operator acts on it: no skill or agent writes such a key into an overlay.
+- Empty `ignored` → emit nothing.
 
 **D21 — Aspects assigned to an agent that takes none**
 
@@ -544,6 +548,18 @@ An agent whose frontmatter carries `aspects: false` takes no aspects (`lazy-core
 - No `aspects:` key, or any other value → emit nothing (another value is the agent-writing check's `[FAIL]`).
 
 Entries whose agent did not resolve are D2's finding — skip them here. Expert composition is operator content — report only, never auto-repair.
+
+**D22 — Providers without a weekly limit or with unusable settings**
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" provider-usage --cwd "$PWD")
+```
+
+The verb prints a JSON list, one row per provider of this checkout, and exits 1 when a row carries an `error`. Exit 1 without a JSON list is a crash: `[WARN] provider-usage gave no answer: <stderr> | .claude/lazy.settings.local.json`. Report only: the numbers are the operator's.
+
+- `[INFO]` each row with `unlimited` true — `provider <provider> is paid per token and has no weekly limit: its spend is never a reason to stop | .claude/lazy.settings.local.json`; `fix: /lazy-core.providers account to set the limit and the prices, when one is wanted`.
+- `[WARN]` each row with a non-null `error` — `provider <provider>: <error> | .claude/lazy.settings.local.json`; `fix: /lazy-core.providers`.
+- Every other row → emit nothing.
 
 ### Structured report shape (Agents A, B, C — unchanged)
 
@@ -586,7 +602,7 @@ plugins_scanned: <n>  warn: <m>
 - [FAIL] routines section is not a dict | .claude/lazy.settings.json
 - [WARN] experts configured but lazy-expert.pump routine absent from routines | .claude/lazy.settings.json
 - [FAIL] routine <name> has no command field | .claude/lazy.settings.json
-- [FAIL] routine <name> command path does not exist: <path> | .claude/lazy.settings.json
+- [FAIL] routine <name> command refused by the daemon | .claude/lazy.settings.json
 
 ### orphan_jobs
 - [WARN] orphan job directory .jobs/<expert>/ — expert not in lazy.settings.json[experts] | .jobs/<expert>/
@@ -595,7 +611,7 @@ plugins_scanned: <n>  warn: <m>
 - [WARN] stale completed/failed job not yet cleaned: .jobs/<expert>/<job-id>/ (age > threshold) — pump may not be running | .jobs/<expert>/<job-id>/
 
 ### daemon_liveness
-- [WARN] runtime daemon appears stale — no pgrep match, no launchctl PID, and no JSONL log line in the last <threshold>s | .logs/lazy-core/runtime/
+- [WARN] runtime daemon appears stale — no pgrep match, no running supervisor unit, and no JSONL log line in the last <threshold>s | .logs/lazy-core/runtime/
 
 ### review_self_validation
 - [FAIL] review class <class> is validated by its own main writer <key> | .claude/lazy.settings.json[review.classes]
@@ -645,13 +661,17 @@ plugins_scanned: <n>  warn: <m>
 - [INFO] routine <routine> runs <path>, which the check does not read | <path>
 
 ### local_only_keys
-- [WARN] <key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json
+- [WARN] <key> is recorded in the tracked file, where it enables nothing: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json
+
+### providers
+- [INFO] provider <provider> is paid per token and has no weekly limit: its spend is never a reason to stop | .claude/lazy.settings.local.json
+- [WARN] provider <provider>: <error> | .claude/lazy.settings.local.json
 
 ### summary
 pass: <n>  warn: <n>  fail: <n>
 ```
 
-The `aspect_conflicts`, `aspects_not_taken`, `external_dirs`, `inbox_ownership`, `worktree_environment`, `error_ledger` and `local_only_keys` groups are omitted entirely when they carry no findings — a repo that declares no external directories is the common case.
+The `aspect_conflicts`, `aspects_not_taken`, `external_dirs`, `inbox_ownership`, `worktree_environment`, `error_ledger`, `local_only_keys` and `providers` groups are omitted entirely when they carry no findings — a repo that declares no external directories is the common case.
 
 ## Phase 3 — Render
 
@@ -794,7 +814,7 @@ Render Agent D findings, grouped by sub-check. Omit any sub-check whose findings
 
 **Expert configuration** — one line per `[FAIL]` from D1 (schema) and D2 (agent reference resolution); route on D1: add the missing fields per the expert schema, or re-run `/lazy-core.install` to re-scaffold the entry. Route on D2: correct the `agent` ref to a resolvable format (`<plugin>:<name>`, `user:<name>`, bare `<name>`), or delete the entry. Show the `[INFO]` experts count line when all schema checks pass.
 
-**Loop settings** — one line per `[FAIL]` or `[WARN]` from D3 (runtime schema) and D4 (routine command resolvability); route on D3: re-run `/lazy-core.install` to scaffold or repair the flat `daemon` and `routines` sections. Route on D4: install the missing plugin, or unregister the routine via `/lazy-routine.unregister`. Omit the section if all pass.
+**Loop settings** — one line per `[FAIL]` or `[WARN]` from D3 (runtime schema) and D4 (routine command resolvability); route on D3: re-run `/lazy-core.install` to scaffold or repair the flat `daemon` and `routines` sections. Route on D4: install or update the plugin the message names, move the operator's own command to the local file via `/lazy-routine.register --force`, or unregister the routine via `/lazy-routine.unregister`. Omit the section if all pass.
 
 **Job hygiene** — one line per `[WARN]` from D5 (orphan jobs) and D6 (stale DONE/DEAD jobs); route on D5: delete the orphan directory once its output is no longer wanted, or re-register the expert. Route on D6: start the pump so cleanup runs. Omit the section if no warnings.
 
@@ -822,9 +842,11 @@ Render Agent D findings, grouped by sub-check. Omit any sub-check whose findings
 
 **Error-ledger bypass** — one line per `[WARN]` from D19, each naming file and line and carrying its `fix:` route: exit non-zero, or report through the core `error-record` verb with a cause from a constant — which one fits is the operator's call. Then one line per D19 `[INFO]`. Omit the section when D19 produced no findings.
 
-**Local-only keys** — one line per `[WARN]` from D20, with its `fix:` route (`/lazy-core.setup`, whose core migration step moves the value). Omit the section when D20 produced no findings.
+**Local-only keys** — one line per `[WARN]` from D20, with the `fix:` route D20 words. Omit the section when D20 produced no findings.
 
-**Expert runtime summary**: `PASS: <n> | WARN: <n> | FAIL: <n>` (count across all D1–D20 findings).
+**Providers** — one line per `[WARN]` and `[INFO]` from D22, each with its `fix:` route. Rendered despite being `[INFO]` — an API that nothing stops is worth the operator's look. Omit the section when D22 produced no findings.
+
+**Expert runtime summary**: `PASS: <n> | WARN: <n> | FAIL: <n>` (count across all D1–D22 findings).
 
 ### Logging compliance
 
@@ -847,5 +869,5 @@ Close the report with the contract's summary line — `audit: <LEVEL> (<N> findi
 - **`/lazy-core.audit` exits with "lazy.settings.json is not valid JSON"** — the file was hand-edited and broke JSON syntax → fix the syntax or re-scaffold via `/lazy-core.install`.
 - **Agent D reports "reference did not resolve" for an expert** — the `agent` field uses an unrecognised format or points to a non-existent artifact. Check the reference format (`<plugin>:<name>`, `user:<name>`, or bare `<name>`) and verify the artifact is installed → run `/lazy-core.install` to re-register.
 - **Routine command FAIL when the plugin is installed** — the plugin cache uses a 4-level path `<registry>/<plugin>/<version>/bin/<plugin>`; an older install used a 3-level layout. Re-install the plugin to refresh the bin path in the routine entry.
-- **D7 daemon liveness check always WARN on first use** — the runtime hasn't been started yet; this is expected after initial install → start the daemon via `launchctl load` or `systemctl --user start` as offered by `/lazy-core.install`.
+- **D7 daemon liveness check always WARN on first use** — the runtime hasn't been started yet; this is expected after initial install → install and start its unit with `/lazy-core.daemon-setup`.
 - **Agent D silently reports nothing** — `PYTHONPATH=${CLAUDE_PLUGIN_ROOT}/bin` was not resolved (sandboxed environment or missing plugin path). Verify `${CLAUDE_PLUGIN_ROOT}` resolves to the plugin install path and `bin/lazy_settings.py` is present.

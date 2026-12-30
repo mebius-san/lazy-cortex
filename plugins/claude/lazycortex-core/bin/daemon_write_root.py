@@ -5,8 +5,6 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import EnvVar  # pylint: disable=import-error
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from plugin_locator import query_main_checkout  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -30,7 +28,7 @@ class DaemonWriteRoot:
 
   Every write a job makes outside its checkout lands here: tool caches under one shared
   directory, temporary files under a directory of the job's own. The location depends only on
-  the host's cache home and the name of the repository's main checkout, so nothing a job can
+  the host's cache home and the name of the checkout's own directory, so nothing a job can
   write moves it.
 
   Attributes:
@@ -50,41 +48,38 @@ class DaemonWriteRoot:
   @classmethod
   def for_repo(cls, repo: Path | str) -> DaemonWriteRoot:
     """
-    Return the write root of the repository a directory belongs to.
+    Return the write root of a checkout.
 
     Guarantees:
-      - A linked worktree, a subdirectory and the main checkout of one repository get the same
-        write root.
-      - The location is read from the process environment and the repository's main checkout
-        alone, never from a settings file or a project file.
+      - The location is read from the process environment and the checkout's own path alone, never from a settings
+        file, a project file or git's records, so nothing a job can write chooses it.
 
     Args:
-      repo: Any directory of the repository: its main checkout, a subdirectory or a linked worktree.
+      repo: Root of the checkout; a linked worktree is a checkout of its own.
 
     Returns:
-      The write root `<cache home>/lazy-runtime/<main checkout name>`, where the cache home is
+      The write root `<cache home>/lazy-runtime/<checkout name>`, where the cache home is
       `$XDG_CACHE_HOME` when set and non-empty, else `~/.cache`; the directory need not exist.
     """
 
     # Contract:
-    # A linked worktree, a subdirectory and the main checkout of one repository get the same
-    # write root.
-
-    # Contract:
-    # The location is read from the process environment and the repository's main checkout
-    # alone, never from a settings file or a project file.
+    # The location is read from the process environment and the checkout's own path alone, NEVER from a settings
+    # file, a project file or git's records: a job can write all of these, and a name taken from them would let it
+    # reach the write root of another project.
 
     # Domain(runtime.job-execution):
     # # Every write of a daemon job outside its checkout lands in one directory
     # A job of the daemon writes tool caches and temporary files outside the checkout it works in. All of them
     # land in one directory of the host's cache home, named after the project's checkout, so the confinement
     # grants exactly one place and no tool has to be named in advance. The location depends only on the host
-    # and on the checkout's name; nothing a job can write, neither a settings file nor a project file, moves it.
-    # Every working copy of the project, the jobs' own copies included, shares the one directory.
+    # and on the checkout's name; nothing a job can write, neither a settings file, nor a project file,
+    # nor the repository's records of its working copies, moves it. A second working copy of the project that runs
+    # jobs of its own therefore has a directory of its own, while the copies made for single jobs use the one of the
+    # checkout whose daemon runs them.
 
     # an explicit cache home wins over the home-relative default
     cache_home = os.environ.get(EnvVar.XDG_CACHE_HOME) or str(Path.home() / _XDG_CACHE_DEFAULT)
-    return cls(path = Path(cache_home).absolute() / _RUNTIME_DIR / query_main_checkout(Path(repo)).name)
+    return cls(path = Path(cache_home).absolute() / _RUNTIME_DIR / Path(repo).resolve().name)
 
   @property
   def cache_dir(self) -> Path:

@@ -1,0 +1,17 @@
+{
+  "history.request-processed": "запрос [[{wikilink}]] принят → обработан",
+  "stats.request-status.accepted": "принято",
+  "stats.request-status.draft": "в черновике",
+  "stats.request-status.rejected": "отклонено",
+  "stats.request.few": "запроса",
+  "stats.request.many": "запросов",
+  "stats.request.one": "запрос",
+  "upstream-explainer.actions": "Решения оператора по юниту: отметьте один чекбокс — следующий тик его исполнит.",
+  "upstream-explainer.fetch-status": "Итог последнего планового фетча репозитория-источника.",
+  "upstream-explainer.history": "Закрытые реквесты юнита; строки дописывает рутина.",
+  "upstream-explainer.invalid-names": "Каталоги источника с именами, небезопасными для вольта — юниты по ним не создаются.",
+  "upstream-explainer.not-mirrored-current": "Файлы источника, не попавшие в текущее зеркало (source/): слишком большие или нетекстовые. Оценивайте юнит с учётом того, чего здесь нет.",
+  "upstream-explainer.not-mirrored-processed": "Файлы, отсутствовавшие в последнем принятом снапшоте (processed/) — базе, от которой меряется дрейф.",
+  "upstream-explainer.units": "Живая сводка юнитов источника (Dataview).",
+  "upstream-root-note": "_Зеркала внешних источников — по папке на каждый настроенный репозиторий._"
+}

@@ -83,6 +83,9 @@ from expert_runtime import SessionTimeoutConfigError, resolve_agent_model, resol
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from lazy_settings import load_section, resolve_agent_model_tier  # noqa: E402
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+# pylint: disable-next=import-error,wrong-import-position
+from routine_commands import RoutineCommandGate  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
@@ -99,12 +102,21 @@ from plugin_locator import query_repo_root  # noqa: E402
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from provider_env import (  # noqa: E402
-  CLAUDE_PROVIDER, ProviderConfigError, ProviderKey, apply_spawn_env, resolve_expert_provider, resolve_token,
-  validate_entry,
+  CLAUDE_PROVIDER, ProviderConfigError, ProviderKey, apply_spawn_env, bind_routine, find_provider_name,
+  resolve_expert_provider, resolve_provider, resolve_token, validate_entry,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import rate_limit_flag  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import provider_usage  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import spend_ledger  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+from provider_accounts import resolve_account  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: ReferenceError is reference_resolver's domain exception, not the builtin
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -114,13 +126,14 @@ from reference_resolver import resolve, ReferenceError  # noqa: E402
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from constants import (  # noqa: E402
+  ClosedLinkKey,
+  ClosedLinkKind,
   ClaudeSettingsFile,
   DaemonKey,
   HaltReason,
   InboxGuardKey,
   JobConfigKey,
   ProjectInstructionFile,
-  RateLimitGuardKey,
   RoutineKey,
   RoutineType,
   SandboxKey,
@@ -280,6 +293,7 @@ class ResultKey:
     EXPERTS: The per-expert result list of the verdict document.
     SUMMARY: The one-line headline of the verdict document.
     NAME: The expert or server name.
+    ROUTINE: The routine whose provider and model the launch takes, or null for the expert's own.
     STATIC: The static-check finding list.
     DYNAMIC: The dynamic-probe result block, or null when the probe was skipped.
     SETTING_SOURCES: The effective `--setting-sources` scopes the spawn will pass.
@@ -316,6 +330,7 @@ class ResultKey:
   SUMMARY = "summary"
   # The expert or server name.
   NAME = "name"
+  ROUTINE = "routine"
   # The static-check finding list.
   STATIC = "static"
   # The dynamic-probe result block, or null when the probe was skipped.
@@ -461,25 +476,6 @@ def _resolve_settings_path(repo: Path) -> Path:
   return Path(repo) / SettingsFile.REL
 
 
-def _load_rate_guard_cfg(repo: Path) -> dict:
-  """
-  Load the rate-limit guard configuration from a repository's daemon settings section.
-
-  Notes:
-    - Reads `lazy.settings.json` and its local overlay from disk.
-
-  Args:
-    repo: Repository root whose `lazy.settings.json` is consulted.
-
-  Returns:
-    The guard configuration the daemon section resolves to.
-
-  Raises:
-    json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
-  """
-  return rate_limit_flag.resolve_config(load_section(_resolve_settings_path(repo), SettingsKey.DAEMON))
-
-
 def collect_target_experts(repo: Path) -> list[str]:
   """
   Enumerate the experts every expert-shape routine dispatches.
@@ -528,6 +524,53 @@ def collect_target_experts(repo: Path) -> list[str]:
 
   # the targets in first-seen order
   return seen
+
+
+def _collect_bindings(repo: Path, expert: str) -> list[str]:
+  """
+  Name the routines that launch an expert differently from its own settings and from one another.
+
+  A launch differs by its provider or its model. Routines that ask for the same launch are named once.
+
+  Args:
+    repo: Repository root whose settings are read.
+    expert: Bare local expert name.
+
+  Returns:
+    The first routine of each differing launch, in declaration order; empty for an unregistered expert.
+
+  Raises:
+    ValueError: If a settings file is not valid JSON or not a JSON object.
+    OSError: If a settings file exists and cannot be read.
+  """
+  settings = _resolve_settings_path(repo)
+  entry = load_section(settings, SettingsKey.EXPERTS).get(expert)
+
+  # guard: an unregistered expert has nothing a routine could bind
+  if not isinstance(entry, dict):
+    return []
+  routines = load_section(settings, SettingsKey.ROUTINES)
+
+  # Domain(runtime.preflight):
+  # # One check per way an expert is launched
+  # A routine may send the expert it dispatches to a provider or a model of its own, so one expert may be launched
+  # in several ways, and one of them may be broken while the others work. The expert is checked as its own settings
+  # launch it, and once more for every different provider and model its routines ask for. Routines that ask for the
+  # same launch share one check.
+
+  # the launch of the expert's own settings is checked anyway, so only the differing ones are named
+  seen = [ ( find_provider_name(entry), entry.get(JobConfigKey.MODEL) ) ]
+  found: list[str] = []
+  for name, cfg in routines.items():
+    # guard: not a routine that dispatches this expert
+    if not isinstance(cfg, dict) or cfg.get(RoutineKey.EXPERT) != expert:
+      continue
+    bound = bind_routine(routines, entry, name)
+    launch = ( find_provider_name(bound), bound.get(JobConfigKey.MODEL) )
+    if launch not in seen:
+      seen.append(launch)
+      found.append(name)
+  return found
 
 
 def _collect_routine_protocols(repo: Path, expert: str) -> list[str]:
@@ -669,7 +712,8 @@ def _repo_checks(repo: Path) -> list[dict]:
     that forces it on, one `fail` per gated `permissions.additionalDirectories` entry in the tracked
     `.claude/settings.json`, one `warn` per gated entry in `.claude/settings.local.json`, and one
     `fail` per settings file that does not parse, one `fail` for a malformed `models` block, and one `warn`
-    for a `providers` entry under the reserved name `claude`; empty when the checkout owns every inbox it
+    for a `providers` entry under the reserved name `claude`, and one `fail` per routine whose command may not run;
+    empty when the checkout owns every inbox it
     scans, its sandbox scope matches its declaration and covers everything it grants with the retry closed
     (or records no scope and declares none, or confinement off), its settings files carry no gated entry,
     and its `models` block and providers registry are sound.
@@ -683,7 +727,33 @@ def _repo_checks(repo: Path) -> list[dict]:
     _build_finding(Level.FAIL, f"inbox ownership: {finding[InboxGuardKey.DETAIL]}")
     for finding in check_inbox_collision(repo)
   ] + _sandbox_checks(repo) + _autoupdate_checks(repo) + _settings_scope_checks(repo) \
-    + _checkout_limit_checks(repo) + _experts_file_checks(repo)
+    + _checkout_limit_checks(repo) + _experts_file_checks(repo) + _routine_command_checks(repo)
+
+
+def _routine_command_checks(repo: Path) -> list[dict]:
+  """
+  Report the routines whose command may not run.
+
+  Args:
+    repo: Root of the checkout whose routines are judged.
+
+  Returns:
+    One `fail` finding per refused routine.
+
+  Raises:
+    ValueError: If a settings file is not valid JSON or not a JSON object.
+    OSError: If a settings file cannot be read.
+  """
+
+  routines = load_section(repo / SettingsFile.REL, SettingsKey.ROUTINES)
+  gate = RoutineCommandGate(repo = repo)
+
+  # an entry that is no object is the routine validator's finding
+  refusals = [
+    gate.find_refusal(name, cfg) for name, cfg in routines.items()
+    if isinstance(cfg, dict)
+  ]
+  return [ _build_finding(Level.FAIL, refusal) for refusal in refusals if refusal is not None ]
 
 
 def _read_settings_doc(path: Path) -> tuple[object, str | None]:
@@ -795,6 +865,25 @@ def _user_scope_checks() -> list[dict]:
   ]
 
 
+def _build_closed_finding(record: dict[str, str]) -> dict:
+  """
+  Build the finding for one link or declared directory that opens nothing to jobs.
+
+  Args:
+    record: The place's record, keyed by `ClosedLinkKey`.
+
+  Returns:
+    An `info` finding for a link nobody declared, a `fail` one for a directory jobs were meant to write.
+  """
+  where = f"{record[ClosedLinkKey.PATH]} -> {record[ClosedLinkKey.TARGET]}"
+
+  # a link nobody declared is usually one no job writes through, such as a virtual environment
+  if record[ClosedLinkKey.KIND] == ClosedLinkKind.LINK:
+    return _build_finding(Level.INFO, f"link {where} opens nothing to jobs; {record[ClosedLinkKey.REMEDY]}")
+  return _build_finding(Level.FAIL, f"jobs cannot write {where}: a job could have declared or redirected it, so "
+                                    f"only the operator opens it; {record[ClosedLinkKey.REMEDY]}")
+
+
 def _sandbox_checks(repo: Path) -> list[dict]:
   """
   Validate that the sandbox scope of a checkout records what a rebuild from its sources would
@@ -802,7 +891,7 @@ def _sandbox_checks(repo: Path) -> list[dict]:
 
   A confined spawn is checked against the location the operating system resolves, so a
   location the file does not record — the daemon write root, a path the local overlay names,
-  or the target of a symlink one of them holds — permits nothing: every write lands as
+  or an external directory it confirms — permits nothing: every write lands as
   `Operation not permitted` and every job dispatched into that directory fails, one after
   another, with nothing in the config looking wrong. A checkout with no
   sandbox file spawns unconfined and has nothing to report — unless its settings declare
@@ -814,12 +903,15 @@ def _sandbox_checks(repo: Path) -> list[dict]:
   Returns:
     One `fail` finding when sandbox keys are declared but no file records them, one `warn` per
     sandbox key on which the file and the declaration disagree, one `fail` when the unsandboxed-retry switch is
-    not recorded closed, one `fail` per write location a rebuild would grant that the file does not record and one
-    `warn` per such read location; empty when the recorded scope holds everything a rebuild grants with the retry
-    closed and nothing drifts, when confinement is recorded as off, or when nothing is recorded or declared.
+    not recorded closed, one `fail` per write location a rebuild would grant that the file does not record, one
+    `warn` per such read location, one `fail` per declared or granted directory kept closed to jobs and one
+    `info` per other link that opens nothing; empty when the recorded scope holds everything a rebuild grants with
+    the retry closed, nothing drifts and nothing is reported closed, when confinement is recorded as off, or when
+    nothing is recorded or declared.
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
+    ValueError: If the local overlay's top level is not a JSON object.
   """
   result = audit(repo)
 
@@ -864,7 +956,7 @@ def _sandbox_checks(repo: Path) -> list[dict]:
     _build_finding(Level.WARN, f"sandbox allowRead does not record '{location}', which its sources grant — a "
                                f"confined spawn cannot read there; {remedy}")
     for location in result[SandboxSyncKey.MISSING_READ]
-  ]
+  ] + [ _build_closed_finding(record) for record in result[SandboxSyncKey.CLOSED_LINKS] ]
 
 
 def _autoupdate_checks(repo: Path) -> list[dict]:
@@ -973,14 +1065,15 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   launching nothing. A missing or unresolvable required reference and an unresolved model are
   reported as `fail`. An explicit model outside the four tier aliases is a `fail` for an expert
   bound to a provider, matching the refusal dispatch raises, and a soft `warn` for an expert
-  without one. A declared queue `priority` that is not an integer is reported as a `warn`. The findings of the
+  without one. A provider the dispatch would refuse, or an account the pump could not use, is a `fail` too. A
+  declared queue `priority` that is not an integer is reported as a `warn`. The findings of the
   expert's own session-limit checks, a malformed `timeout_sec` or `max_budget_usd`, are reported too; the
   checkout-wide `models` block is left to the checkout-level checks.
 
   Notes:
     - Reads `lazy.settings.json`, its local overlay, the referenced files and each declared
-      `mcp_config` file from disk, plus `~/.claude/settings.json` when the user scope is declared;
-      nothing is written.
+      `mcp_config` file from disk, plus `~/.claude/settings.json` when the user scope is declared and
+      `~/.claude/lazy.settings.json` when the provider names an account; nothing is written.
 
   Args:
     repo: Repository root whose references and settings are consulted.
@@ -1055,7 +1148,11 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   provider = None
   try:
     provider = resolve_expert_provider(repo, entry)
-  except ProviderConfigError as error:
+    if provider is not None:
+      resolve_account(provider)
+
+  # an accounts file nobody can read keeps the jobs from starting just as a wrong account does
+  except ValueError as error:
     provider_refused = True
     findings.append(_build_finding(Level.FAIL, str(error)))
 
@@ -1872,7 +1969,8 @@ def _apply_provider_probe(repo: Path, entry: dict,
   Point a provider-bound expert's probe at the endpoint and model its real job would use.
 
   Notes:
-    - Rewrites `env` in place when the provider resolves and its token is found.
+    - Rewrites `env` in place when the provider resolves, its account is usable and its token is found.
+    - An account the provider names is read from `~/.claude/lazy.settings.json`.
     - The providers registry and the daemon's token variable name come from the local settings overlay only.
 
   Args:
@@ -1882,8 +1980,9 @@ def _apply_provider_probe(repo: Path, entry: dict,
     env: Probe spawn environment to rewrite.
 
   Returns:
-    A tuple of the refusal message (or `None` when the probe may spawn), the model the probe runs on, and the
-    name of the provider the probe is bound to (`None` for the Claude subscription).
+    A tuple of the refusal message (or `None` when the probe may spawn; an unusable account is refused too), the
+    model the probe runs on, and the name of the provider the probe is bound to (`None` for the Claude
+    subscription).
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
@@ -1891,7 +1990,11 @@ def _apply_provider_probe(repo: Path, entry: dict,
   # guard: a provider the dispatch would refuse leaves nothing to probe
   try:
     provider = resolve_expert_provider(repo, entry)
-  except ProviderConfigError as error:
+    if provider is not None:
+      resolve_account(provider)
+
+  # an accounts file nobody can read keeps the jobs from starting just as a wrong account does
+  except ValueError as error:
     refused_model = entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, entry.get(JobConfigKey.AGENT))
     return str(error), refused_model, None
 
@@ -1915,7 +2018,68 @@ def _apply_provider_probe(repo: Path, entry: dict,
   return None, model, provider[ProviderKey.NAME]
 
 
-def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
+def _record_probe_spend(repo: Path, name: str, model: str | None, stdout: str) -> None:
+  """
+  Count the money one probe spent against the account of its API provider.
+
+  Best-effort: a count that cannot be made is named on stderr and never fails the probe.
+
+  Notes:
+    - Writes to the account's spend ledger; a provider with no account is not counted.
+
+  Args:
+    repo: Repository root whose settings declare the provider.
+    name: Name of the provider the probe was bound to.
+    model: The model the probe ran on, a tier alias, or None.
+    stdout: The probe's captured stream-json output.
+  """
+  # a failed count never fails the probe, but is said aloud
+  try:
+    provider = resolve_provider(repo, name)
+    account = resolve_account(provider)
+    if account is not None:
+      spend_ledger.record(
+        provider[ProviderKey.ACCOUNT], account, stdout, repo = repo, provider = name,
+        # waiver: writer self-identification label, not a reusable domain key
+        model = provider[ProviderKey.MODELS].get(model, model or ""), source = "preflight-probe")
+  except (OSError, ValueError) as error:
+    sys.stderr.write(f"spend of provider {name} not recorded: {error}\n")
+
+
+def _is_provider_held(repo: Path, entry: dict) -> bool:
+  """
+  Report whether the expert's provider keeps its jobs waiting now.
+
+  A provider that does not resolve, or whose account cannot be used or read, holds nothing, so the probe itself names
+  the cause.
+
+  Args:
+    repo: Repository root whose settings and stops are judged.
+    entry: The `experts[<expert>]` settings block.
+
+  Returns:
+    True while the provider's jobs wait.
+
+  Raises:
+    ValueError: If a settings file of the checkout is not valid JSON or not a JSON object, or the provider's stop
+      boundary is unusable.
+    OSError: If the project's settings, its `state.json` or a spend ledger exist and cannot be read.
+  """
+  # an account that cannot be used or read holds nothing: the probe itself refuses it and names the cause
+  try:
+    if (provider := resolve_expert_provider(repo, entry)) is not None:
+      resolve_account(provider)
+  except ValueError:
+    return False
+
+  # a provider that does not resolve holds nothing for the same reason
+  try:
+    return provider_usage.find_resume(repo, find_provider_name(entry)) is not None
+  except ProviderConfigError:
+    return False
+
+
+def _run_probe(repo: Path, entry: dict, *, expert: str | None = None, refusal: str | None = None) -> dict:
   """
   Emulate one expert launch and classify its MCP init and agent resolution.
 
@@ -1928,8 +2092,8 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
 
   For an expert bound to a provider, the probe runs on the model the job would get and in the
   provider's environment, so it reaches the same endpoint and model as the real job. A provider the
-  dispatch would refuse, or a token found nowhere, is reported as a spawn error and nothing is
-  launched.
+  dispatch would refuse, an account the pump could not use, or a token found nowhere, is reported as a spawn
+  error and nothing is launched.
 
   For a probe that names its expert, the command line carries the same `--max-budget-usd` limit the
   pump would resolve for that expert, provider and model. That model is the one the pump uses: the
@@ -1938,15 +2102,16 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
 
   Notes:
     - Spawns one real `claude` subprocess inside the repository and blocks until it exits or the
-      probe wall budget runs out; no subprocess is spawned when the provider is refused.
+      probe wall budget runs out; no subprocess is spawned when the provider is refused or a refusal is given.
     - For a provider-bound expert, the spawn environment carries the provider's endpoint, token and
       tier aliases, with the operator and daemon credentials removed.
     - Writes the MCP debug log to a temporary file and removes it once read, whether or not the
       spawn started.
     - Sets the MCP timeout variables on a copy of the process environment; the caller's environment
       is left untouched.
-    - May record the shared rate-limit flag when a probe frame trips the guard; a failed write is
+    - Shares the rate-limit readings the probe's frames carry with the whole host; a failed write is
       reported on stderr and never fails the probe.
+    - Counts what the probe spent against the account of its API provider; a failed count is reported on stderr.
     - Reads the repository's sandbox settings file, the project, local and, when the expert opts in, user settings
       files, and the rules directories of the plugins the job leaves out, to compose the settings the probe spawn
       runs with.
@@ -1958,10 +2123,12 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
     repo: Repository root the probe spawn runs inside.
     entry: The `experts[<expert>]` settings block.
     expert: Expert key the probe stands for, used to resolve its session spend limit; `None` probes without a limit.
+    refusal: A reason already found to refuse the launch, or `None`; when given, nothing is launched and it is the
+      spawn error.
 
   Returns:
     A dynamic-result dict with `exit`, `duration_s`, `timed_out`, `spawn_error` (the message, or
-    `None` when the spawn started; carries the refusal message when the provider is refused,
+    `None` when the spawn started; carries the refusal message when one is given or the provider is refused,
     the `models` block is malformed, or the sandbox settings file or a loaded settings file cannot be read or
     parsed),
     `agent_resolved`, a per-server `servers` list, a `best_effort_plugin_dirs` flag,
@@ -1981,6 +2148,7 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
   # a provider-bound probe reaches the job's own endpoint and model; a refusal the pump would meet is
   # reported as a spawn error and nothing is launched; a subscription expert keeps its own env and model
   spawn_error, model, provider_name = _apply_provider_probe(repo, entry, env)
+  spawn_error = refusal or spawn_error
 
   # the session spend limit the real spawn of this expert would get; a malformed block is a refusal the pump
   # would meet too, so it is reported as a spawn error and nothing is launched
@@ -2015,7 +2183,7 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
   argv = build_expert_argv(
     repo, env,
     contract_path = prompt_path, model = model, mcp_config = mcp_config,
-    agent_ref = entry.get(JobConfigKey.AGENT) or "", prompt = _PROBE_PROMPT, settings = json.dumps(settings),
+    agent_ref = entry.get(JobConfigKey.AGENT) or "", settings = json.dumps(settings),
     setting_sources = entry.get(JobConfigKey.SETTING_SOURCES), max_budget_usd = max_budget_usd,
   )
 
@@ -2040,7 +2208,7 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
     # spawn only when no refusal already settled the verdict — a refused provider or unreadable settings never probe
     if spawn_error is None:
       proc = subprocess.run(
-        argv, cwd = repo, env = env,
+        argv, cwd = repo, env = env, input = _PROBE_PROMPT,
         capture_output = True, text = True, timeout = _PROBE_TIMEOUT_SEC, check = False, encoding = "utf-8",
         # waiver: stdlib decode-error mode, not a domain constant
         errors = "replace",
@@ -2049,7 +2217,9 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
       stdout = proc.stdout or ""
   except subprocess.TimeoutExpired as error:
     timed_out = True
-    stdout = error.stdout if isinstance(error.stdout, str) else ""
+    # what a killed probe had printed comes as bytes even in text mode, and it is paid for like any other output
+    # waiver: stdlib decode-error mode, not a domain constant
+    stdout = error.stdout.decode("utf-8", "replace") if isinstance(error.stdout, bytes) else error.stdout or ""
   except OSError as error:
     spawn_error = f"{_MSG_PROBE_UNSPAWNABLE} '{argv[0]}': {error}"
 
@@ -2057,17 +2227,17 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
   # waiver: captured before the rate-limit frame scan so the reported duration is the probe's alone
   duration = round(time.monotonic() - started, 2)
 
-  # a probe is a real spawn with the pump's own stream-json argv, so its frames feed the shared
-  # rate-limit flag exactly as a job run's do; best-effort — a write failure never fails the probe
+  # a probe is a real spawn with the pump's own stream-json argv, so its frames are shared
+  # exactly as a job run's are; best-effort — a write failure never fails the probe
   try:
-    cfg = _load_rate_guard_cfg(repo)
-    if cfg[RateLimitGuardKey.ENABLED]:
-      for info in rate_limit_flag.parse_frames(stdout):
-        if (trigger := rate_limit_flag.evaluate_trigger(info, cfg)) is not None:
-          # waiver: writer self-identification label, not a reusable domain key
-          rate_limit_flag.record(info, trigger, writer = "preflight-probe")
+    # waiver: writer self-identification label, not a reusable domain key
+    rate_limit_flag.record_frames(stdout, writer = "preflight-probe")
   except OSError as error:
     sys.stderr.write(f"rate-limit guard: probe cannot write flag: {error}\n")
+
+  # the probe is paid for like any other session of its provider
+  if provider_name is not None:
+    _record_probe_spend(repo, provider_name, model, stdout)
 
   # a composed prompt the probe wrote for itself goes once the session is over
   _remove_probe_prompt(prompt_path)
@@ -2253,18 +2423,17 @@ def _compute_verdict(static: list[dict], dynamic: dict | None) -> str:
 
   # Domain(runtime.preflight):
   # # A probe the runtime chose not to run proves nothing; a launch the host refused fails
-  # A hard static finding fails an expert outright regardless of whether a probe ran, because a
-  # broken reference or an unresolved model is wrong before any spawn is attempted. When a probe was
-  # deliberately skipped instead of run — the account's rate-limit window is closed at the moment of
-  # the check — its absence carries no verdict weight of its own: the expert passes on its static
-  # findings alone rather than being penalized for a diagnostic the runtime chose not to spend. A
-  # probe the runtime did try to run but the host refused to launch at all is a different case: an
-  # expert that cannot be started cannot serve, so a refused launch fails it just as a probe that ran
-  # and went wrong does. A probe that did run fails the expert on a wall-clock hang, an agent that
-  # never proved it resolved, any declared server landing in an unhealthy state, a session that
-  # loaded the operator's personal instructions or memory although the expert never opted into
-  # them, a session that lacks a plugin the expert works with, or a session that loaded the
-  # project's operator instructions although the project wrote instructions for its experts.
+  # A hard static finding fails an expert outright regardless of whether a probe ran, because a broken reference or
+  # an unresolved model is wrong before any spawn is attempted. When a probe was deliberately skipped instead of run
+  # — the rate-limit guard holds the project at the moment of the check, by its own threshold or by a stop of the
+  # provider — its absence carries no verdict weight of its own: the expert passes on its static findings alone
+  # rather than being penalized for a diagnostic the runtime chose not to spend. A probe the runtime did try to run
+  # but the host refused to launch at all is a different case: an expert that cannot be started cannot serve, so a
+  # refused launch fails it just as a probe that ran and went wrong does. A probe that did run fails the expert on a
+  # wall-clock hang, an agent that never proved it resolved, any declared server landing in an unhealthy state, a
+  # session that loaded the operator's personal instructions or memory although the expert never opted into them, a
+  # session that lacks a plugin the expert works with, or a session that loaded the project's operator instructions
+  # although the project wrote instructions for its experts.
 
   # any hard static failure fails the expert regardless of the probe
   if any(finding.get(ResultKey.LEVEL) == Level.FAIL for finding in static):
@@ -2274,7 +2443,7 @@ def _compute_verdict(static: list[dict], dynamic: dict | None) -> str:
   if not dynamic:
     return Verdict.OK
 
-  # a deliberately skipped probe (rate-limit flag up) is not evidence of failure
+  # a deliberately skipped probe (the rate-limit guard holds the project) is not evidence of failure
   if dynamic.get(ResultKey.SKIPPED):
     return Verdict.OK
 
@@ -2310,31 +2479,41 @@ def _compute_verdict(static: list[dict], dynamic: dict | None) -> str:
   return Verdict.OK
 
 
-def evaluate_expert(repo: Path, expert: str, *, probe: bool) -> dict:
+def evaluate_expert(repo: Path, expert: str, *, probe: bool, routine: str | None = None) -> dict:
   """
   Evaluate one expert: static checks, optional dynamic probe, verdict, and fixes.
 
   Notes:
     - With `probe` true, spawns one real `claude` subprocess inside the repository and blocks
       until it exits or the probe wall budget runs out.
-    - May record the shared rate-limit flag when the probe trips the guard; under a raised flag
-      the probe is skipped rather than run.
+    - Shares with the host every rate-limit reading the probe's stream carries, whatever the guard settings; while
+      the expert's provider is held the probe is skipped rather than run.
+    - Counts what a probe spent against the account of its API provider.
+    - A launch whose provider cannot be judged, over an unusable stop boundary or state, fails alone with the reason
+      as its spawn error.
 
   Args:
     repo: Repository root whose settings and references are consulted.
     expert: Bare local expert name to evaluate.
     probe: When True, run the dynamic launch probe; when False, static checks only.
+    routine: Name of the routine whose provider and model the evaluated launch takes; None for the expert's own.
 
   Returns:
-    A per-expert result dict carrying `name`, `static`, `dynamic` (or `None`),
+    A per-expert result dict carrying `name`, `routine`, `static`, `dynamic` (or `None`),
     `setting_sources`, `verdict`, and `fixes`.
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
+    ValueError: If a settings file is not a JSON object.
+    OSError: If a settings file exists and cannot be read.
   """
   # the settings block drives every check; an unregistered expert reaches them as None
   raw_entry = load_section(_resolve_settings_path(repo), SettingsKey.EXPERTS).get(expert)
   entry = raw_entry if isinstance(raw_entry, dict) else None
+
+  # the launch a routine asks for carries the provider and the model that routine sets
+  if entry is not None and routine is not None:
+    entry = bind_routine(load_section(_resolve_settings_path(repo), SettingsKey.ROUTINES), entry, routine)
   static = _static_checks(repo, expert, entry)
 
   # the declared settings scopes, as written; they are normalized into the result below
@@ -2346,19 +2525,25 @@ def evaluate_expert(repo: Path, expert: str, *, probe: bool) -> dict:
   # only probe a registered expert whose agent statically resolves — a probe with
   # a missing agent would spuriously "pass" via the default-assistant fallback
   if probe and entry is not None and not _has_unresolved_agent(static):
-    # the probe is itself a real `claude -p` spawn — under a raised rate-limit flag it is
-    # skipped with an explicit outcome, never run and never counted as a failure; the same repo
-    # config gates both sides — the skip here and the frame write inside the probe — so a
-    # disabled guard never lets a foreign checkout's record suppress this repo's probes
-    if _load_rate_guard_cfg(repo)[RateLimitGuardKey.ENABLED] and rate_limit_flag.is_raised(repo = repo):
-      dynamic = { ResultKey.SKIPPED: HaltReason.RATE_LIMIT }
-    else:
-      dynamic = _run_probe(repo, entry, expert = expert)
+    # the probe is itself a real `claude -p` spawn — while the expert's provider is held it is
+    # skipped with an explicit outcome, never run and never counted as a failure
+    refusal: str | None = None
+    try:
+      is_held = _is_provider_held(repo, entry)
+
+    # a provider nobody can judge starts no job of its own, so only this launch is refused and the others go on
+    except (ValueError, OSError) as error:
+      is_held, refusal = False, str(error)
+    dynamic = (
+      { ResultKey.SKIPPED: HaltReason.RATE_LIMIT } if is_held
+      else _run_probe(repo, entry, expert = expert, refusal = refusal)
+    )
 
   # fixes are proposed only for a failing expert — a passing one has nothing to repair
   verdict = _compute_verdict(static, dynamic)
   return {
     ResultKey.NAME: expert,
+    ResultKey.ROUTINE: routine,
     ResultKey.STATIC: static,
     ResultKey.DYNAMIC: dynamic,
     ResultKey.SETTING_SOURCES: normalize_setting_sources(
@@ -2373,23 +2558,31 @@ def preflight(repo: Path, *, expert: str | None, probe: bool) -> dict:
   """
   Run the launchability preflight over one or all expert-shape routines' experts.
 
+  An expert is checked as its own settings launch it, and once more for each different provider and model its
+  routines ask for.
+
   Notes:
-    - With `probe` true, spawns one real `claude` subprocess per target, one after another, and
+    - With `probe` true, spawns one real `claude` subprocess per probed launch, one after another, and
       blocks for up to the probe wall budget on each.
-    - May record the shared rate-limit flag when a probe trips the guard; once raised, the
-      remaining targets skip their probes.
+    - Shares with the host every rate-limit reading a probe's stream carries, whatever the guard settings; a target
+      whose provider is held skips its probe.
+    - Counts what each probe spent against the account of its API provider.
+    - A launch whose provider cannot be judged, over an unusable stop boundary or state, fails alone with the reason
+      as its spawn error.
 
   Args:
     repo: Repository root whose settings are read and whose spawns are emulated.
     expert: A single bare local expert to evaluate, or `None` for every target.
-    probe: When True, run the dynamic launch probe per expert; when False, static only.
+    probe: When True, run the dynamic launch probe per launch; when False, static only.
 
   Returns:
-    The full verdict document: `experts` (per-expert results), `repo` (checkout-level
+    The full verdict document: `experts` (one result per expert and differing launch), `repo` (checkout-level
     findings), and a one-line `summary`.
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
+    ValueError: If a settings file is not a JSON object.
+    OSError: If a settings file exists and cannot be read.
   """
   repo = Path(repo)
 
@@ -2397,13 +2590,16 @@ def preflight(repo: Path, *, expert: str | None, probe: bool) -> dict:
   targets = [ expert ] if expert is not None else collect_target_experts(repo)
 
   # evaluate every target, then add the checkout-level findings that belong to no expert
-  results = [ evaluate_expert(repo, name, probe = probe) for name in targets ]
+  results = [
+    evaluate_expert(repo, name, probe = probe, routine = routine)
+    for name in targets for routine in ( None, *_collect_bindings(repo, name) )
+  ]
   repo_findings = _repo_checks(repo)
 
   # a one-line headline the operator reads before drilling into the per-expert detail
   failed = sum(1 for result in results if result[ResultKey.VERDICT] == Verdict.FAIL)
   summary = (
-    f"{len(results)} expert(s) checked ({'static-only' if not probe else 'static+probe'}); "
+    f"{len(results)} expert launch(es) checked ({'static-only' if not probe else 'static+probe'}); "
     f"{failed} failing, {len(results) - failed} ok"
   )
   if repo_findings:

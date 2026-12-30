@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Symptoms, likely causes, and fixes for lazycortex-obsidian — install, iconize, diagram render, plugin updates, tag pages, and vault manifest capture/deploy."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree branching first on which skill aborted or misbehaved (install / iconize-install / iconize-config / iconize-sync / diagram-install / update-plugin / gen-tag-pages); each branch then splits on the specific symptom; each leaf names the troubleshooting entry that resolves it"
@@ -16,8 +16,9 @@ source_skills:
   - lazy-obsidian.audit
   - lazy-obsidian.capture
   - lazy-obsidian.deploy
-source_sha: d9416311f79fb35ac27c6a41e57afa2a54a9253d
-surface_sha: 1738c5e56b10bb3cc2174d861938d7c812b2b0bc667d154422a191a18011e54b
+source_sha: 2eb9215b7c3e09abe0dabcb04863f7421b38f075
+surface_sha: 5a98b54653a99553daae8878c864ec8eb1560017d3da33d1b21ac9a5844ded24
+code_sha: 9eff3bd52ac283770df3d334c3e17cbcf4594af40a38acdcdef81fd040db9eef
 ---
 # Troubleshooting
 
@@ -95,39 +96,62 @@ surface_sha: 1738c5e56b10bb3cc2174d861938d7c812b2b0bc667d154422a191a18011e54b
 
 **Symptom**: `/lazy-obsidian.iconize-sync` runs without errors, but files and folders show no icons in Obsidian.
 
-**Likely cause**: One of two things: Iconize's `data.json` does not exist yet (Obsidian has never launched with the plugin enabled, so it hasn't initialized the file), or the Iconize plugin is not configured to read icons from frontmatter (`iconInFrontmatterEnabled` is not `true`).
+**Likely cause**: If stderr says `hook inert`, see the `check-versions` entry below. Otherwise it is one of two things: Iconize's `data.json` does not exist yet (Obsidian has never launched with the plugin enabled, so it hasn't initialized the file), or the Iconize plugin is not configured to read icons from frontmatter (`iconInFrontmatterEnabled` is not `true`).
 
 **Fix**: Open Obsidian once with the Iconize plugin enabled so it initializes `data.json`. Then re-run `/lazy-obsidian.iconize-install` — its Iconize plugin-install step merges the shipped frontmatter-feature settings (`iconInFrontmatterEnabled: true`, `iconInFrontmatterFieldName: "iconize_icon"`, `iconColorInFrontmatterFieldName: "iconize_color"`) into `data.json`, and Step 2.6 then only checks that they are in place. If Step 2.6 reports `refused`, Iconize is still not configured to paint from frontmatter; the report quotes what differs. Re-run `/lazy-obsidian.update-plugin obsidian-icon-folder` to re-apply the shipped settings, then re-run the install. After that, re-run `/lazy-obsidian.iconize-sync reconcile` to repopulate the frontmatter keys.
 
 ---
 
-## `/lazy-obsidian.iconize-sync` exits with code 5 (version drift)
+## Icons stop painting after an upgrade, or `check-versions` exits 5
 
-**Symptom**: The iconize-sync worker exits with code 5. The error message mentions an incompatible icon-map schema.
+**Symptom**: Icons stop updating, yet `/lazy-obsidian.iconize-sync reconcile` and the other painting commands finish with exit code 0. They print a note on stderr that ends in `hook inert`. `/lazy-obsidian.iconize-sync check-versions` exits with code 5 and prints a JSON report whose icon-map status is incompatible.
 
-**Likely cause**: The plugin was updated via `/plugin update lazycortex-obsidian@lazycortex` and the vault's icon-map declares a `schema_version` this worker no longer supports (or a `min_hook_version` the worker does not satisfy).
+**Likely cause**: The worker cannot use your vault's icon-map. Either the map declares a `schema_version` this worker does not support, or it asks for a newer worker through `min_hook_version`. Only `check-versions` reports this with exit code 5. The painting commands skip their work instead, so icons never block a commit.
 
-**Fix**: Run `/lazy-obsidian.iconize-sync check-versions` to confirm the drift report, then re-run `/lazy-obsidian.iconize-install` — it migrates the icon-map schema where a migration path exists.
+**Fix**: Run `/lazy-obsidian.iconize-sync check-versions` and compare the declared schema and `min_hook_version` with the worker's values in the report.
+
+- If the icon-map is older than the worker, run `/lazy-obsidian.iconize-install`. It migrates the map where a migration path exists.
+- If the map declares a newer schema or a higher `min_hook_version`, run `/plugin update lazycortex-obsidian@lazycortex`. The install reports `blocker-plugin-too-old` in this case and edits nothing.
 
 ---
 
 ## The vault's repaint routine stops committing icon fixes (`reconcile-commit` exits 6)
 
-**Symptom**: New commits land in the vault, but notes whose icons should have changed as a result never get their `iconize_icon` / `iconize_color` frontmatter committed by the automatic repaint. Running `/lazy-obsidian.iconize-sync reconcile-commit` by hand exits with code 6.
+**Symptom**: New commits land in the vault, but the matching `iconize_icon` / `iconize_color` changes are never committed. The `reconcile-commit` run exits with code 6, and its result carries git's reason in `error`.
 
-**Likely cause**: `reconcile-commit` (invoked automatically by the `lazy-obsidian.repaint` routine after every new commit, once `/lazy-obsidian.iconize-install` has registered it) repaints the directories one commit touched, then tries to commit only the notes whose entire diff is confined to their own `iconize_icon` / `iconize_color` lines. Exit code 6 means that commit did not land — most commonly because there was nothing eligible to commit (every touched note also carries unrelated uncommitted changes, so none qualifies), or because git itself refused the commit (a dirty index the operator is mid-work on, or a lock held by another process).
+**Likely cause**: Git refused the repaint commit, for example because another process holds the index lock or a merge is unfinished. The run puts the notes it repainted back to their previous text, lists them in `restored`, and records an `iconize-note:<path>` warning for each.
 
-**Fix**: Run `/lazy-obsidian.iconize-sync reconcile` by hand to see which files it would repaint and why none committed cleanly. If a note's diff mixes icon frontmatter with other edits, commit or stash the other edits first, then re-run `reconcile-commit`. If git itself is the blocker (dirty index, lock), resolve that before the next automatic tick.
+**Fix**: Resolve what the `error` text names. Then run `/lazy-obsidian.iconize-sync reconcile-commit <sha>` with the sha of the commit that triggered the repaint. Without a sha the command does nothing. A plain `reconcile` only rewrites frontmatter: it never commits and reports no reason.
+
+---
+
+## A note keeps its old icon after a commit (`iconize-note:<path>` warning)
+
+**Symptom**: The repaint routine leaves a note's icon unchanged. The run's result lists the note in `restored`, and the error ledger holds an `iconize-note:<path>` warning. The run can still exit with code 0.
+
+**Likely cause**: The note differs from the last commit in more than its icon lines, so the repaint does not commit it. Your unfinished edit never goes into an automatic commit. The note gets its previous text back.
+
+**Fix**: Commit your edits to the note. A later repaint that handles the note without a failure closes the warning on its own.
+
+---
+
+## `reconcile-commit` exits 7, 143 or 1
+
+**Symptom**: The repaint run ends with code 7, 143 or 1, and its result carries an `error` text.
+
+**Likely cause**: Code 7 means the run stopped by itself at half of the routine's timeout, with notes left over. Code 143 means a SIGTERM stopped it. In both cases, what it wrote is committed or put back, unless the `error` names a note that could not be. Code 1 means a note could not be repainted or put back, or an old staged icon change could not be cleared.
+
+**Fix**: For 7 or 143, run `/lazy-obsidian.iconize-sync reconcile-commit <sha>` with the same commit sha. It goes on with the notes left. A large repaint may land as several commits, up to 25 notes each. For code 1, fix what `error` names for the listed notes, then run the same command again.
 
 ---
 
 ## A lot of notes' icons changed after `/lazy-obsidian.iconize-sync reconcile` following a plugin update
 
-**Symptom**: After updating the plugin, running `/lazy-obsidian.iconize-sync reconcile` (directly, or via the repaint routine / `check-versions`) rewrites `iconize_icon` / `iconize_color` on far more notes than you expected, producing a large frontmatter diff across the vault.
+**Symptom**: After updating the plugin, running `/lazy-obsidian.iconize-sync reconcile` rewrites `iconize_icon` / `iconize_color` on far more notes than you expected. The result is a large frontmatter diff across the vault. The repaint routine does the same for the directories a commit touched, and commits the changes itself. `check-versions` only prints a compatibility report and rewrites nothing.
 
 **Likely cause**: Two changes land together in a worker update. First, several document types that used to share one generic icon now each get their own, so every note of those types picks up a new icon on its next resolve. Second, a bug fix in how a state rule (one that only paints a colour, like a stage or status matcher) resolves its icon: it used to borrow whatever icon the note already carried through a self-referential token, and that borrowed value was wrongly treated as the rule naming a real icon — so a note whose icon had gone stale, or was wrong for its type, kept that icon forever, because the walk stopped there and the rule that actually owns the icon (keyed off the note's declared type) was never reached. The worker no longer treats that borrow as a name: the state's colour now carries down to the rule that owns the icon, which re-resolves it from the note's type.
 
-**Fix**: Expected, not a bug. Review the diff the same way you would after `/lazy-obsidian.capture` (see above) — a note whose icon disagreed with its declared type is now corrected; a note no rule claims is left exactly as it was. Commit the repaint once you've confirmed it looks right. Re-running `reconcile` is safe and idempotent.
+**Fix**: Expected, not a bug. Review the diff: a note whose icon disagreed with its declared type is now corrected, and a note no rule claims is left exactly as it was. After a manual `reconcile`, commit the changes once you have confirmed they look right. Re-running `reconcile` is safe and idempotent.
 
 ---
 
@@ -138,6 +162,8 @@ surface_sha: 1738c5e56b10bb3cc2174d861938d7c812b2b0bc667d154422a191a18011e54b
 **Likely cause**: The worker used to launch a callback script as a bare executable, requiring its execute bit to be set, and returned no answer at all — no error, no icon — when that bit was missing. A mode-blind git client strips execute bits on checkout (Obsidian's mobile sync is the common case, along with some Windows checkouts), so a callback that worked on the machine that authored it silently stopped answering everywhere else. The worker no longer checks or requires the execute bit: it reads the callback script's own first line and launches it through whatever interpreter that shebang names. A script with no `#!` line, or naming an interpreter that can't be resolved, is now refused out loud instead of failing dark.
 
 **Fix**: Give the callback script a proper shebang (`#!/usr/bin/env python3` or similar) — the execute bit is never checked and does not need setting. If a shebang is already present and the callback still fails, the stderr message names what interpreter resolution didn't find; fix that path in the shebang line or the environment. Re-run `/lazy-obsidian.iconize-sync reconcile` once fixed.
+
+A callback that does not answer within 10 seconds is reported as timed out. During the commit-triggered repaint, every note that depends on it keeps its icon, is named in the result's `error`, and the run ends with a non-zero code. Make the script answer faster, then run `/lazy-obsidian.iconize-sync reconcile`. If a matcher stays silent with no message at all, check that the script exists under `.claude/callbacks/` or ships with the plugin that owns the rule.
 
 ---
 
@@ -373,9 +399,9 @@ surface_sha: 1738c5e56b10bb3cc2174d861938d7c812b2b0bc667d154422a191a18011e54b
 
 ## Tag-page generation stops: "Missing tag-page template"
 
-**Symptom**: Regenerating tag pages (`lazy-obsidian.gen-tag-pages`) stops immediately with a message about a missing tag-page template at `.claude/templates/lazy-obsidian.tag-page-template.md`.
+**Symptom**: Regenerating tag pages (`lazy-obsidian.gen-tag-pages`) is refused with a message about a missing tag-page template at `.claude/templates/lazy-obsidian.tag-page-template.md`. The refusal comes at the final apply step, after the changes are planned and the summaries are written. No tag page is created or deleted.
 
-**Likely cause**: `/lazy-obsidian.install` has not been run yet at project scope, so the template was never seeded into this repo. The generator refuses to fall back to a bundled default once a local template is expected — the local copy is the single source of truth once it exists.
+**Likely cause**: `/lazy-obsidian.install` has not been run yet at project scope, so the template was never seeded into this repo. The generator never falls back to a bundled default, because your repo's copy is the only source a tag page is built from.
 
 **Fix**: Run `/lazy-obsidian.install` to scaffold the default template, then re-run tag-page generation.
 

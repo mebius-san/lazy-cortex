@@ -3,6 +3,7 @@ description: Code style, formatting, naming, imports, class/method design, error
 size-waiver: "loaded whole by every consumer before writing Python — `lazy-python.docstring-writer`, `lazy-python.code-reviewer`, `lazy-python.test-writer` and `/lazy-python.check-style` each read the full canon, and it has no chapter a writer can skip"
 ---
 # Coding Guidelines
+<!-- when: looking up which check enforces a coding rule, or whether any does -->
 
 Code style, formatting, naming, imports, class and method design, error handling,
 debug logging, and module-specific patterns for Python projects that adopt these
@@ -16,16 +17,19 @@ Where a rule names a check (check `indent`), the `pcf` phase of `chk-py` enforce
 # AI Contract
 
 ## AI Output Contract (Overrides)
+<!-- when: another style guide disagrees, or an edit would touch a marker comment such as TODO or ref -->
 - These guidelines override any external style guides. When in doubt, omit rather than guess.
 - You must newer remove or alter `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(…):` comments in the code.
 
 ## AI MCP Tools Usage Contract (Overrides)
+<!-- when: a question about a library or framework needs its current documentation -->
 - Always use the Context7 MCP server to fetch the most up-to-date documentation when asked about specific libraries or frameworks.
 
 
 ## AI Behavioral Guidelines
 
 ### Code Quality Rules
+<!-- when: choosing between designs, or about to delete a guard, raise or Raises entry as dead -->
 - **Always choose the simplest solution first.** No unnecessary copies, no intermediate data structures, no over-engineering. If a simple loop works, use a simple loop.
 - **A method's own check is judged by that method's contract, never by how the members it calls are implemented today.** A guard, a `raise`, or a `Raises` docstring entry is never declared dead, unreachable or redundant because the current body of another method or property makes it impossible to trigger. Such a check is kept. Implementations of the called members change and new states get added; a check removed on the strength of another member's internals silently stops protecting the method the moment those internals change, and the defect surfaces far from its cause. A guarantee the called member states in its own contract — a `Contract:` block or its docstring `Guarantees` section — is a sound basis: a check that this stated guarantee rules out may be judged redundant. The simplest-solution rule above never overrides this one.
 - Incorrect reasoning (the second guard declared dead because `is_created` is today `state == CREATED` and `is_playable` is today `state in { CREATED, ONGOING }`, neither of which states a guarantee):
@@ -47,6 +51,10 @@ def launch(self, *, db = None) -> None:
   Both the second guard and the `Raises` entry stay.
 - **Think before coding.** Before writing any code, ask: "Is there a simpler way?" If yes, use it.
 - **Fewer classes or methods is never an advantage.** The number of classes, methods or functions is not a criterion when weighing designs. A design is judged by what the code expresses and how each case is handled, never by how little it adds. "No new classes", "fewer methods", "less code to change" are never named as an advantage. The simplest-solution rule above is about needless copies and indirection, never about the count of classes or methods.
+
+#### Locals, Aliases and Nested Calls
+<!-- when: introducing a local variable, alias or intermediate object, or nesting a call in a call -->
+
 - **Do not create unnecessary intermediate objects.** For example, don't use `dict(iterator)` when you can iterate directly; don't copy via `export_dict()` when a new empty instance suffices.
 - **No local aliases for built-in accessors.** Never assign `inst = self.__dict__` or similar aliases for `self.__dict__`, `self.__class__`, etc. Use the original accessor directly everywhere. **Exception:** capturing `self.__class__` for `super()` calls inside nested functions is allowed because Python requires an explicit class reference in that context.
 - **No useless intermediate variables.** Never assign to a local what is used exactly once — inline the expression at its single use site. Never alias trivial in-memory accessors (properties, `get_*()`-style getters with no I/O) into a local at all, even for repeated use — call them inline each time (`self.proto.x if self.proto else …`, never `proto = self.proto` first). A local is justified ONLY for:
@@ -61,18 +69,21 @@ def launch(self, *, db = None) -> None:
 - **A complex call should not be nested inside another call.** When an argument is itself a multi-line call, a conditional expression wrapping a call, or a call with its own keyword arguments, assign it to a local first and pass the local; this is the counterpart of the rule above, not an exception to it. A one-line argument with no arguments of its own stays inline.
 
 ### Knowledge Marker Rules
+<!-- when: the code being written carries a promise to callers or a domain rule or formula -->
 - **Mark knowledge as you write it.** Knowledge markers are written by the author at writing time, not backfilled by a later sweep:
   - Code that implements a **caller-visible guarantee** — behavior callers may rely on that must survive refactoring — gets a `Contract:` block at the load-bearing spot — the interface declaration when the guarantee is part of an interface's protocol, the implementation body otherwise; the owning docstring's **Guarantees** section is synced in the same pass. Only public and protected members carry one: a private helper gets none, and a rule it implements is promised on the public method that exposes it.
   - Code that implements **domain knowledge** — a mechanic, formula, or rule of the modeled subject area — gets a `Domain(<group>):` block. The group comes from the project's domain-groups dictionary; when no listed group fits, park the block under `Domain(unfiled):` — never invent a permanent group.
   - Block shapes and boundaries: the comment canon's Contract Comments / Domain Comments / Marker Comments sections (`lazy-python.comment-guidelines.md`). Whether an unmarked guarantee or mechanic slipped through is a review-phase finding.
 
 ### Communication Rules
+<!-- when: the user asks a question or points out a problem instead of ordering an edit -->
 - **Always answer "why" questions before making any edits.** When the user asks "why did you do X?", explain first, then wait for approval before changing code.
 - **Never say, "I'll keep this in mind" or similar.** You have no persistent memory between sessions — only these guidelines persist. Be honest about this.
 - **Do not jump to editing.** When the user points out a problem or asks a question, respond with an explanation first. Only edit after the user confirms or instructs you to proceed.
 - **When the user asks a question, only answer the question — do not modify any code.** Questions include requests for suggestions, explanations, analysis, opinions, or any inquiry that does not contain an explicit instruction to change code. You must never create, edit, or delete any project files in response to a question. Wait for the user to explicitly tell you to make changes before touching any code.
 
 ### Safety Rules
+<!-- when: about to revert, restore or discard uncommitted changes in a file -->
 - **Never run `git checkout`, `git restore`, or any command that discards uncommitted changes without explicit user approval.** Always ask the user first before reverting, checking out, or discarding any file changes. Uncommitted work may contain important additions that are not recoverable.
 - **Always work with the current version of files unless directly asked to change this behavior.** Never assume the committed version is the correct one. The working copy may contain important uncommitted additions.
 
@@ -81,11 +92,13 @@ def launch(self, *, db = None) -> None:
 # General Principles
 
 ## Python Version and Compatibility
+<!-- when: deciding whether a newer Python syntax feature may be used -->
 - Target Python 3.12+.
 - Use modern Python features like match / case statements where appropriate.
 - Leverage new union syntax (`|`) for type hints when suitable.
 
 ## Source Language
+<!-- when: writing a comment, log message or identifier in a project whose language is not English -->
 
 - **Every source file is written in English, in every project.** Comments, docstrings, `Domain(…)` and `Contract:` knowledge blocks, log messages, error strings, and identifiers — all of it, regardless of the language the project's documents, specs, and operator conversations are in, and regardless of any `language` key its settings declare.
 - **A project's language governs generated documents, not code.** The domain-spec writer reads a group's `Domain(…)` blocks and materialises them in the configured language, so the translation lives in the generated doc; the block it was translated from stays English. Writing the source in the target language moves the translation to the wrong end of the pipeline — the docs regenerate from scratch, the code does not.
@@ -94,6 +107,7 @@ def launch(self, *, db = None) -> None:
 - A letter in a comment or a docstring that belongs to no language the project allows — the list `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key allowed_languages` prints — is a finding (check `language`). `<python-cli>` is the plugin's `bin/lazycortex-python` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_python_locator.py root lazycortex-python` prints.
 
 ## Code Style Philosophy
+<!-- when: weighing brevity, explicitness, consistency or composition in a piece of code -->
 - Prioritize readability and maintainability over brevity.
 - Follow the principle of the least surprise.
 - Use explicit over implicit approaches.
@@ -101,6 +115,7 @@ def launch(self, *, db = None) -> None:
 - Prefer composition to inheritance when designing class relationships.
 
 ## No Test-Driven Production Surface
+<!-- when: adding a parameter, accessor, flag or branch to production code so a test can use it -->
 - Never add production code whose only consumer is tests. Forbidden: constructor injection
   parameters, `shared()`/`reset_*` dual-path accessors, "test mode" flags, widened visibility,
   extra indirection — anything introduced so that tests can bypass the production path.
@@ -117,6 +132,7 @@ def launch(self, *, db = None) -> None:
 # Code Formatting and Visual Structure
 
 ## Code Formatting
+<!-- when: spacing around = in call arguments, inside brackets and braces, or indenting a line -->
 - In function calls with named arguments, always put spaces around '=' (use `width = self.width`, not `width=self.width`).
 - Use two spaces for indentation (except for continuation lines in function parameters); a tab or a one-space step in leading whitespace is a finding (check `indent`).
 - Maintain consistent indentation (two spaces for continuation lines in function parameters).
@@ -126,6 +142,7 @@ def launch(self, *, db = None) -> None:
 - Incorrect: `[1, 2, 3]`, `{key: val}`, `[member for member in cls if member.is_valid]`, `{key: val for key, val in items}`.
 
 ## Separator line rules
+<!-- when: placing or typing a dashed separator line between sections or top-level classes -->
 - A separator line must separate sections and top-level classes.
 - `# ----------------------------------------------------------------------------------------`.
 - A separator line carries exactly 88 dashes; a comment line of that shape with any other dash count is a malformed separator, not a stylistic variant (check `separator-line`).
@@ -136,6 +153,7 @@ def launch(self, *, db = None) -> None:
 - Must not have blank lines after separator and before class definition.
 
 ## Blank line rules
+<!-- when: deciding how many blank lines go between classes, methods, functions or logical blocks -->
 - Always use exactly 3 blank lines followed by a separator between a top-level class definition and other code.
 - Always use exactly 2 blank lines between non-top-level class definitions and other code.
 - Always use exactly 2 blank lines between any class definition inside methods/functions and other code.
@@ -148,6 +166,7 @@ def launch(self, *, db = None) -> None:
 - Overload stubs: Use exactly 1 blank line between consecutive `@overload` decorated function stubs, and exactly 1 blank line between the last `@overload` stub and the actual implementation. This rule applies regardless of the "1 blank line between methods" rule. See the Overload Stubs Pattern section below.
 
 ## Function/Method Signatures — Multi-line Wrapping
+<!-- when: a function signature, call or any other line does not fit the line-length limit -->
 - Keep the function name and opening parenthesis on the same line. Do not place the opening parenthesis on its own line.
 - If parameters do not fit on one line (or the line would exceed the line-length limit), break after self, * (or after * for functions) and put one parameter per line. End each line with a comma.
 - The line-length limit, what `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key max_line_length` prints, covers every line, comment-only lines included (plain comments, `Domain(…)` and `Contract:` blocks). Outside docstrings, exempt are a line carrying a URL (`http://`, `https://` or `file://` anywhere in it) and a line that starts, after its indentation, with a string literal's opening quote; a docstring line has no exemption (check `line-length`).
@@ -187,6 +206,7 @@ def move(self, src: Location, dst: Location, *,
 ```
 
 ## Long String Formatting
+<!-- when: a string literal is too long for one line -->
 - For long strings that exceed the line length limit, use multiline string concatenation instead of triple-quoted strings (`""" ... """`).
 - Use parentheses to group the concatenated string parts.
 - Each line should be a separate string literal, properly indented.
@@ -207,6 +227,7 @@ that can cause formatting issues."""
 ```
 
 ## Conditional Statements
+<!-- when: writing an if, elif or else, an empty-collection check, a default value or a walrus -->
 - **Use implicit booleanness for empty-collection checks.** Never compare to `[]`, `{}`, or `()` — use truthiness instead. This applies everywhere: `if`, `while`, `assert`, `return`, ternary expressions, etc.
   - Correct: `if not items:`, `while data:`, `assert not result`, `return bool(entries)`
   - Wrong: `if items == []`, `if data == {}`, `assert result == ()` (triggers pylint C1803)
@@ -264,6 +285,7 @@ if not prop_mods:
 # File Organization
 
 ## Copyright Headers
+<!-- when: writing the first lines of a new source file, above the imports -->
 Always include the project's standard copyright/license header at the top of all source files. Example shape (replace the owner and license text with your project's actual values):
 ```python
 #  Copyright (c) <YEAR> <Project Owner>. All rights reserved.
@@ -273,6 +295,7 @@ Always include the project's standard copyright/license header at the top of all
 - Exactly one blank line separates the leading comment header (and any module docstring below it) from the first import (check `import-gap`).
 
 ## Error Suppression
+<!-- when: a checker reports a finding, or silencing one with noqa, type: ignore or pylint disable -->
 - **Never suppress linter or type-checker errors** (`# type: ignore`, `# noqa`, `# pylint: disable`, etc.) without explicit user approval.
 - A comment that tells a static checker to look away from its line — `# type: ignore`, a bare `noqa` directive, `# pylint: disable`, `# pylint: disable-next` — is a finding unless a `# waiver: <reason>` accompanies it (check `suppression`). A PyCharm `# noinspection` directive silences the IDE's own inspection, not a project checker, and is never flagged.
 - If a linter or type checker reports an error, fix the root cause.
@@ -283,11 +306,13 @@ Always include the project's standard copyright/license header at the top of all
 - **Abstract intermediate classes**: when an intermediate class in an inheritance chain intentionally does not override an abstract method (because concrete subclasses provide the implementation), suppress with `# pylint: disable=abstract-method` and a `# waiver:` comment. Both comments must be placed **inside the class body, immediately after the docstring** — never inline on the `class` line or above it. Do not copy empty `NotImplementedError`-raising stubs just to silence the warning.
 
 ## Compatibility Code
+<!-- when: renaming or removing a symbol and tempted to keep an alias, shim or wrapper for the old one -->
 - **Never produce aliases, shims, wrappers, or backward-compatibility layers without the operator's explicit consent.**
 - A renamed or removed symbol is renamed or removed everywhere it is used; nothing keeps the old name alive.
 - An existing compatibility pattern in the code is not a precedent to replicate.
 
 ## Waiver Comments
+<!-- when: writing a waiver or noinspection comment for code that breaks a rule -->
 - When code must deviate from a coding rule, add a `# waiver: <explanation>` comment explaining why the exception is justified.
 - **Prefer line comments over side comments.** Place waiver and `# noinspection` comments on the line immediately above the exempted code, not as trailing (side) comments on the same line. Side comments reduce readability and risk exceeding the line-length limit.
 - **`# noinspection` must be standalone.** PyCharm only recognizes `# noinspection InspectionName` when the line contains nothing else after the inspection name. Never append a dash, em-dash, or explanation on the same line. Place the explanation on a separate comment line immediately below:
@@ -320,6 +345,7 @@ from typing import cast
 ```
 
 ### Class-Level Waivers
+<!-- when: several members of one class body need the same waiver -->
 - A `# waiver:` comment at **body indent level anywhere in the class body** (outside methods) acts as a **class-level waiver**.
 - It covers all direct class-body statements (attributes, class variables) — no per-member waiver is needed.
 - It does **not** cover code inside methods — those still need per-line waivers.
@@ -347,6 +373,7 @@ class LimitsInit(BaseInit, Generic[FieldType]):
 
 
 ## Module Structure
+<!-- when: laying out a new module: order of its parts, module docstring, header imports, globals -->
 Organize modules in the following order:
 1. Copyright header.
 2. Module docstring — required in `__init__.py` (see __init__.py File Patterns below), permitted in any other module. It states what the file as a whole is for; it must not duplicate the contract prose of the classes inside (they carry their own docstrings).
@@ -358,6 +385,7 @@ Organize modules in the following order:
 - **No module-level (global) mutable variables.** Do not create mutable variables at module scope. Module-level constants, TypeVars, TypeAliases, and enums are permitted.
 
 ## __init__.py File Patterns
+<!-- when: editing a package __init__.py, wiring a module into its exports, or naming a public object -->
 - A package exports the names of its modules in one of two layouts; both are legal unless the project settles on one:
   - **Wildcard**: `from .submodule import *`. This import MUST go first before any other imports, except `from __future__ import annotations`.
   - **Explicit**: each name is imported explicitly, `from .submodule import (Name, …)`, and the package lists its public names in `__all__`. The explicit imports sit in the local-module block, in the usual block order, and `__all__` follows the imports after two blank lines, as any code does.
@@ -377,6 +405,7 @@ Organize modules in the following order:
 # Import Organization
 
 ## Import Order and Grouping
+<!-- when: adding an import and choosing the block it goes into -->
 - Organize modules import in the following strict order of blocks:
   1. Future imports: `from __future__ import annotations`.
   2. Wildcard imports for module exports in `__init__.py` files only.
@@ -422,6 +451,7 @@ if TYPE_CHECKING:
 ```
 
 ## Import Guidelines
+<!-- when: writing an import line: absolute or relative, local, wildcard, one-line or parenthesised -->
 - **Never use local (in-function or in-method) imports.** All imports must be at module level. If a circular import issue arises, ask the user for guidance instead of adding a local import. A local import without a `# waiver:` is a finding (check `import-form`).
   - **Exception — deferred-import libraries:** libraries listed in `docs/project_settings.md` under "Deferred-Import Libraries" must **always** be imported locally inside the method that uses them, never at module level. Add `# waiver: deferred import for optional dependency` on the preceding line and `# noqa: PLC0415` on the import line.
 - Always use absolute imports for cross-package dependencies.
@@ -439,6 +469,10 @@ if TYPE_CHECKING:
   - For standard library and third-party imports always use single-line imports.
 - Import specific items rather than entire modules when possible.
 - Use wildcard imports (`*`) only in `__init__.py` files for module exports (check `import-form`).
+
+### Type-Checking Block and Import Block Layout
+<!-- when: arranging TYPE_CHECKING imports, blank lines between import blocks, or import sort order -->
+
 - The import of `TYPE_CHECKING` must be separated from other typing imports (check `import-header`)
   - It must be placed after all other import blocks, after one blank line, and directly above the `if TYPE_CHECKING:` block with no blank line between them (check `import-header` for the placement, check `import-gap` for the blank lines).
   - It must not be grouped with other typing imports.
@@ -465,6 +499,7 @@ if TYPE_CHECKING:
 ## Classes
 
 ### Core Constraints.
+<!-- when: naming a class: case, length, digits, an I prefix -->
 - Use PascalCase only. No underscores, hyphens, or spaces.
 - Keep names concise and descriptive. Prefer length ≤ **35** characters when possible without losing clarity.
 - Avoid digits unless they are part of an established term (e.g., `Vec2`, `Sha256`).
@@ -472,11 +507,13 @@ if TYPE_CHECKING:
 - Keep naming stable. Rename it only for semantic correctness.
 
 ### Renaming.
+<!-- when: a class, method, function or attribute gets a new name -->
 - **A rename re-formats every call it touches.** When a method, function, or attribute name changes length, every multi-line call of it has continuation lines aligned to the old opening parenthesis.
 - After the replacement, re-align those lines to the new parenthesis (or re-wrap the call) in the same change — a mechanical search-and-replace is only half of a rename.
 - The same applies to test method names, docstring and comment mentions, and any plan or spec that names the member.
 
 ### Roles: Prefixes and Suffixes.
+<!-- when: naming a base class, mixin, protocol, exception, enum, service, factory or data carrier -->
 - Abstract base private classes: **prefix** `_Base`. Examples: `_BaseHandler`, `_BaseStore`.
 - Abstract base public classes: **prefix** `Base`. Examples: `BaseService`, `BaseRepository`.
 - Mixins: **suffix** `Mixin`. Examples: `LoggingMixin`, `SlotAccessMixin`.
@@ -491,47 +528,56 @@ if TYPE_CHECKING:
 - Value objects: clear noun; `Value` or `Vo` suffix acceptable if helpful. Examples: `PriceValue`, `RangeVo`.
 
 ### Acronyms.
+<!-- when: a class name contains an acronym such as HTTP, JSON or ID -->
 - Write acronyms in CapWords form. Examples: `HttpClient`, `JsonEncoder`, `UrlBuilder`, `IoStream`, `IdCodec`, `UiTheme`, `AiAgent`.
 - Keep acronym styling consistent across the codebase.
 
 ### TypeVars (Generics).
+<!-- when: declaring and naming a TypeVar -->
 - For bounded generics, append `Type` to the bound class name. Example: `RunContextType = TypeVar("RunContextType", bound="RunContext")`.
 - For unbounded generics, use short names. Examples: `T`, `K`, `V`, `R`.
 - Do not mix `…T` and `…Type` for the same concept within the same scope. Prefer the `…Type` convention for bounded variables.
 
 ### TypeAliases.
+<!-- when: declaring a TypeAlias -->
 - Define `TypeAlias` assignments in the same module section as TypeVars and constants (section 3 of module structure), after the `TYPE_CHECKING` block.
 - Import `TypeAlias` from `typing` in the regular imports block (not under `TYPE_CHECKING`).
 - Each alias must have a preceding comment explaining its purpose.
 
 ### Type Casting.
+<!-- when: about to call typing.cast or narrow a value to a more specific type -->
 - **Never use `cast()` from the `typing` module** — it has zero runtime validation and defeats type checking (check `type-cast`).
 - Use `isinstance(obj, TargetClass)` and explicit narrowing when the situation where the instance does not support the class is possible during normal code operation and can be handled without breaking execution.
 - **Exception**: When `typing.cast()` is the only viable option (e.g., TypeVar narrowing after prior validation, third-party API type stub issues, class-type defaults), the call **must** be preceded by a `# waiver:` comment explaining why the exception is justified.
 
 ### Bare `type` and `type[object]` in Annotations.
+<!-- when: annotating a parameter or field that holds a class rather than an instance -->
 - **Never use bare `type` or `type[object]`** as a type annotation. Use `type[SpecificClass]` (the generic form) to annotate class types (check `type-ban`, which also rejects `type[Any]`).
 - `type[object]` is semantically identical to bare `type` and equally forbidden.
 - Bare `type` includes: `: type`, `-> type`, `type | None`, `dict[str, type]`, `tuple[Any, type | None]`.
 - When bare `type` is truly unavoidable, add a `# waiver: <reason>` comment.
 
 ### `Any` in Annotations.
+<!-- when: about to write Any or object as a type annotation -->
 - **Avoid `Any` in type annotations.** Prefer specific types, protocols, or generics (check `type-ban`).
 - **`object` is not a stand-in for `Any`.** An `object` annotation says just as little; it falls under the same rule and needs the real type or a `# waiver: <reason>` comment.
 - **Auto-exempt** (no waiver needed): `*args: Any`, `**kwargs: Any`, and any `Any` inside dunder methods (`__init__`, `__eq__`, `__add__`, `__getitem__`, etc.).
 - When `Any` is truly unavoidable elsewhere, add a `# waiver: <reason>` comment.
 
 ### Name Length and Abbreviations.
+<!-- when: a class name is too long and needs an abbreviation -->
 - Prefer shorter names that remain descriptive.
 - Use approved abbreviations to fit within 35 characters, keeping readability. Approved list: `Ctx` (Context), `Cfg` (Config), `Repo` (Repository), `Svc` (Service), `Mgr` (Manager), `Reg` (Registry), `Dto` (Data Transfer Object), `Vo` (Value Object), `Id` (Identifier), `Io` (Input/Output), `Init` (Initialize/Initialization), `Ops` (Operations), `Prop` (Property), `Auto` (Automatic), `Curr` (Current), `Prev` (Previous).
 - Avoid non-standard or cryptic abbreviations.
 
 ### Prohibited Patterns.
+<!-- when: a class name repeats its module or type, or mixes two roles -->
 - No Hungarian notation. Do not prefix class names with module or package identifiers.
 - Do not encode types or units in names when the type system or docstrings already convey them.
 - Do not conflate role suffixes. A `Service` is not a repository, and vice versa.
 
 ### Generator Guidance (Soft Checks).
+<!-- when: checking a finished class name against its base class and kind -->
 - If a class is abstract and not intended for direct instantiation, prefer the `Base` prefix.
 - If a class is intended as a mixin, ensure the `Mixin` suffix and keep it single-purpose.
 - If a class serves as a structural interface, ensure the `Protocol` suffix.
@@ -544,6 +590,7 @@ if TYPE_CHECKING:
 ## Methods and Functions
 
 ### General Rules.
+<!-- when: naming a method or function: case, underscore, get_, plural, _async, _batch, vague verbs -->
 - Use **snake_case** for all method and function names: `format_diag_msg`, `add_entity`, `apply_to_point`.
 - Use leading underscore for private/internal methods: `_record_diag`, `_reset_state`.
 - Use descriptive names that indicate the action being performed.
@@ -557,11 +604,13 @@ if TYPE_CHECKING:
 - Avoid vague verbs like `do`, `process`, or `handle` when a more precise verb exists.
 
 ### Sibling Members.
+<!-- when: two or more methods or properties answer the same question in different forms -->
 - Members that answer the same question in a different form should carry the full name, differing by exactly one word.
   - When two or more methods or properties measure the same thing and differ only in the shape of the answer — its type, its narrowing, or its scope — none of them keeps the bare name: `footprint_shape` / `footprint_box`, `count_all_neighbours` / `count_free_neighbours`.
   - A bare `footprint` beside a `footprint_box` hides which variant it is.
 
 ### Name Length & Abbreviation Rules.
+<!-- when: a method or function name is too long or needs a shorter word -->
 - Prefer shorter method names while keeping them descriptive.
 - Use shorter words and common abbreviations when appropriate, for example: 
   - `init` instead of `initialize`, 
@@ -576,6 +625,7 @@ if TYPE_CHECKING:
 - Avoid non-standard or cryptic abbreviations that reduce readability.
 
 ### Prefixes by Semantics.
+<!-- when: choosing the verb prefix for a method, or whether a noun name is allowed -->
 - Boolean checks: use `is_`, `has_`, `can_`, or `check_` when returning `bool` without raising.
 - Conversion: use `to_` for methods and `as_` for read-only view properties.
 - Initialization: use `init_`.
@@ -623,12 +673,14 @@ if TYPE_CHECKING:
 - Communication: transmit data — `send_`, receive data — `receive_`.
 
 ### Conflict Resolution.
+<!-- when: a method fits several verb prefixes, or a boolean flag switches its behaviour -->
 - If multiple prefixes apply, choose by priority: event or hook → lifecycle → execution (`run_`) → I/O (`read_` or `load_` or `fetch_` or `query_`) → mutation (`update_` or `apply_` or `patch_` or `mutate_`) → computation (`compute_` or `score_`, etc.) → construction (`build_` or `make_`) → lookup (`find_` or `search_`) → registration (`register_`) → representation (`to_` or `as_` or `render_` or `format_`).
 - Do not mix different effects under one verb. Use `fetch_` for network calls rather than `load_`.
 - Avoid boolean flags that drastically change behavior. Split into separate methods, for example `save_state` and `save_state_async`.
 - A characteristic method (see Prefixes by Semantics) needs no prefix; once it constructs something new, `compute_` applies instead.
 
 ### Auto-Checks for Generation.
+<!-- when: checking a finished function name against yield, bool, async, network or database use -->
 - If a function contains `yield`, the name must start with `list_`.
 - If a function returns `bool` and produces no side effects, the name must start with `is_`, `has_`, `can_`, or `check_`.
 - If a function performs a network call, the name must start with `fetch_` or `query_`.
@@ -638,6 +690,7 @@ if TYPE_CHECKING:
 - If a method name exceeds 35 characters, shorten it using standard abbreviations without losing clarity.
 
 ### Short Examples.
+<!-- when: looking for samples of well-formed method names -->
 - Generator of candidate targets: `list_targets()`.
 - Find one record by id: `find_record_by_id(record_id)`.
 - Fuzzy item search: `search_items(text)`.
@@ -648,6 +701,7 @@ if TYPE_CHECKING:
 - Async network profile load: `fetch_profile_async(user_id)`.
 
 ## Variables and Attributes
+<!-- when: naming a variable, attribute, constant or loop index, one- and two-letter names included -->
 - Use **snake_case** for variable names: `unique_id`, `diag_log`, `pov_ent`, `n_dim`.
 - Use leading underscore for private attributes: `_chars`, `_groups`, `_subject_class`.
 - Use **snake_case** for constants (including class-level): `_base_delay`, `_max_retries`, `_def_image_width`.
@@ -658,6 +712,7 @@ if TYPE_CHECKING:
   - **Exception — mathematical notation.** In a pure math or geometry method, a parameter whose only meaning is its position in a formula may be shorter than three characters when it follows the standard notation of that formula: symmetric operands of a comparison or binary operation (`a`, `b`, `c`), coordinate components (`cx`, `cy`, `cz`), ordered curve points (`p0`, `p1`, `p2`, `p3`). A parameter that carries domain meaning is never covered, however short the name would be.
 
 ## Magic Literals
+<!-- when: a bare number or string appears inline in an expression, call or comparison -->
 - **Every magic numeric or string literal used inline must be moved to an Enum or a class-level constants container, or carry a `# waiver: <reason>` comment on the preceding line.** A "magic literal" is a value that encodes structural or domain meaning (a prefix, a tag, a threshold, a naming convention) but appears as a bare `'...'` or number at the use site. Declare it once — as an `Enum` / `IntEnum` / `StrEnum` member when the value belongs to a finite named set, or as a class attribute on a dedicated constants-container class when it is a singleton value (check `magic-literal`).
 - **Applies to**: method-call arguments, comparisons, dict/attribute lookups, return values, augmented-assign RHS, binary operations with a non-constant operand, and subscript slices beyond the trivial set.
 - **Auto-exempt numeric values** (no constant required): `-1`, `0`, `0.25`, `0.5`, `1`, `2`, `4`, and their float equivalents. Extend per-project with `[tool.pcf] allowed_magic_numbers` (merged onto this set — use for domain constants like angles `[45, 90, 180, 270, 360]`); `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key allowed_magic_numbers` prints what the project lists.
@@ -667,6 +722,10 @@ if TYPE_CHECKING:
   - Strings made entirely of whitespace or punctuation (e.g., `' '`, `', '`, `': '`, `'.'`, `'\n'`, `'/'`, `'/'`).
   - Strings containing `{`, `}`, or `%` (format placeholders).
   - `'None'`, `'set()'`, `'null'` (repr/serializer idioms). Extend per-project with `[tool.pcf] allowed_magic_strings` (merged onto this set); `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key allowed_magic_strings` prints what the project lists.
+
+### Exempt Contexts of Literals
+<!-- when: checking whether the place a literal stands in exempts it from becoming a constant -->
+
 - **Auto-exempt contexts** (no constant required — the checker mirrors this list exactly):
   - Function/method default argument values (`def f(x = 'foo')`), including keyword-only defaults.
   - `dataclasses.field(default = …)` / `default_factory`, `pydantic.Field(…)`, `attrs.field(…)`, `msgspec.field(…)`.
@@ -684,6 +743,10 @@ if TYPE_CHECKING:
   - Literals inside `Literal[…]`, `Annotated[…]`, `match`/`case` patterns, enum class bodies, f-string format parts, and docstrings.
   - RHS of an assignment whose target is an ALL_CAPS `Name` — that *is* the constant definition itself.
   - RHS of any assignment at **class body scope** (including non-ALL_CAPS names like `_protected_fields = { ... }`, `_lookup_tables = { ... }`) — class-body attributes ARE the class's complex constants.
+
+### Literals in Debug Code and Waived Literals
+<!-- when: keeping an inline literal in debug code or under a waiver, or a sample of extracting one -->
+
 - **TMP exemption**: a `# TMP` marker covers literals inside scratch/debug code:
   - Inline on the same line: `print('debug', x) # TMP`.
   - As a standalone comment on the line immediately above an enclosing statement or block — it covers every statement inside that block.
@@ -701,6 +764,7 @@ if TYPE_CHECKING:
   ```
 
 ## Enums
+<!-- when: defining an enum: its name and suffix, members, base class, docstring or file -->
 - Use **PascalCase** for enum class names with a **mandatory enum suffix**: `LogLevel`, `EntityType`, `PlatformType`, `RunMode`, `LifecyclePhase`.
 - Every enum class name must end with one of the approved enum suffixes: `Type`, `Mode`, `Phase`, `State`, `Level`, `Layer`, `Kind`, `Scope`, `Role`, `Policy`, `Category`, `Depth`, `Prop`, `Id`, `Flags`. This makes it immediately clear that the name refers to an enum.
 - Use **ALL_CAPS** for enum members: `LogLevel.ERROR`, `EntityType.USER`, `PlatformType.LINUX`.
@@ -714,6 +778,7 @@ if TYPE_CHECKING:
 # Type Hints and Annotations
 
 ## General Type Hinting Rules
+<!-- when: annotating the parameters and return value of a method -->
 - **Always** provide type hints for all method parameters and return values.
 - **Avoid `Any`** — use specific types, protocols, or generics; `object` as a stand-in for `Any` falls under the same rule. `Any` is auto-exempt in `*args`/`**kwargs` and dunder methods; elsewhere it requires a `# waiver: <reason>` comment.
 - Use Union types or `|` syntax for multiple possible types (prefer `|` for Python 3.12+).
@@ -725,12 +790,14 @@ if TYPE_CHECKING:
 # Class Design
 
 ## Inheritance Patterns
+<!-- when: subclassing a class or writing an __init__ that calls super -->
 - Use composition over inheritance when appropriate.
 - Implement proper `__init__` methods that call `super().__init__(**kwargs)`.
 - When `super().__init__()` coexists with other code in `__init__`, it must be a separate commented
   block. Other blocks (member init, guards) must also be commented and separated by blank lines.
 
 ## Generic Classes
+<!-- when: writing a class parameterised by a TypeVar -->
 - Use Generic classes with proper TypeVar bounds.
 - Define class attributes with proper type annotations.
 - See the Generic Type System section below.
@@ -739,6 +806,7 @@ if TYPE_CHECKING:
 # Method and Function Design
 
 ## Parameter Design
+<!-- when: choosing the parameters of a method, their defaults and kwargs -->
 - Use only one / two clearly understandable parameters as positional parameters, prefer keyword arguments for all other parameters.
 - Use keyword-only arguments with `*` separator for methods with multiple parameters.
 - Provide sensible defaults for optional parameters.
@@ -749,6 +817,7 @@ def transform(self, vector, *, ndim: int | None = None) -> None:
 ```
 
 ## Keyword-Only Parameters (after *) — Selection Rules.
+<!-- when: placing the * in a signature, ordering its parameters, or writing __init__ defaults -->
 - **`__init__` rule (mandatory).** In every `__init__` method, all parameters with default values **must** be keyword-only (placed after `*`). Only truly required positional operands (parameters without defaults) may appear before `*`. When every parameter after `self` has a default, use `self, *,`. When a mix of required and defaulted parameters exists, place `*` after the last required parameter. `**kwargs` always comes after `*`.
   ```python
   # All params have defaults — * immediately after self:
@@ -806,6 +875,7 @@ def move(self,
 ```
 
 ## Method Organization
+<!-- when: deciding where in the class body a method goes -->
 - Place `__init__` methods first.
 - Place private/service helper methods immediately after `__init__`.
 - Place property methods after private helpers.
@@ -816,15 +886,18 @@ def move(self,
 - Use `@property` decorators for computed attributes.
 
 ## Context Managers
+<!-- when: code changes a state temporarily and must restore it -->
 - Use `@contextmanager` decorator for temporary state changes.
 - Implement proper cleanup in context managers.
 - See the Context Manager Pattern section below.
 
 ## Return Type Patterns
+<!-- when: choosing the return annotation of a method, Self included -->
 - Use `Self` for methods that return the same class instance, see the Fluent Interface Pattern section below.
 - Use specific return types rather than generic ones when possible.
 
 ## Pattern Matching
+<!-- when: branching on an entity type or state with match and case -->
 - Use match/case statements for handling different entity types or states.
 - Always include a default case with the appropriate error handling.
 - See the Match/Case Pattern section below.
@@ -833,6 +906,7 @@ def move(self,
 # Error and Exception Handling and Debugging
 
 ## General Principles
+<!-- when: validating input, writing an assert, or an except that catches Exception or only passes -->
 - Avoid overuse of exceptions: Do not use exceptions for normal control flow. Reserve them for truly exceptional or unexpected conditions.
 - Use guard clauses (if, match) and validations instead of relying on exceptions.
 - Validate inputs early to prevent downstream errors.
@@ -842,6 +916,7 @@ def move(self,
 - **Never validate with `assert` in production code.** Python strips every `assert` under `-O`, so code that relies on one to reject bad input stops validating the moment the flag is set; validate with an `if` that raises or a dedicated check instead. A `# waiver: <reason>` exempts a line where the assertion genuinely belongs (check `assert`).
 
 ## When try ... except is Recommended
+<!-- when: deciding whether an operation deserves a try block at all -->
 - Operations involving external dependencies where failure is expected and must be handled gracefully.
 - Parsing or type conversion with uncertain input.
 - Errors due to file absence, permissions, or network state should be caught and handled.
@@ -850,22 +925,26 @@ def move(self,
 - For the proper way to handle exceptions, see the Try ... Except ... Pattern section below.
 
 ## Additional Rules
+<!-- when: deciding whether to catch an exception here, wrap it, or let it bubble up -->
 - Don’t catch and ignore silently.
 - Don’t catch too early: Let low-level exceptions bubble up if the caller can handle it better.
 - Don’t wrap exceptions unnecessarily unless you’re adding semantic context or abstracting layer details.
 
 ## Custom Exceptions
+<!-- when: raising an exception: a built-in or an own class, and re-raising with from -->
 - Use a built-in Python exception (e.g., `ValueError`, `TypeError`, `RuntimeError`) whenever one fits the case.
 - Always provide a short, clear error message with relevant context.
 - When wrapping another exception, use `raise ... from error` to preserve the cause chain.
 - Use `error` as the parameter name for exceptions to maintain consistency.
 
 ## Error Messages
+<!-- when: wording the message of a raised exception -->
 - Use descriptive error messages that include expected vs actual values.
 - Include parameter names and context in error messages.
 - See the Error Context Pattern section below.
 
 ## Broad exception warning handling
+<!-- when: writing except Exception without using the exception value -->
 - When intentionally using a broad exception handler that does not bind or use the exception value (e.g., `except Exception:`), add PyCharm suppression to silence the PyBroadException inspection `# noinspection PyBroadException`.
 - Place the suppression comment immediately before the `try` line.
 - Prefer catching specific exceptions whenever possible; use broad handlers only when justified.
@@ -873,12 +952,14 @@ def move(self,
 - Even in case of broad exception handling, prefer to log the exception or provide a warning message to avoid silent failures if the failure is unexpected and is not the intended behavior.
 
 ## Exception Logging
+<!-- when: deciding whether and at what level an except block logs -->
 - When catching exceptions, log a message with the exception details to aid in debugging.
 - Use error / warning log levels based on the severity of the issue.
 - Do not log any message if the exception is expected and is the intended behavior.
 - See the Try ... Except ... Pattern section below.
 
 ## Error Logging
+<!-- when: writing a log call: logger, level, letter case, stack trace -->
 - Use the project's logger for consistent logging.
 - Include stack traces for debugging when appropriate.
 - Provide different log levels: error, warning, info, debug.
@@ -889,6 +970,7 @@ def move(self,
 # Code Patterns and Good Examples
 
 ## TYPE_CHECKING Patterns
+<!-- when: looking for a sample of a TYPE_CHECKING import block -->
 ```python
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -902,6 +984,7 @@ if TYPE_CHECKING:
 ```
 
 ## Generic Type System
+<!-- when: looking for a sample of a bounded TypeVar with a Generic class -->
 ```python
 # ----------------------------------------------------------------------------------------
 # TypeVar with bounds for type safety
@@ -923,6 +1006,7 @@ class DecisionScope(Generic[SubjectType]):
 ```
 
 ## Singleton Pattern
+<!-- when: looking for a sample of a singleton class -->
 ```python
 class Cache(metaclass = SingletonMeta):
   """
@@ -937,12 +1021,14 @@ class Cache(metaclass = SingletonMeta):
 ```
 
 ## Conditional Import Pattern
+<!-- when: looking for a sample of an import that depends on the environment -->
 ```python
 if AppEnvironment().is_remote_env:
   import remote_runtime
 ```
 
 ## Context Manager Pattern
+<!-- when: looking for a sample of a contextmanager that restores state in finally -->
 ```python
 @contextmanager
 def temp_log_level(self, level: LogLevel) -> Generator[None, None, None]:
@@ -958,6 +1044,7 @@ def temp_log_level(self, level: LogLevel) -> Generator[None, None, None]:
 ```
 
 ## Fluent Interface Pattern
+<!-- when: looking for a sample of chainable methods that return Self -->
 ```python
 def inverse(self) -> Self:
   """
@@ -975,6 +1062,7 @@ def transform_method(self) -> Self:
 ```
 
 ## Overload Stubs Pattern
+<!-- when: looking for a sample of overload stubs with their implementation -->
 ```python
 @overload
 def __mul__(self, other: float) -> Self: ...
@@ -996,6 +1084,7 @@ def __mul__(self, other: Any) -> Self:
 ```
 
 ## Generic Exception Pattern
+<!-- when: looking for a sample of a project-specific exception class -->
 ```python
 class SpecialError(Exception):
   """
@@ -1015,6 +1104,7 @@ class SpecialError(Exception):
 ```
 
 ## Error Context Pattern
+<!-- when: looking for a sample of an expected-versus-got error message -->
 ```python
 # include context in error messages
 if condition_failed:
@@ -1022,6 +1112,7 @@ if condition_failed:
 ```
 
 ## Try ... Except ... Pattern
+<!-- when: looking for a sample of a full try, except, else, finally block with logging -->
 ```python
 try:
   # code that may raise any exception
@@ -1042,6 +1133,7 @@ finally:
 ```
 
 ## Match/Case Pattern
+<!-- when: looking for a sample of match and case with a default arm that raises -->
 ```python
 # pattern matching with comprehensive error handling
 match entity_type:
@@ -1054,6 +1146,7 @@ match entity_type:
 ```
 
 ## Numpy Integration Pattern
+<!-- when: looking for a sample of a method that validates the shape of a numpy array -->
 ```python
 def process_arrays(self, data: np.ndarray) -> np.ndarray:
   """
@@ -1069,6 +1162,7 @@ def process_arrays(self, data: np.ndarray) -> np.ndarray:
 ```
 
 ## Operator Overloading and NotImplemented
+<!-- when: implementing __add__, __mul__, __matmul__ or a reverse operator -->
 - For magic methods that combine two operands (e.g., `__matmul__`, `__add__`), always return `NotImplemented` for unsupported operand types instead of rising within the method. This allows Python to:
   - Try the reverse operator on the other operand (`__rmatmul__`, `__radd__`, etc.).
   - Raise a consistent `TypeError` with the standard "unsupported operand type(s)" message if neither side supports the operation.
@@ -1094,6 +1188,7 @@ def __rmul__(self, other: Any) -> Any:
 ```
 
 ## Dataclass Post-Init and Dynamic Docstrings
+<!-- when: writing __post_init__, or a dataclass field computed after construction -->
 - Always call `super().__init__()` in `__post_init__` to ensure proper initialization of base classes.
 - For dataclasses with fields that depend on constructor parameters, declare them with `init = False` and initialize them in `__post_init__`.
 - If instances benefit from dynamic docstrings for debugging or tests, set `self.__doc__` in `__post_init__` to a deterministic value (e.g., `f"Sampler for {self.buffer_cls.__name__}."`).

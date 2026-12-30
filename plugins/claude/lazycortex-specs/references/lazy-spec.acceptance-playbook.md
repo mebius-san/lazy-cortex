@@ -14,7 +14,7 @@ A report entering review — opened by the `submit` call on its writing job's `D
 - The fix reaches the coordinator as a document-transition wake naming `code-report.md`:
   - `review_result: sent-back` — owes a continuation of the same build on its branch read from `build-registry get`; its task is the report's discussion block and ticked lines (`lazy-spec.release-type.md`, "A report sent back").
   - `review_result: sent-to-plan` — owes no continuation, only the plan's rewrite and, once the plan is approved again, `report-reject --to-plan` and the next build (`lazy-spec.release-type.md`, "A report sent to the plan"). Exception: on a release whose plan is waived it is handled exactly as `sent-back`.
-  - On a published or cancelled release neither dispatches anything (`lazy-spec.release-type.md`, "A closed release takes no fix").
+  - On a closed or cancelled release neither dispatches anything (`lazy-spec.release-type.md`, "A finished release takes no fix").
 
 ## The test report's continuation
 

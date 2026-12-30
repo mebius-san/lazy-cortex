@@ -2,10 +2,12 @@
 description: Markup canon for HTML pages, Jinja templates and template fragments — layout, structure, naming, attributes and template tags.
 ---
 # Markup Standards
+<!-- when: unsure whether the markup canon covers a file, or which phase enforces a markup rule -->
 
 The rules below apply to every file that holds HTML: a complete page, a Jinja template, a fragment under `partials/`, a file of macros. Where a rule names a check in backticks (`indent`), the `hcf` phase of `chk-html` enforces it; a rule with a code such as `H025` is enforced by the `djl` phase; a rule with neither is judged in review. `lazy-html.checking-guidelines.md` lists every check.
 
 ## Philosophy
+<!-- when: considering a wrapper element, an omitted closing tag, or a second way to do the same markup -->
 
 - Explicit over implicit: every element is closed, every attribute value is quoted, every block is named at its end.
 - One way to write a thing. Two files that do the same job read the same. Judged in review.
@@ -15,6 +17,7 @@ The rules below apply to every file that holds HTML: a complete page, a Jinja te
 ## Layout
 
 ### Indentation (`indent`)
+<!-- when: indenting nested elements, Jinja blocks, else branches or comments -->
 
 - Two spaces per level. No tab character anywhere in leading whitespace.
 - A line that opens a node — an element, a Jinja block statement, a CSS rule or declaration — is indented exactly two spaces deeper than the line that opened its parent. A node at the top of the file starts in column one.
@@ -44,11 +47,13 @@ Wrong — the loop body sits in the column of the loop:
 ```
 
 ### Line length (`line-length`)
+<!-- when: a markup line is too long: a URL, an SVG path or a long attribute value -->
 
 - At most `max_line_length` characters — the limit `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key max_line_length` prints (`<html-cli>` is the plugin's `bin/lazycortex-html` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_html_locator.py root lazycortex-html` prints).
 - A line whose overflow is one unbreakable token — a URL, a data URI — is accepted as it is. Everything else is wrapped, a long attribute value included: an SVG path continues on the next lines inside its quotes.
 
 ### Wrapping an opening tag (`tag-wrap`)
+<!-- when: an opening tag with many attributes does not fit on one line -->
 
 - A tag that fits the line stays on one line.
 - A tag that does not fit keeps its name and first attribute on the first line. Every following line holds attributes only, aligned under the first attribute.
@@ -61,12 +66,14 @@ Wrong — the loop body sits in the column of the loop:
 ```
 
 ### Blank lines and whitespace (`blank-lines`, `whitespace`)
+<!-- when: setting blank lines between markup blocks or at the edges of an element -->
 
 - Exactly one blank line separates two logical blocks. Two blank lines in a row never occur.
 - No blank line directly after an opening line or directly before a closing line of the same node.
 - No trailing whitespace. The file ends with exactly one newline.
 
 ### Tags and attributes
+<!-- when: writing a tag: letter case, attribute quotes, void elements, closing tags, repeats -->
 
 - Tag names and attribute names are lowercase (`H009`, `H010`).
 - Every attribute value is quoted with double quotes, with no space around `=` (`attribute-quote`, `H012`). A value that itself contains double quotes — a JSON payload — takes single quotes and a waiver is not needed.
@@ -76,6 +83,7 @@ Wrong — the loop body sits in the column of the loop:
 ## File structure
 
 ### A complete page
+<!-- when: creating a full HTML page or adding a meta, title, stylesheet or script to its head -->
 
 1. `<!DOCTYPE html>` on the first line (`H007`).
 2. `<html>` with a `lang` attribute (`H005`, `H055`).
@@ -83,6 +91,7 @@ Wrong — the loop body sits in the column of the loop:
 4. `<body>`.
 
 ### A template (`template-order`)
+<!-- when: creating a Jinja template, partial or macro file, or placing extends, import, set or block -->
 
 1. `{% extends %}` first, when the template extends another (`T041`).
 2. `{% import %}` and `{% from %}` statements, one per line, directly below.
@@ -96,6 +105,7 @@ Wrong — the loop body sits in the column of the loop:
 - A fragment holds one root construct: one element or one template block (`fragment-root`). A fragment that needs two roots is two fragments. A file of macros holds macros only (`fragment-root`) and is not a fragment.
 
 ### No duplication
+<!-- when: about to copy markup, or to reuse a block name or a static id in one file -->
 
 - Markup that repeats with different data is one macro or one included fragment, never a copy. Judged in review.
 - A block name is used once per template (`T043`). A static `id` is used once per file (`H053`).
@@ -103,6 +113,7 @@ Wrong — the loop body sits in the column of the loop:
 ## Naming
 
 ### Classes and ids (`name-format`)
+<!-- when: naming a class or an id in markup -->
 
 - kebab-case: lowercase words joined by single hyphens (`panel-header`, `skill-card`).
 - At least three characters. A one- or two-letter class (`b`, `hd`) names nothing.
@@ -110,18 +121,21 @@ Wrong — the loop body sits in the column of the loop:
 - A class token or id that contains a template expression (`party-{{ party.entity_id }}`) is data and is not checked.
 
 ### Template names (`template-name`)
+<!-- when: naming a Jinja variable, macro, parameter, block, loop variable or import alias -->
 
 - Every name a template defines is snake_case, at least three characters: a `{% set %}` target, a macro and its parameters, a block, a loop variable, an import alias, a `{% with %}` target, a `{% call(…) %}` parameter. A leading underscore marks a macro private to its file.
 - A macro name starts with a verb that says what it produces: `render_skill_card`, `format_price`. Judged in review.
 - Loop variables are named after the item (`for party in parties`), never `i`, `x` or `item`. The check rejects the short names and `item`; whether the name fits the item is judged in review.
 
 ### Language (`language`)
+<!-- when: the page is shown in another language and names, ids or comments are being written -->
 
 - Class names, ids and comments are English, whatever language the page shows. Visible text is data and is written in the language of the product.
 
 ## Attributes and values
 
 ### No inline styles (`inline-style`)
+<!-- when: about to put a style attribute on an element -->
 
 A `style` attribute is a magic literal: a value with no name, repeated wherever it is needed. Styling goes through a class.
 
@@ -129,21 +143,25 @@ A `style` attribute is a magic literal: a value with no name, repeated wherever 
 - Everything else needs a class, or a waiver that says why this value cannot have one.
 
 ### Character references (`numeric-entity`)
+<!-- when: inserting a special character or an HTML entity -->
 
 - A character is written as itself (`—`) or as its named reference (`&mdash;`).
 - A numeric reference (`&#9881;`, `&#x2699;`) is a magic number and is not used.
 
 ### Behaviour hooks
+<!-- when: adding a button, a link to an external site or a javascript: URL -->
 
 - `javascript:` URLs are not used (`H019`).
 - A `<button>` states its `type` (`H043`): a button without one submits the form around it.
 - External links use `https` (`H022`).
 
 ### Accessibility floor
+<!-- when: adding an image, label, iframe, tabindex, ARIA attribute or nested interactive element -->
 
 The `djl` phase holds a page to a floor it can verify: `alt` on images (`H013`), a label that points at a real id (`H042`), no positive `tabindex` (`H046`), valid ARIA names and roles (`H048`, `H051`), no nested interactive elements (`H054`), a `title` on an `<iframe>` (`H045`).
 
 ## Template tags
+<!-- when: writing Jinja expressions: spacing, quotes, set, disabled code, or renaming a macro or block -->
 
 - One space inside the delimiters: `{{ value }}`, `{% if ready %}` (`T001`, `T032`).
 - One space on each side of `=` in a keyword argument and in `{% set %}` (`template-spacing`): `{{ render_card(card, compact = true) }}`, `{% set page_size = 20 %}`.
@@ -154,6 +172,7 @@ The `djl` phase holds a page to a floor it can verify: `alt` on images (`H013`),
 - No compatibility leftovers: a renamed macro or block is renamed everywhere, and no alias of the old name stays behind. Judged in review.
 
 ## AI output contract
+<!-- when: markup work ends with chk-html findings left, or an edit touches a marker comment in markup -->
 
 - The whole project is left clean: every finding `chk-html` reports in any file is fixed, or waived with a real reason where its check allows a waiver, whether or not the change opened that file or introduced the finding. A finding stays only on the operator's direct order, never on the decision of whoever does the work.
 - A check is never switched off, narrowed or waived to make a finding go away. A waiver states why the markup is right as written.

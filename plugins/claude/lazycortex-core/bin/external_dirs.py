@@ -60,7 +60,7 @@ def _is_contained(rel: str) -> bool:
     rel: Declared path with surrounding slashes already stripped.
 
   Returns:
-    True when the path resolves inside the repository; False when it climbs out of it.
+    True when the path resolves to a place inside the repository; False when it climbs out of it or names its root.
   """
 
   # Domain(install.reconciliation):
@@ -69,17 +69,17 @@ def _is_contained(rel: str) -> bool:
   # every clone of that repository, so it must never be able to point the repair mechanism
   # outside the repository it was written for. Surrounding slashes are stripped from every entry
   # before it is judged, so a leading slash does not make a path absolute: it is read as a path
-  # relative to the repository root. A declared path that climbs above the repository root, or that
-  # still names an absolute location after the slashes are stripped, names something other than a
-  # slot inside this checkout, and is treated as if it had never been declared at all — dropped
-  # silently rather than surfaced as a broken or repairable entry.
+  # relative to the repository root. A declared path that climbs above the repository root, that
+  # is the root itself, or that still names an absolute location after the slashes are stripped,
+  # names something other than a slot inside this checkout, and is treated as if it had never
+  # been declared at all — dropped silently rather than surfaced as a broken or repairable entry.
 
   norm = os.path.normpath(rel)
 
   # guard: an absolute entry names a location of its own, not a slot in the repository
   if os.path.isabs(norm):
     return False
-  return norm != os.pardir and not norm.startswith(os.pardir + os.sep)
+  return norm not in ( os.curdir, os.pardir ) and not norm.startswith(os.pardir + os.sep)
 
 
 def declared_paths(repo: Path | str) -> list[str]:
@@ -88,7 +88,7 @@ def declared_paths(repo: Path | str) -> list[str]:
 
   Guarantees:
     - A declared entry that resolves outside the repository (absolute, or climbing above the
-      root) is dropped rather than reported, so nothing downstream ever acts on it.
+      root) or to its root is dropped rather than reported, so nothing downstream ever acts on it.
 
   Args:
     repo: Repository root whose declaration is read.
@@ -100,13 +100,54 @@ def declared_paths(repo: Path | str) -> list[str]:
 
   # Contract:
   # A declared path that resolves outside the repository (absolute, or climbing above the
-  # root) MUST be dropped from the result silently, never surfaced as a broken or repairable
+  # root) or to its root MUST be dropped from the result silently, never surfaced as a broken or repairable
   # entry — the declaration travels with every clone, and repair plants symlinks and creates
   # directories from it.
 
-  raw = _section(Path(repo)).get(ExternalDirsKey.PATHS) or []
-  stripped = [ str(entry).strip("/") for entry in raw if str(entry).strip("/") ]
+  # a job can write this list, so a value of another type counts as none instead of failing every reader
+  raw = _section(Path(repo)).get(ExternalDirsKey.PATHS)
+  stripped = [ str(entry).strip("/") for entry in (raw if isinstance(raw, list) else []) if str(entry).strip("/") ]
   return [ rel for rel in stripped if _is_contained(rel) ]
+
+
+def confirmed_paths(repo: Path | str) -> list[str]:
+  """
+  List the external directories the operator opened to jobs on this checkout.
+
+  Guarantees:
+    - Only the untracked local overlay confirms a directory; a list in the tracked settings never does.
+    - A confirmed path that resolves outside the repository, or to its root, is dropped from the result.
+
+  Args:
+    repo: Repository root whose local overlay is read.
+
+  Returns:
+    The confirmed paths with surrounding slashes stripped, in recorded order; empty when none is confirmed.
+
+  Raises:
+    json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
+  """
+
+  # Contract:
+  # Only the untracked local overlay confirms a directory; a list in the tracked settings, which a job can write,
+  # NEVER confirms one.
+
+  # Contract:
+  # A confirmed path that resolves outside the repository, or to its root, is dropped from the result.
+
+  # Domain(runtime.preflight):
+  # # An external directory opens to jobs only on the operator's word
+  # A project declares in its shared settings which of its directories live outside the checkout, and a link in the
+  # checkout leads to each. A job can write both the shared settings and the links, so neither of them opens a
+  # directory. Only the directories the operator confirmed in the machine's own settings are open to jobs. Each is
+  # opened at its place under the source root that the machine records, wherever the link in the checkout points at
+  # that moment, and a link a job could have made on the way there keeps it closed. Where a source root is
+  # recorded, a declared directory nobody confirmed stays closed, unless another grant already reaches it, and is
+  # reported with the command that opens it.
+
+  raw = _section(Path(repo)).get(ExternalDirsKey.CONFIRMED)
+  stripped = [ str(entry).strip("/") for entry in (raw if isinstance(raw, list) else []) ]
+  return [ rel for rel in stripped if rel and _is_contained(rel) ]
 
 
 def is_declared(repo: Path | str, rel: str) -> bool:
@@ -386,6 +427,7 @@ def query_dir_states(repo: Path | str) -> list[dict]:
   """
   repo = Path(repo)
   root = source_root(repo)
+  confirmed = confirmed_paths(repo)
   findings: list[dict] = []
   for rel in declared_paths(repo):
     # without a source root every declared path is unconfigured, not broken
@@ -396,6 +438,7 @@ def query_dir_states(repo: Path | str) -> list[dict]:
         ExternalDirFindingKey.SOURCE: None,
         ExternalDirFindingKey.GITIGNORED: is_gitignored(repo, rel),
         ExternalDirFindingKey.IGNORE_RULE: ignore_state(repo, rel),
+        ExternalDirFindingKey.CONFIRMED: rel in confirmed,
       })
       continue
     source = root / rel
@@ -405,11 +448,12 @@ def query_dir_states(repo: Path | str) -> list[dict]:
       ExternalDirFindingKey.SOURCE: str(source),
       ExternalDirFindingKey.GITIGNORED: is_gitignored(repo, rel),
       ExternalDirFindingKey.IGNORE_RULE: ignore_state(repo, rel),
+      ExternalDirFindingKey.CONFIRMED: rel in confirmed,
     })
   return findings
 
 
-def _record(rel: str, status: str, action: str) -> dict:
+def _record(rel: str, status: str, action: str, *, confirmed: bool) -> dict:
   """
   Build one repair record.
 
@@ -418,6 +462,7 @@ def _record(rel: str, status: str, action: str) -> dict:
     status: Status observed before the repair, followed by the reason when the repair itself
       could not be carried out.
     action: Repair outcome from `ExternalDirAction`.
+    confirmed: Whether the operator opened the directory to jobs.
 
   Returns:
     A record dict carrying the path, the pre-repair status, and the action taken.
@@ -426,6 +471,7 @@ def _record(rel: str, status: str, action: str) -> dict:
     ExternalDirFindingKey.PATH: rel,
     ExternalDirFindingKey.STATUS: status,
     ExternalDirFindingKey.ACTION: action,
+    ExternalDirFindingKey.CONFIRMED: confirmed,
   }
 
 
@@ -469,21 +515,22 @@ def apply(repo: Path | str) -> list[dict]:
     rel = finding[ExternalDirFindingKey.PATH]
     status = finding[ExternalDirFindingKey.STATUS]
     raw_source = finding[ExternalDirFindingKey.SOURCE]
+    confirmed = finding[ExternalDirFindingKey.CONFIRMED]
 
     # an entry already correct is recorded unchanged
     if status == ExternalDirStatus.OK:
-      records.append(_record(rel, status, ExternalDirAction.UNCHANGED))
+      records.append(_record(rel, status, ExternalDirAction.UNCHANGED, confirmed = confirmed))
       continue
 
     # operator content and an unconfigured checkout are the operator's call
     if status in (ExternalDirStatus.NOT_A_SYMLINK, ExternalDirStatus.UNCONFIGURED):
-      records.append(_record(rel, status, ExternalDirAction.SKIPPED))
+      records.append(_record(rel, status, ExternalDirAction.SKIPPED, confirmed = confirmed))
       continue
     source = Path(str(raw_source))
 
     # nothing to point at — repair is impossible, report instead
     if not source.exists():
-      records.append(_record(rel, status, ExternalDirAction.SKIPPED))
+      records.append(_record(rel, status, ExternalDirAction.SKIPPED, confirmed = confirmed))
       continue
     link = repo / rel
     relinked = link.is_symlink()
@@ -498,8 +545,9 @@ def apply(repo: Path | str) -> list[dict]:
       # pass, so the paths after it are still repaired and the operator sees what blocked this one
       # waiver: reporting the type name of an arbitrary value; type(x).__name__ is the right idiom here —
       # no class-system object
-      records.append(_record(rel, f"{status}: {type(error).__name__}: {error}", ExternalDirAction.SKIPPED))
+      records.append(_record(rel, f"{status}: {type(error).__name__}: {error}", ExternalDirAction.SKIPPED,
+                             confirmed = confirmed))
       continue
     action = ExternalDirAction.RELINKED if relinked else ExternalDirAction.LINKED
-    records.append(_record(rel, status, action))
+    records.append(_record(rel, status, action, confirmed = confirmed))
   return records

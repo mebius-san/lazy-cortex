@@ -1,93 +1,127 @@
 ---
 chapter_type: walkthrough
-summary: Take one document through a full review cycle from opt-in to finalize.
-last_regen: 2026-12-22
+summary: "Take one document through a full review cycle from opt-in to finalize."
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How the review loop flows"
-  request: "Sequence diagram showing: operator runs /lazy-review.start → banner inserted + commit → daemon dispatches expert jobs per section → operator reads suggestions and ticks approve → operator checks status via /lazy-review.status → all sections approved → operator runs /lazy-review.finalize → finalized commit with Doc-Review-Phase: finalize trailer"
+  request: "Sequence diagram with operator, document in git, runtime daemon with review coordinator, and experts: operator runs /lazy-review.start, which commits review_active and the Waiting banner; the daemon wakes on the commit and dispatches main writers one at a time, each landing as a commit; the banner hands the document to the operator, who edits, answers questions or ticks an approve box in the top banner and commits; validators (if the class has them) run together after approve, and concerns send the document back to the main writers; then terminal writers (if any) run; the loop finalizes on its own, with /lazy-review.finalize only as the manual fallback; /lazy-review.status is a read-only check available at any time"
   kind_hint: sequence
 source_skills:
   - lazy-review.start
   - lazy-review.status
   - lazy-review.finalize
-source_sha: 5d9902bb28f58d2489e0d914adbe1f19c2c59447
-surface_sha: 87ba7524eb200db7e0248fa21b5b46322a50d19c5b2fff17057828e23f302d4c
+source_sha: fc4ee0a2298f18bad99e847d478264e23ecfe0e0
+surface_sha: f3eec4b92d6f7e8058d181eb6ef5513093b99a1f70679206884e55f807f0e261
+code_sha: fc835fff23955598960ebcef69319ffd0909eecb1d77bb7b80fde3d82a09f2c8
 ---
 # Run a document through the review loop
 
-You have a markdown document — a spec, RFC, or design doc — that needs structured feedback from multiple expert lenses. This walkthrough takes you from the moment you opt that document in, through the round-by-round review cycle, to a clean finalized commit. `/lazy-review.start` opens the loop, `/lazy-review.status` tells you where things stand at any point, and `/lazy-review.finalize` seals the document when every section is approved.
+You have a markdown document, such as a spec, RFC, or design doc, that needs structured feedback from several expert lenses. This walkthrough takes you from opting that document in, through the review rounds, to a clean finalized commit. `/lazy-review.start` opens the loop, `/lazy-review.status` tells you where things stand at any point, and `/lazy-review.finalize` seals an approved document by hand when the loop has not done it itself.
+
+## Outcome
+
+Your document has been written or reworked by the writers of its review class, checked by its validators if it has any, and approved by you. It reads as an ordinary markdown file again, carries `review_result` in its frontmatter, and every step of the way is a commit in `git log`.
 
 ## What you need
 
-- `lazycortex-review` installed in the repo — run `/lazy-review.install` if you haven't yet.
-- `lazycortex-core` installed and the expert runtime daemon running — experts are dispatched through its queue.
-- At least one review class configured for your document's path — run `/lazy-review.configure` to set one up if this is a new repo or a new file location.
-- A git repo with a clean working tree (or at least the target file committed) — each state transition is one commit.
+- `lazycortex-review` installed in the repo. Run `/lazy-review.install` if you haven't yet.
+- `lazycortex-core` installed and its runtime daemon running, because experts are dispatched through its queue. With the daemon off, the loop moves only when you run `/lazy-runtime.tick` yourself.
+- A review class that matches your document's path. Run `/lazy-review.configure` to set one up for a new repo or a new file location.
+- A git repository. If the daemon runs in another checkout, your commits have to reach it, and you have to pull its commits back.
 
 ## The journey
 
 ### Step 1 — Opt the document in
 
-Run `/lazy-review.start <file>` with the path to your markdown document. The skill sets `review_active: true` unconditionally into the document's frontmatter, then seeds the rest of the loop's keys — `review_round: 1`, `review_approved: false`, `review_phase: main`, an empty `review_main_done`, and the `review_marker_style` pin — only where they are not already present. Because the loop opens at the writing round, the expert chain drafts first; if the content is already written and only needs reviewing, use `/lazy-review.submit` instead. You can pass `--expert <name>` to pin a per-document main-writer override. It also seats an empty `# History` section at the end of the body (or reconciles its explainer line if the section is already there) and clears any `review_result` left behind by an earlier finalize. It then inserts a Waiting banner above the first H1 and produces a single commit under your git identity.
+Run `/lazy-review.start <file>` with the path to your markdown document. It opens the review at the writing round, so the writers draft first. If the content is already written and only needs reviewing, use `/lazy-review.submit` instead. Pass `--expert <name>` to replace the class's main writers with one expert for this document.
 
-It also pins the review cycle's edit-marker style into a `review_marker_style` frontmatter field — read from your repo's configured `edit_marker_style` review setting (falling back to `simple` when unset). Every later step in the cycle reads that pin off the document itself rather than re-reading settings, so changing the setting mid-cycle never reaches a review that is already open.
+The command does the following and records it in one commit under your git identity:
 
-If the document is already opted in, the command is a no-op — it exits cleanly without a new commit (`already opted-in: <file>`). Run on a document that `/lazy-review.stop` parked, it resumes at the round and phase where it was stopped, since every other key is still in place.
+- Sets `review_active: true` in the frontmatter.
+- Seeds `review_round: 1`, `review_approved: false`, `review_phase: main`, an empty `review_main_done`, and the `review_marker_style` pin, each only where it is missing.
+- Clears what an earlier cycle left behind: `review_result`, the final status callout, and the `review_skip_validation` and autorun choices.
+- Puts a Waiting banner above the first H1.
+- Adds an empty `# Review log` section at the end of the body. A `# History` section from an earlier review stays above it.
 
-After this step the daemon sees a human commit and begins the first dispatch cycle: one expert job per section, routed according to your review class configuration.
+The commit carries only your document, including any edits to it that you had not committed yet.
 
-### Step 2 — Wait for expert suggestions to land
+The `review_marker_style` pin fixes how writers' edits are marked for the whole cycle. It is read from your repo's `edit_marker_style` review setting, or `simple` when unset. Changing the setting later does not affect a review that is already open.
 
-The expert runtime processes jobs from the queue and splices suggestions back into the document. You do not need to do anything during this phase. When a section's expert has finished, an edit-annotation marker and an approve checkbox appear in that section.
+On a document that is already under review and has nothing left to seed or clear, no commit is made and the output ends with `(changed=False)`. On a document that `/lazy-review.stop` parked, the command resumes at the round and phase where you stopped.
 
-You can check progress at any time — see Step 3.
+If you see `split first: <file>`, no review was opened yet. The document belongs to a spec catalog and has outgrown its size limit. The catalog splits it into parts and then opens the review itself, so don't run the command again.
+
+### Step 2 — Wait for the writers
+
+The daemon sees the commit and dispatches the class's main writers one at a time, in the order the class lists them. You don't need to do anything. Each writer's result lands as its own commit, with its changes to your text shown as edit markers. The banner says the document is being worked on until the loop hands it back to you.
 
 ### Step 3 — Check the current state
 
-Run `/lazy-review.status <file>` at any point. The skill returns a one-line JSON object with:
+Run `/lazy-review.status <file>` at any point. It only reads, and returns a JSON object with:
 
+- `file` — the path of the document.
 - `review_active` — whether the loop is running.
-- `review_round` — the current round number.
-- `review_approved` — overall approval state.
-- `banner` — the current banner text visible in the document.
-- `owners[]` — each section with its assigned expert.
+- `review_round` — the current round number. It goes up each time a main writer's result lands.
+- `review_approved` — whether you have approved.
+- `banner` — what the document is waiting for: `in-process` (agents are working), `action-needed` (answer a question), `ready` (your approval), `finalizing`, or `null` when there is no banner.
+- `owners[]` — the H1 sections that belong to a particular expert, each with its owner.
 
-Use this to confirm which sections are still pending before you start reading.
+### Step 4 — Take your turn
 
-### Step 4 — Read suggestions and tick approve
+Open the document. The banner at the top tells you what is expected. Every move you make counts only once you commit it.
 
-Open the document in your editor. For each section that has a suggestion from its expert, read the annotation, decide whether to accept it (you may edit the text directly), and tick the approve checkbox for that section.
+- **Change something** — edit the text and commit, or write an instruction in a `[!todo]` callout. Either way the writers get another round.
+- **Answer a question** — when the banner reads "Action needed", tick one option under each `[!question]`, or accept or reject each decision candidate, then commit. Ticking several options applies none of them.
+- **Approve** — when the banner reads "Ready to approve", tick the box in the banner and commit. You approve the whole document there; sections have no checkboxes of their own.
 
-Repeat for every section in the current round. The daemon monitors approve state; when all sections in a round are approved it automatically advances to the next round (bumping `review_round`) and dispatches the next set of expert jobs.
+Before validators have run, the banner usually offers one box. After a validation round it can offer three, and you tick one:
 
-Run `/lazy-review.status <file>` again after ticking to confirm the state has been picked up.
+- **approve this and previous rounds** — sends the document to the validators.
+- **approve and run to the end without stops** — lets writer rounds and validator checks follow each other without you. The run hands the document back when the validators have no concerns after at least one automatic approval, when an expert asks a question, or when it reaches the class's cycle limit (7 unless the class sets another).
+- **approve without further validation** — skips another validation round.
 
-### Step 5 — Repeat for subsequent rounds
+The banner's wording follows your vault's language. Your approval folds the edit markers into plain text.
 
-Continue reading suggestions and approving sections across as many rounds as your review class defines. The round counter in the JSON from `/lazy-review.status` tells you exactly where you are. Each round transition is committed automatically by the daemon with a `Doc-Review-*` trailer, giving you a full audit trail in `git log`.
+### Step 5 — Let the checks run
+
+What follows your approval depends on the class. Its validators run together. If any of them raises a concern, your approval is withdrawn and the document goes back to the main writers, so you return to Step 4 with the updated text. If a concern would change text you wrote yourself, you get a question first: keep your text, or withdraw it.
+
+When the validators are clean, the class's terminal writers run, if it has any. A question from one of them is yours to answer before the loop can close. Every move of the loop is a commit with a `Doc-Review-Phase` trailer, so `git log` is a full audit trail.
 
 ### Step 6 — Finalize the document
 
-Normally the loop finalizes the document on its own once every final writer has confirmed. If that automatic finalize never fired, or you want to close the document out by hand, run `/lazy-review.finalize <file>` once every section in the final round is approved. The skill:
+Normally the loop finalizes the document on its own once it is approved and nothing is pending. If that never happened, or you want to close an approved document by hand, run `/lazy-review.finalize <file>`.
 
-- Folds all edit-annotation markers into the final document text, using the edit-marker style pinned into `review_marker_style` at Step 1 — the document's own pin wins over the current repo setting, so a setting change made mid-cycle never changes how an already-open review gets folded.
-- Strips the Waiting banner, approve checkboxes, and system callouts.
-- Preserves the `# History` section the coordinator built up across rounds.
-- Unsets every `review_*` key in frontmatter except `review_result` — a finalized document carries no `review_active` at all, unlike a stopped one, which keeps `review_active: false`.
-- Stamps `review_result` with the terminal outcome — `approved`, or `approved-with-concerns` when validation was skipped — only when the document's approval flag is set.
-- Commits with the `Doc-Review-Phase: finalize` trailer under the bot identity, and reports `finalized: <file> (sha=<short-sha>)`.
+Check first with `/lazy-review.status` that `review_approved` is `true`. The command does not check this for you. On an unapproved document it still strips the review markup, unanswered questions included, and takes the document out of review without a verdict.
 
-If the body still carries an unfolded `[!decision-candidate]` callout — ticked or not — or a `[!todo]` callout with a non-empty body, finalize refuses instead of writing anything, naming the offending line numbers. The `[!todo]` case applies whether or not the callout still has its `#review/command` tag. Don't delete the callout by hand to get past this: the fold belongs to the main writer round, so the fix is letting the document reopen at the main round and re-dispatch, the same way any other unfolded round is picked back up.
+The command:
 
-After this commit the document looks like an ordinary markdown file with no review scaffolding. The `# History` section remains as a human-readable summary of what changed across rounds.
+- Folds any remaining edit markers into the text, using the style pinned at Step 1.
+- Removes the banner, the checkboxes, the review callouts, and expert-owned sections. Terminal writers' sections stay.
+- Removes `# Review log`. Its records of what was turned down or taken out move to `# History`, or to `history.md` beside a document split into parts.
+- Removes every `review_*` key from the frontmatter except `review_result`, so no `review_active` remains.
+- Stamps `review_result` as `approved` and adds a matching status callout above the first H1. The verdict is `approved-with-concerns` when you skipped validation and a validator's concern is still open; that validator's section is then kept.
+- Commits under the review bot's identity and reports `finalized: <file> (<short-sha>)`.
 
-If `/lazy-review.finalize` reports `already finalized: <file>`, the document is already in its final state — no action needed.
+It refuses with `refused: unfolded operator callouts remain in <file>`, naming each line, and writes nothing when the body still holds:
+
+- A `[!decision-candidate]`, ticked or not. An unticked one is waiting for your answer. A ticked one is waiting for a writer to work it into the text.
+- A `[!todo]` callout with a non-empty body, which is an instruction still to be carried out.
+- A ticked question in a terminal section, which its writer has not worked in yet.
+
+Don't delete a callout to get past the refusal; your answer or instruction would be lost. Commit your answers and let the loop run the writer.
+
+It also refuses when an older journal in the document has lines that the review has not sorted yet. The review sorts them on its next wake.
+
+If it reports `already finalized: <file>`, there is nothing left to do.
 
 ## After you're done
 
-The finalized document lives at the same path with no review scaffolding. The `# History` section records what the review cycle produced, opening with a short explanatory line — in your vault's configured language, falling back to English — that marks it as automatically maintained; it isn't meant to be hand-edited.
+The finalized document stays at the same path with no review scaffolding. A `# History` section, where there is one, records what was turned down or taken out and why. It is maintained automatically, so don't edit it by hand.
 
-To resume a document later (e.g. a follow-up review pass), run `/lazy-review.start <file>` again — it re-opens the loop from `review_round: 1`. The old `# History` section is preserved; the coordinator appends one line to it for each round that lands. Re-opening also re-pins `review_marker_style` only if the document does not already carry one, so a document finalized under an earlier style keeps that style across a later reopen.
+To review the document again, run `/lazy-review.start <file>`. A finalized document starts a new cycle at `review_round: 1`, keeps its `# History`, and takes the edit-marker style from your current setting. To pause a review before approval, use `/lazy-review.stop`, then `/lazy-review.start` to resume it.
+
+Two kinds of document can close differently. A report ends with a choice between accepting it as it is and fixing it by your remarks. A document listing open problems as `#review/send-back` task lines can be returned to its producer by ticking them, which ends the review with `review_result: sent-back`.
 
 ## How the review loop flows
 
@@ -95,28 +129,34 @@ To resume a document later (e.g. a follow-up review pass), run `/lazy-review.sta
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant operator as Operator
-  participant reviewCli as lazy-review CLI
-  participant daemon as Runtime Daemon
-  participant expertJob as Expert Job
-  participant gitRepo as Git Repo
+  participant document as Document in git
+  participant daemon as Runtime daemon with review coordinator
+  participant experts as Experts
 
-  operator->>reviewCli: /lazy-review.start
-  reviewCli->>gitRepo: insert banner and commit
-  reviewCli->>daemon: dispatch expert jobs per section
-  loop per section
-    daemon->>expertJob: run review job
-    expertJob-->>daemon: return suggestions
+  operator->>document: /lazy-review.start commits review_active and the Waiting banner
+  document--)daemon: daemon wakes on the commit
+  loop main writers, one at a time
+    daemon->>experts: dispatch main writer
+    experts-->>document: commit
   end
-  daemon-->>reviewCli: jobs queued
-  Note over operator,reviewCli: operator reads suggestions
-  operator->>reviewCli: tick approve
-  operator->>reviewCli: /lazy-review.status
-  alt all sections approved
-    reviewCli-->>operator: all sections approved
-    operator->>reviewCli: /lazy-review.finalize
-    reviewCli->>gitRepo: commit with Doc-Review-Phase - finalize trailer
-    gitRepo-->>operator: finalized commit
-  else sections pending
-    reviewCli-->>operator: sections still pending
+  document-->>operator: banner hands the document to the operator
+  operator->>document: edit, answer questions or tick approve box, then commit
+  document--)daemon: daemon wakes on the commit
+  opt validators, if the class has them, after approve
+    daemon->>experts: run validators together
+    experts-->>document: validator results
+    opt concerns
+      daemon->>experts: send the document back to the main writers
+    end
   end
+  opt terminal writers, if any
+    daemon->>experts: run terminal writers
+    experts-->>document: commit
+  end
+  daemon->>document: loop finalizes on its own
+  opt manual fallback only
+    operator->>document: /lazy-review.finalize
+  end
+  Note over operator,document: /lazy-review.status is available at any time
+  operator->>document: /lazy-review.status read-only check
 ```

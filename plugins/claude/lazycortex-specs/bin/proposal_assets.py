@@ -30,7 +30,10 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import apply_request  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import source_attribution  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import coordinator_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -111,7 +114,7 @@ class ProposalAssets:
 
   @staticmethod
   def materialize(repo_root: Path, product: str, kind: str, slug: str, *, source: Path, summary: str,
-                  path: str = "", today: str | None = None) -> dict:
+                  path: str = "") -> dict:
     """
     Create an asset from an expert's proposal, link it to the proposal's document, commit it, wake its coordinator.
 
@@ -131,7 +134,6 @@ class ProposalAssets:
       source: The document the proposal stood in, absolute or relative to the settings root.
       summary: The proposal's description, written as the note's `# Summary` line.
       path: Folder under the product root overriding the type's `default_path`, or empty.
-      today: Optional ISO date forwarded into the woken note's own `# History` line.
 
     Returns:
       `{"outcome": "materialized", "folder_note", "source", "commit", "containers"}`, every path relative to the
@@ -178,7 +180,7 @@ class ProposalAssets:
     )
 
     # the wake only once the asset is in history
-    coordinator_dispatch.wake_materialized_assets(settings_root, [ note ], today = today)
+    coordinator_dispatch.wake_materialized_assets(settings_root, [ note ])
     return {
         _OUTCOME_KEY: _OUTCOME_MATERIALIZED,
         _FOLDER_NOTE_KEY: note.relative_to(settings_root).as_posix(),
@@ -235,7 +237,7 @@ class ProposalAssets:
     return found
 
   @staticmethod
-  def migrate(repo_root: Path, *, dry_run: bool = False, today: str | None = None) -> dict:
+  def migrate(repo_root: Path, *, dry_run: bool = False) -> dict:
     """
     Link every bare materialized asset to the documents that link it, commit them, and wake their coordinators.
 
@@ -247,7 +249,6 @@ class ProposalAssets:
     Args:
       repo_root: The repository root, or any directory under the one holding `.claude/lazy.settings.json`.
       dry_run: When True, report what would change and write nothing.
-      today: Optional ISO date forwarded into each woken note's own `# History` line.
 
     Returns:
       `{"found": [{"note", "sources"}], "touched": [...]}`, every path relative to the settings root; `touched` is
@@ -286,7 +287,7 @@ class ProposalAssets:
     notes = [ note for note, _sources in found ]
     note_commit.commit_paths(flip_gate.repo_root(settings_root), [ str(note) for note in notes ],
                              subject = _MIGRATE_SUBJECT)
-    coordinator_dispatch.wake_materialized_assets(settings_root, notes, today = today)
+    coordinator_dispatch.wake_materialized_assets(settings_root, notes)
     result[_TOUCHED_KEY] = [ note.relative_to(settings_root).as_posix() for note in notes ]
     return result
 
@@ -334,7 +335,7 @@ class ProposalAssets:
       return False
 
     # bare means nothing else in its folder and no source behind it
-    siblings = [ other for other in texts if other.parent == path.parent and other != path ]
+    siblings = [ other for other in texts if doc_paths.home(other) == path.parent and other != path ]
     return not siblings and not spec_frontmatter.read_list(text[:end], _SOURCE_REQUESTS_KEY)
 
   @staticmethod
@@ -379,7 +380,7 @@ class ProposalAssets:
 
     # the source's own title glosses the link
     title = _TITLE_RE.search(spec_paths.read_text(source))
-    apply_request.FolderNote.append_source_request(
+    source_attribution.FolderNote.append_source_request(
         note, spec_paths.build_wikilink_target(source, settings_root),
         title.group(1) if title else source.stem,
     )
@@ -431,8 +432,6 @@ def main_materialize(argv: list[str]) -> int:
   # waiver: argparse CLI signature, not a domain key
   parser.add_argument("--path", default = "")
   # waiver: argparse CLI signature, not a domain key
-  parser.add_argument("--today", default = None)
-  # waiver: argparse CLI signature, not a domain key
   parser.add_argument("--cwd", default = None)
   args = parser.parse_args(argv)
 
@@ -440,7 +439,7 @@ def main_materialize(argv: list[str]) -> int:
   try:
     result = ProposalAssets.materialize(
         spec_locator.query_settings_root(args.cwd), args.product, args.kind, args.slug, source = args.source,
-        summary = args.summary, path = args.path, today = args.today,
+        summary = args.summary, path = args.path,
     )
   # waiver: broad catch is the verb's boundary — every failure is reported as one JSON line and exit 2
   except Exception as error:  # pylint: disable=broad-exception-caught

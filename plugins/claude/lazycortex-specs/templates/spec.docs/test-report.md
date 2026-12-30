@@ -9,7 +9,7 @@ wiki_pinned_topics:
   - wiki/category/{{category}}
 ---
 # {{slug}} — test-report
-<!-- The working journal of a release's test runs, one `#### build <k>` entry per run: the verdict against the plan's exit criteria, the defects found, what stayed open, and the log of every step, written for the operator during execution and never after the fact. A new run's entry goes first, right under this title, and earlier entries stay below it unchanged. What was to be tested lives in the sibling test-plan, and no plugin path, plugin version or environment variable belongs anywhere in this journal. -->
+<!-- The working journal of a release's test runs, one `#### build <k>` entry per build: the verdict against the plan's exit criteria, the defects found, what stayed open, and the log of every step, written for the operator during execution and never after the fact. Each build's entry lands in a file of its own beside this note, the list of builds names them from the newest to the oldest, and a new run goes first inside its build's entry. What was to be tested lives in the sibling test-plan, and no plugin path, plugin version or environment variable belongs anywhere in this journal. -->
 
 ## Verdict
 <!-- The evaluation of the run against the plan's exit criteria, each shown by what the running product did. One line per criterion: met or not, with the evidence in plain words — what was checked and how it ended —, never a bare tool name, an internal step name or raw command output in place of a result. The defects behind an unmet criterion live in Defects. -->

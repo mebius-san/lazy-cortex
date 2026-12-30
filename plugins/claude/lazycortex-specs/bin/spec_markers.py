@@ -99,7 +99,7 @@ class Markers:
 
   # ──────────────────────────────────────────────────────────────────────────
   # `## Requests` sub-section — auto-projected from `spec_source_requests`
-  # frontmatter by `lazy-spec.request-apply`. Each automated sub-kind ships its
+  # frontmatter by the `enact-decision` verb. Each automated sub-kind ships its
   # own constants block alongside this one.
   # ──────────────────────────────────────────────────────────────────────────
 

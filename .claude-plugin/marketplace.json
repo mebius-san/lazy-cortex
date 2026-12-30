@@ -22,7 +22,7 @@
     },
     {
       "name": "lazycortex-experts",
-      "description": "Generic lifecycle experts (interpreter, use-case-writer, designer, architect, ui-designer, planner, implementer, data-implementer, docs-writer, debugger, reviewer, tester, editor) plus fiction-writer and fiction-editor agents, a starter set of domain aspects (claude-plugin, game-dev, dotfiles, obsidian-plugin, data-pipeline, sci-fi, fantasy), and five cross-cutting aspects (discipline, research, tech-writing, terms, structure). Building blocks — compose specialists in lazy.settings.json[experts] with one agent + one or more aspects.",
+      "description": "Generic lifecycle experts (interpreter, use-case-writer, designer, architect, ui-designer, planner, researcher, developer, data-implementer, docs-writer, debugger, reviewer, tester, editor) plus fiction-writer and fiction-editor agents, a starter set of domain aspects (software-product, claude-plugin, game-dev, dotfiles, obsidian-plugin, data-pipeline, sci-fi, fantasy), and three cross-cutting aspects (discipline, research, tech-writing). Building blocks — compose specialists in lazy.settings.json[experts] with one agent + one or more aspects.",
       "source": "./plugins/claude/lazycortex-experts"
     },
     {
@@ -44,6 +44,11 @@
       "name": "lazycortex-obsidian",
       "description": "Obsidian vault bootstrap and configuration management for Claude Code",
       "source": "./plugins/claude/lazycortex-obsidian"
+    },
+    {
+      "name": "lazycortex-pilot",
+      "description": "Takes requests and external design sources into a project: reviews each request, picks its route and applies it to the spec catalog through lazycortex-specs.",
+      "source": "./plugins/claude/lazycortex-pilot"
     },
     {
       "name": "lazycortex-python",

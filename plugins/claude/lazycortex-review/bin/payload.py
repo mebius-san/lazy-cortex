@@ -19,8 +19,9 @@ Request shape (matches the trimmed protocol contract in
       "edit_marker_style": "simple | diff | criticmarkup | html",
       "decisions": ["<repo-relative path>", ...],
                   # writer modes only; the decisions registries, read from the working tree
-      "guidelines": ["<absolute path>", ...],
-                  # writer modes only; the enabled plugins' canon for the role, read in place
+      "guidelines": ["<absolute or repo-relative path>", ...],
+                  # writer modes only; the guideline files of the role, which core cuts into pieces when it queues
+                  # the job: the queued request keeps only a file that could not be cut
       "owned_section": "<H1 title>"   # section-writer only
     }
 
@@ -33,6 +34,7 @@ Response shape:
       "outcome":       "edited | empty | noop | error",
       "result":        [{"path": "result/<document>"}, {"path": "result/<attachment>"}, ...],
       "history_entry": "<one-sentence summary>",
+      "history_removed": ["<what the edit turned down or took out, and why>", ...],
       "error":         {"category": "...", "message": "..."}
     }
 

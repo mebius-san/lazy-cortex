@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
-summary: Common failure modes across lazycortex-diagram skills — symptoms, likely causes, and fixes.
-last_regen: 2026-11-25
+summary: "Common failure modes across lazycortex-diagram skills — symptoms, likely causes, and fixes."
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-diagram.draw
@@ -9,6 +9,7 @@ source_skills:
   - lazy-diagram.install
 source_sha: 88d47d0ab4a4435e3073f0c0cd294cb8c976cd21
 surface_sha: 8262d7ba684c884a617a56a09533fd962954472d322661764cc8f514950d7bcc
+code_sha: none
 ---
 # Troubleshooting
 
@@ -16,9 +17,9 @@ surface_sha: 8262d7ba684c884a617a56a09533fd962954472d322661764cc8f514950d7bcc
 
 **Symptom**: `/lazy-diagram.install` aborts immediately with "plugin not installed" and no further steps execute.
 
-**Likely cause**: `lazycortex-diagram@lazycortex` has no entry in `~/.claude/plugins/installed_plugins.json` — the plugin was never enabled or the entry was removed.
+**Likely cause**: `lazycortex-diagram@lazycortex` has no entry in `~/.claude/plugins/installed_plugins.json` — the plugin was never installed on this machine, or the entry was removed. Enabling it in settings does not create that entry.
 
-**Fix**: Add `"lazycortex-diagram@lazycortex": true` to the `enabledPlugins` block in your `settings.json`, restart Claude Code, then re-run `/lazy-diagram.install`.
+**Fix**: Add `"lazycortex-diagram@lazycortex": true` to the `enabledPlugins` block in your `settings.json`, then run `/plugin install lazycortex/lazycortex-diagram`. Restart Claude Code and re-run `/lazy-diagram.install`.
 
 ---
 
@@ -44,7 +45,7 @@ surface_sha: 8262d7ba684c884a617a56a09533fd962954472d322661764cc8f514950d7bcc
 
 ## /lazy-diagram.draw aborts: anchor heading not found
 
-**Symptom**: `/lazy-diagram.draw` fails at Step 1 with `[FAIL] anchor not found in target_file`.
+**Symptom**: `/lazy-diagram.draw` fails at Step 7, after the diagram has already been drawn, with `[FAIL] anchor not found in target_file`. Nothing is written to the file.
 
 **Likely cause**: The heading text passed as `anchor_section` does not appear verbatim as a heading in the target file — casing, extra spaces, or a missing `#` prefix are common causes. Any heading level is accepted.
 
@@ -108,7 +109,7 @@ surface_sha: 8262d7ba684c884a617a56a09533fd962954472d322661764cc8f514950d7bcc
 
 **Likely cause**: The drawer agent encountered a problem rendering the diagram. `missing-in-style:<role>` means the scheme JSON is missing a required colour role; a "too sparse" message means the request or host-section prose did not provide enough named elements for the drawer to produce a valid body.
 
-**Fix**: Check the reason string. For `missing-in-style:<role>`, the scheme file needs attention — re-run `/lazy-diagram.install` to sync the current shipped scheme files, then retry. For a sparse-request failure, add more specific terminology to the `request=` parameter (for draw) or expand the prose in the host section (for fix), then re-run.
+**Fix**: Check the reason string. For `missing-in-style:<role>`, omit `scheme=` if you pinned one, so the `default` scheme is used. Scheme files are read from the plugin itself and `/lazy-diagram.install` does not sync them; if the `default` scheme fails, run `/plugin update lazycortex-diagram@lazycortex` and retry. For `wrong-kind:<kind>`, run `/lazy-diagram.draw` again with `kind=` set to the kind it names. For a sparse-request failure, add more specific terminology to the `request=` parameter (for draw) or expand the prose in the host section (for fix), then re-run.
 
 ---
 
@@ -118,7 +119,7 @@ surface_sha: 8262d7ba684c884a617a56a09533fd962954472d322661764cc8f514950d7bcc
 
 **Likely cause**: The request or host-section prose spans multiple logical diagrams. The drawer determined that a single fence would exceed the density bounds for the kind, so the skill split the section itself without asking.
 
-**Fix**: Nothing is required. The new headings sit one level below your anchor heading, your prose was moved into them word for word, and each part got its own diagram; the report lists one line per part with its outcome. An old fence under the anchor is removed in a fix run. If you dislike the split, edit the headings or prose and re-run the skill on the part concerned.
+**Fix**: Nothing is required. The new headings sit one level below your anchor heading, your prose was moved into them word for word, and each part got its own diagram; the report lists one line per part with its outcome. An old fence under the anchor is removed, in a draw run as well as in a fix run. If you dislike the split, edit the headings or prose and re-run the skill on the part concerned.
 
 ---
 
@@ -136,7 +137,7 @@ surface_sha: 8262d7ba684c884a617a56a09533fd962954472d322661764cc8f514950d7bcc
 
 **Symptom**: `/lazy-diagram.draw` or `/lazy-diagram.fix` reports `skipped-below-threshold` and writes nothing.
 
-**Likely cause**: The request or host-section prose has fewer elements than the kind's lower bound (for example, a `flow` diagram requires at least two decision points and four distinct nodes; the request only described one step).
+**Likely cause**: The request or host-section prose has fewer elements than the kind's lower bound. For example, a `flow` diagram is skipped only when it has fewer than two decision points and also fewer than four distinct nodes; meeting either count is enough.
 
 **Fix**: Either expand the request or prose to describe more elements that meet the kind's lower bound, or accept that plain prose is the appropriate artifact for this section and omit the diagram call.
 
@@ -146,19 +147,9 @@ surface_sha: 8262d7ba684c884a617a56a09533fd962954472d322661764cc8f514950d7bcc
 
 **Symptom**: `/lazy-diagram.fix` fails at Step 1 with `[FAIL] no fence under anchor`.
 
-**Likely cause**: The anchor section exists in the target file but contains no `` ```mermaid `` or `` ```text `` fence. Fix only operates on pre-existing fences.
+**Likely cause**: The anchor section exists in the target file but contains no `` ```mermaid `` or `` ```text `` fence. Fix only operates on pre-existing fences with one of those two tags. It never picks up a bare `` ``` `` fence or one with a custom tag, and pinning `format=` does not help.
 
-**Fix**: Use `/lazy-diagram.draw` first to create the initial diagram under the heading, then re-run `/lazy-diagram.fix` if drift develops later.
-
----
-
-## /lazy-diagram.fix cannot infer the format
-
-**Symptom**: `/lazy-diagram.fix` fails at Step 2 with `[FAIL] cannot infer format from info-string=<X>`.
-
-**Likely cause**: The existing fence uses an info-string that is neither `mermaid` nor `text` — for example a bare `` ``` `` or a custom tag added manually.
-
-**Fix**: Pin `format=mermaid` or `format=ascii` explicitly when calling `/lazy-diagram.fix`.
+**Fix**: If a diagram is already there under a bare or custom-tag fence, change its opening tag to `mermaid` or `text` to match its content, then re-run `/lazy-diagram.fix`. If there is no diagram yet, create it with `/lazy-diagram.draw`.
 
 ---
 

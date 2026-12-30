@@ -8,9 +8,10 @@ source_skills:
   - lazy-data.check-style.sh
   - hooks.json
   - data_check_style_hook.py
-last_regen: 2026-12-25
-source_sha: f1f3a777067a0862f3fe2ecb11323951085ebc6c
-surface_sha: 96935959fbaf5776b133ec0c68a5cddf9343ccf998a8f6457a71a5f3b704ce23
+last_regen: 2026-12-30
+source_sha: 1379ad65deead12bd389ffe17c89caefc95e5c19
+surface_sha: 096ad88d549294ba1d08c6b59526cdb9059b9da3a5ce5444df067f8fd88554e5
+code_sha: ccc5adba81c910f2d56c81239043d0fef0cf31bb747999f38c1076dcb5fc2338
 ---
 
 # Style check on every edit
@@ -23,7 +24,7 @@ A data file that Claude has just rewritten is the cheapest moment to catch a dup
 
 **`hooks/lazy-data.check-style.sh`** is the thin entry point the manifest runs. Its one job of its own is the daemon gate: when the environment variable `LAZYCORTEX_HOOKS_ALLOW_LIST` is set and does not name `lazy-data.check-style`, it exits at once, before anything else starts. With the variable unset, the hook runs as described below. After the gate it hands the hook payload to the Python body under the plugin interpreter, so the hook needs no JSON tool and no virtual environment.
 
-**`bin/data_check_style_hook.py`** decides what to do with the edit. It reads which file was written and finds the project: the directory named by `CLAUDE_PROJECT_DIR`, or, when that is not set, the root of the checkout the session works in. With no project directory at all, the hook does nothing. It then checks that the file is one the plugin reads: its name ends in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`, and it does not sit inside a dependency folder, vendored code, a virtual environment or the settings folder of an Obsidian vault or an editor. A file reached through a link is judged by the file the link resolves to. For a file that qualifies, it runs the `dcf` phase of the checker on it and passes the findings back to Claude, reported with paths relative to the project.
+**`bin/data_check_style_hook.py`** decides what to do with the edit. It reads which file was written and finds the project: the directory named by `CLAUDE_PROJECT_DIR`, or, when that is not set, the root of the checkout the session works in. With no project directory at all, the hook does nothing. It then checks that the file is one the plugin reads: its name ends in `.yaml`, `.yml`, `.json`, `.webmanifest`, `.jsonc`, `.json5`, `.jsonl` or `.toml`, and it is not a file that programs write. Those are the files inside `node_modules`, `vendor` or a folder whose name starts with a dot (such as `.venv`, `.obsidian` or `.claude`), plus `package-lock.json` and `.obsidian.manifest.json`. The `.claude-plugin` and `.github` folders are the exception, and their files are checked. A file reached through a link is judged by the file the link resolves to. For a file that qualifies, it runs the `dcf` phase of the checker on it and passes the findings back to Claude, reported with paths relative to the project.
 
 ## How they work together
 
@@ -34,6 +35,8 @@ When Claude edits a data file, the manifest fires the shim, the shim passes the 
 - **The check could not run.** If the plugin is missing its checker, or the checker cannot start on the project's settings, Claude gets a single line saying the style check of that file did not run and why, so a silent gap does not pass for a clean file.
 
 The hook never blocks an edit and never changes a file or the git index. A file that is gone, a file the checker cannot read or parse (an edit that is still in progress), a checker that fails to start as a process, and a checker that runs out of time all end quietly with no output. The checker itself is limited to 10 seconds, which keeps the hook inside the 30-second limit of the manifest.
+
+To bring one of the skipped files into the check, name it in the `include` globs of the `[data.dcf]` table in `project.toml`. An `exclude` glob that matches the same path still wins, and a file git ignores stays skipped.
 
 To keep a path out of the on-edit check, use the `exclude` globs in the `[data.dcf]` table of the nearest `project.toml`; the hook honours them. This differs from naming a file to `chk-data` by hand: a file you name explicitly is still checked, while an edit under an excluded path is checked by nothing. The `[data.dcf]` table is added by `/lazy-data.install`, and `/lazy-data.audit` verifies the hook manifest. The list that install writes holds `tests/**` and `specs/**`, so an edit to a test fixture, or to a mockup or data sample in the spec catalog at the project root, is not checked; a `specs` directory deeper in the tree still is. A project set up before the catalog entry existed gets it from `/lazy-core.setup`.
 

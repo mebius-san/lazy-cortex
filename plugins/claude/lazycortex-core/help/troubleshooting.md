@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,9 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: 015d8403f1e31751008539a30ba74ba01e4cac43
-surface_sha: da84ac1032797a88c0b4340bd192d7932b13f6a8c1d8599222c7070f2f3a3480
+source_sha: f20de49f0dbc27a2ad1ab8c23ac1963199dcf037
+surface_sha: 58c3d50e8a28b560ba636a5db5ec9138e8ba99696e8f43038715646fb37a424b
+code_sha: d0419b92e28301c19f7f6a0f07bb586137fd49170186fcc10b596608db1e78d1
 ---
 # Troubleshooting
 
@@ -151,7 +152,7 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause (cannot write the unit)**: `~/Library/LaunchAgents/` (macOS) or `~/.config/systemd/user/` (Linux) is not writable.
 
-**Likely cause (launchctl/systemctl refusal)**: The unit was written but the supervisor refused it — `launchctl bootstrap` on macOS, or the systemd user instance on Linux. The skill writes the unit only when its content differs and reloads the supervisor only when it wrote the unit or the unit is not loaded, so a running daemon whose unit did not change is never restarted; on a failure, a running daemon is not restarted onto a unit that did not land. On macOS a refused load is not final on the first try: the skill retries it, then falls back to the legacy `launchctl load -w`, and only reports `supervisor-failed` when both fail. If that leaves the daemon unloaded, the failure is also recorded as an open `daemon-unit:<repo-id>` incident on the repo's error ledger, so it stays visible after the session ends. The next sync that loads the unit closes the incident.
+**Likely cause (launchctl/systemctl refusal)**: The unit was written but the supervisor refused it — `launchctl bootstrap` on macOS, or the systemd user instance on Linux. The skill writes the unit only when its content differs and reloads the supervisor only when it wrote the unit or the unit is not loaded, so a running daemon whose unit did not change is never restarted; on a failure, a running daemon is not restarted onto a unit that did not land. On macOS a refused load is not final on the first try: the skill retries it, then falls back to the legacy `launchctl load -w`, and only reports `supervisor-failed` when both fail. If that leaves the daemon unloaded, the failure is also recorded as an open `daemon-unit:<repo-id>` incident on the repo's error ledger, so it stays visible after the session ends. The next sync that loads the unit closes the incident. A state of `launchd-deferred` or `systemd-deferred` is not a failure: an expert job is running, so the daemon applies the change itself once the job ends.
 
 **Fix (no daemon section)**: Run `/lazy-core.install`, then re-run `/lazy-core.daemon-setup`.
 
@@ -159,9 +160,29 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Fix (cannot write the unit)**: Fix the permissions on the unit directory, then re-run `/lazy-core.daemon-setup`.
 
-**Fix (macOS launchctl)**: Run `launchctl print gui/$UID/com.lazycortex.runtime.<repo-id>` to read the error launchd names, correct it, then re-run `/lazy-core.daemon-setup`. A successful re-run that loads the unit closes the open `daemon-unit:<repo-id>` incident on its own; nothing needs clearing by hand.
+**Fix (macOS launchctl)**: Run `launchctl print gui/$UID/com.lazycortex.runtime.<repo-id>` (`system/com.lazycortex.runtime.<repo-id>` for a daemon started at boot) to read the error launchd names, correct it, then re-run `/lazy-core.daemon-setup`. A successful re-run that loads the unit closes the open `daemon-unit:<repo-id>` incident on its own; nothing needs clearing by hand.
 
 **Fix (Linux systemd)**: Run `systemctl --user status lazy-core-runtime-<repo-id>.service` to read the error it names, correct that, then re-run `/lazy-core.daemon-setup`.
+
+---
+
+## `/lazy-core.daemon-setup` reports `launchd-awaiting-operator` and prints a `sudo` command
+
+**Symptom**: On macOS, Step 5 ends with `launchd-awaiting-operator` (or `stray-unit-awaiting-operator`) and prints a command to run yourself. `/lazy-core.audit` may warn that the daemon's service started at boot has to be installed, refreshed or removed.
+
+**Likely cause**: This checkout records `daemon.supervisor.start_at_boot` as `true`, so its unit lives in `/Library/LaunchDaemons/`. Only you can install, change or remove such a unit, because it needs your password. Nothing was changed yet. If the report says the daemon is not loaded, no daemon of this checkout runs until you run the command.
+
+**Fix**: Run the printed command verbatim in a terminal of your own, then re-run `/lazy-core.daemon-setup`. The command can be run again if it broke off. When it stops because an expert job is running, wait for the job and run it again.
+
+---
+
+## The daemon does not run after a reboot, or a daemon started at boot fails its jobs
+
+**Symptom**: On macOS, nothing runs after a reboot until someone logs in. Or the daemon does run before a login, but its jobs fail with "Not logged in" or `Operation not permitted`.
+
+**Likely cause**: By default the daemon starts at login. A daemon started at boot runs before anyone logs in, when the login keychain is locked, login apps such as Dropbox are not running, and macOS may refuse the service its protected folders (Desktop, Documents, Downloads, cloud folders). With FileVault on, nothing starts until someone unlocks the disk.
+
+**Fix**: To start at boot, set `daemon.supervisor.start_at_boot` to `true` in this checkout's `.claude/lazy.settings.local.json`, then re-run `/lazy-core.daemon-setup`. Give the daemon its token through `daemon.supervisor.env_files` or `login_shell` in the same local file, and keep the checkout and its external directories out of protected folders. To go back to the start at login, set the key to `false` and re-run.
 
 ---
 
@@ -235,9 +256,9 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: The runtime daemon does not come up after `/lazy-core.daemon-setup` or a supervisor restart -- the process exits immediately with a message like "daemon.token_env is required -- name the environment variable (seeded in `~/.claude/.env`) holding this daemon's OAuth token" or "`daemon.token_env` names `<var>` but it is set neither in the environment nor in `~/.claude/.env`". A checkout whose daemon worked fine before an upgrade now refuses to start at all.
 
-**Likely cause**: The daemon requires its own explicit OAuth token rather than running under whichever account the host happens to be logged into. `daemon.token_env` names the environment variable that holds this daemon's token; without it, or with it pointing nowhere, the daemon refuses to start rather than silently spend under the machine's ambient login. The daemon reads this key only from the gitignored local overlay `.claude/lazy.settings.local.json` of the checkout it runs in — a value left in the tracked `.claude/lazy.settings.json` is ignored, because the daemon runs outside the sandbox and a job can write the tracked file. A checkout that recorded the key in the tracked file therefore loses it on upgrade until the migration step has moved it (see the entry on local-only keys below). This is a required field on every daemon-enabled checkout.
+**Likely cause**: The daemon requires its own explicit OAuth token rather than running under whichever account the host happens to be logged into. `daemon.token_env` names the environment variable that holds this daemon's token; without it, or with it pointing nowhere, the daemon refuses to start rather than silently spend under the machine's ambient login. The daemon reads this key only from the gitignored local overlay `.claude/lazy.settings.local.json` of the checkout it runs in — a value in the tracked `.claude/lazy.settings.json` enables nothing, because a job can write the tracked file. An upgrade removes such a tracked value and does not copy it anywhere (see the entry on local-only keys below). This is a required field on every daemon-enabled checkout.
 
-**Fix**: If the key is still in the tracked file, run `/lazy-core.setup` — its migration step copies it into the local overlay of this checkout and of the daemon's checkout, then drops it from the tracked file. Otherwise add the token to `~/.claude/.env` (create the file if it doesn't exist yet) as `<YOUR_VAR_NAME>=<oauth-token>`, then set `daemon.token_env` to that variable's name in the `daemon` block of the daemon checkout's `.claude/lazy.settings.local.json`. Restart the supervisor to pick it up -- `launchctl kickstart -k gui/$UID/com.lazycortex.runtime.<repo-id>` on macOS, or `systemctl --user restart lazy-core-runtime-<repo-id>` on Linux. Each daemon-enabled checkout on a host can name a different variable, so multiple checkouts can spend under different accounts without contending over one shared login.
+**Fix**: Add the token to `~/.claude/.env` (create the file if it doesn't exist yet) as `<YOUR_VAR_NAME>=<oauth-token>`, then set `daemon.token_env` to that variable's name in the `daemon` block of the daemon checkout's `.claude/lazy.settings.local.json`. If you lost the old name, it is still in the git history of the tracked file. Restart the daemon to pick it up with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> daemon-unit restart --repo-root <repo-root>`, where `<core-cli>` is the core plugin's `bin/lazycortex-core` file. Each daemon-enabled checkout on a host can name a different variable, so multiple checkouts can spend under different accounts without contending over one shared login.
 
 ---
 
@@ -357,7 +378,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: `/lazy-core.providers add <name>` stops with a validation error and the provider never appears in `/lazy-core.providers list`. `/lazy-core.install` does not ask about providers at all, so this wizard is the only place a provider gets added.
 
-**Likely cause**: The skill's own validation aborted the write before anything reached disk. The reason names the actual defect: a blank `base_url` or `token_env`, a four-tier `models` map missing coverage for `fable`/`opus`/`sonnet`/`haiku`, a `claude-*` literal used as a tier value, the `openai` provider's tiers missing the required `rt-openai/` prefix, a `token_env` variable that resolves in neither the environment nor `~/.claude/.env`, or an endpoint that doesn't answer `/v1/models` with 200 for the given token.
+**Likely cause**: The skill's own validation aborted the write before anything reached disk. The reason names the actual defect: a blank `base_url` or `token_env`, a four-tier `models` map missing coverage for `fable`/`opus`/`sonnet`/`haiku`, a `claude-*` literal used as a tier value, a tier value on the interactive `openai/` route, the reserved name `claude`, payment fields that do not fit together (`api` takes `account`, `subscription` takes `codex_home`), an account record that is incomplete (for example a weekly limit without `week_resets_at`, or a model without prices), a `token_env` variable that resolves in neither the environment nor `~/.claude/.env`, or an endpoint that doesn't answer `/v1/models` with 200 for the given token.
 
 **Fix**: Run `/lazy-core.providers add <name>` again and answer its wizard, correcting the field the reason names. Providers are optional: every expert job still works against the Anthropic default with no entry at all.
 
@@ -375,17 +396,17 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-core.providers` fails: unrecognised mode, unknown provider name, or gitignore missing
 
-**Symptom**: Running `/lazy-core.providers` (or `/lazy-core.providers add|update|remove <name>`) fails immediately with "mode must be one of list|add|update|remove", "provider `<name>` is not registered", or "`.claude/lazy.settings.local.json` is not gitignored".
+**Symptom**: Running `/lazy-core.providers` (or `/lazy-core.providers add|update|remove <name>`) fails immediately with "mode must be one of list|add|update|remove|account|limit", "provider `<name>` is not registered", or "`.claude/lazy.settings.local.json` is not gitignored".
 
-**Likely cause (bad mode)**: The first argument passed is something other than `list` (the default when omitted), `add`, `update`, or `remove`.
+**Likely cause (bad mode)**: The first argument passed is something other than `list` (the default when omitted), `add`, `update`, `remove`, `account`, or `limit`.
 
 **Likely cause (provider not registered)**: `update` or `remove` named a provider that isn't in the registry — usually a typo, or a provider that was already removed. The runtime reads providers only from the gitignored local overlay; an entry sitting in the tracked `providers` block is listed with a warning that it is ignored.
 
 **Likely cause (gitignore missing)**: `.claude/lazy.settings.local.json` was removed from `.gitignore`, or the line was never added. This skill only ever writes provider endpoints and token-variable names into that local overlay — never into the tracked settings file — and refuses to write a machine-local fact into a path git would track.
 
-**Fix (bad mode)**: Re-run with a valid mode — `list`, `add <name>`, `update <name>`, or `remove <name>`.
+**Fix (bad mode)**: Re-run with a valid mode — `list`, `add <name>`, `update <name>`, `remove <name>`, `account <account>`, or `limit <name>`.
 
-**Fix (provider not registered)**: Run `/lazy-core.providers list` to see the actual registered names (each tagged `[tracked|local]`; run `/lazy-core.setup` to move a tracked one into the local overlay), then retry `update`/`remove` with the correct one — or use `add` if the provider genuinely doesn't exist yet.
+**Fix (provider not registered)**: Run `/lazy-core.providers list` to see the actual registered names (each tagged `[tracked]` or `[local]`), then retry `update`/`remove` with the correct one — or use `add` if the provider genuinely doesn't exist yet. A `[tracked]` entry is never used and is never copied over; register it with `add` if you want it.
 
 **Fix (gitignore missing)**: Restore the `.gitignore` entry covering `.claude/lazy.settings.local.json`, then re-run `/lazy-core.providers`.
 
@@ -408,6 +429,26 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 **Likely cause**: This checkout already holds every declared directory as a real directory, so it is the source the other checkouts link from (typically the interactive copy of the project). Nothing needs linking here, so this is expected.
 
 **Fix**: No action needed. On the checkouts that should link to it, re-run `/lazy-core.install`.
+
+---
+
+## Jobs cannot write in an external directory, or a directory is reported closed to jobs
+
+**Symptom**: Jobs fail with `Operation not permitted` in an external directory. `/lazy-core.install`, `/lazy-core.setup`, `/lazy-core.audit` or `/lazy-runtime.preflight` reports that a directory or link is closed to jobs, naming its path, target and a command.
+
+**Likely cause**: The tracked `external_dirs.paths` lists the directory, but the local overlay does not confirm it, or a symlink stands where a granted directory should be. A job can write both the tracked list and a link, so neither one opens anything. A link that only informs you, such as a project's `.venv`, is reported as `INFO` and needs no action unless a job has to write there.
+
+**Fix**: Run the command the report line carries, in the checkout the daemon runs from. Only you open a directory to jobs; no skill or agent does it for you. Choosing to link directories from a source root at `/lazy-core.install` Step 12.5 confirms the listed ones at the same time.
+
+---
+
+## A test job reports that live sessions are not allowed
+
+**Symptom**: A test report says `lazy-live-session: refused: live sessions are not allowed`, or the live-session command answers `Operation not permitted`.
+
+**Likely cause**: Nobody allowed live sessions for the checkout the daemon runs from. An unattended setup never answers this question for you.
+
+**Fix**: Run `/lazy-core.install` by hand on the daemon's host and answer `Allow` at Step 13.7, or set `live_session.enabled` to `true` in that checkout's `.claude/lazy.settings.local.json`. A session loads no plugin until `live_session.plugins` names one.
 
 ---
 
@@ -443,11 +484,11 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-core.install` removed a supervisor unit, or a second machine started its own daemon
 
-**Symptom**: `/lazy-core.install` reports `stray-unit-removed` for the supervisor unit of a checkout, or — the mirror image — a second machine or checkout has started its own daemon for the same project.
+**Symptom**: `/lazy-core.install` reports `stray-unit-removed` for the supervisor unit of a checkout (or `stray-unit-awaiting-operator` / `stray-unit-failed` when it could not remove it), or — the mirror image — a second machine or checkout has started its own daemon for the same project.
 
 **Likely cause**: `/lazy-core.install` never installs a unit, but it does remove one without asking when `daemon.enabled` is `true` and the tracked `daemon.run_here` map names another host or another checkout instead of this one. A unit for a checkout the project does not name is a leak from a synced overlay or a stale install, and leaving it loaded keeps a duplicate daemon alive. A second daemon on another machine typically means `daemon.run_here` is still a boolean or a bare host list left by an older install, which cannot say which checkout drives the project.
 
-**Fix**: If the removal was wrong, point this host's `daemon.run_here` entry at this checkout and re-run `/lazy-core.daemon-setup` to install the unit again. If a second daemon is running, replace the map with a hostname-to-path map naming the one driving checkout (`/lazy-core.daemon-setup` asks and writes it), then re-run it on the others — each removes its own stray unit and never touches a unit that belongs to a different checkout.
+**Fix**: For `stray-unit-awaiting-operator`, the unit starts at boot: run the printed command in your own terminal. For `stray-unit-failed`, act on the printed reason and re-run. If the removal was wrong, point this host's `daemon.run_here` entry at this checkout and re-run `/lazy-core.daemon-setup` to install the unit again. If a second daemon is running, replace the map with a hostname-to-path map naming the one driving checkout (`/lazy-core.daemon-setup` asks and writes it), then re-run it on the others — each removes its own stray unit and never touches a unit that belongs to a different checkout.
 
 ---
 
@@ -461,13 +502,17 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
-## `/lazy-core.setup` stops at Step 0: settings migration errored
+## `/lazy-core.setup` stops at Step 0
 
-**Symptom**: Running `/lazy-core.setup` halts immediately with a message like "failed: `<stderr>`" in its Step 0 line, and the Step 6 report shows Steps 1–5 with outcome `aborted-by-migration-failure`. No child skills run.
+**Symptom**: Running `/lazy-core.setup` halts immediately with `failed: <stderr>`, `failed: snapshot: <stderr>`, or `failed: ignored-keys: <stderr>` on its Step 0 line, and the Step 7 report shows Steps 1–6 as aborted. No child skills run.
 
-**Likely cause**: `lazy_settings.py migrate` exited non-zero before any installer had a chance to read or write `.claude/lazy.settings.json`. This typically means a migration ladder file under `lazy_settings_migrations/` has a malformed `MIGRATIONS` callable, or the settings file itself is so corrupted that the ladder cannot parse it.
+**Likely cause (settings migration)**: The settings migration exited non-zero before any installer had a chance to read or write `.claude/lazy.settings.json`. This typically means a migration ladder file under `lazy_settings_migrations/` has a malformed `MIGRATIONS` callable, or the settings file itself is so corrupted that the ladder cannot parse it.
 
-**Fix**: Read the captured stderr in the Step 6 report to identify which migration module or settings section is at fault. If the settings file is corrupt, inspect `.claude/lazy.settings.json` and fix the JSON syntax. If the error names a specific migration module, reinstall `lazycortex-core` via `/plugin update lazycortex-core@lazycortex` to restore the migration ladder, then re-run `/lazy-core.setup`.
+**Likely cause (`snapshot`)**: The record of already-uncommitted files, taken before anything is written, could not be made.
+
+**Likely cause (`ignored-keys`)**: `.claude/lazy.settings.json` could not be read as one JSON object.
+
+**Fix**: Read the captured stderr in the Step 7 report to identify the cause. If the settings file is corrupt, fix the JSON syntax of `.claude/lazy.settings.json`. If the error names a specific migration module, reinstall `lazycortex-core` via `/plugin update lazycortex-core@lazycortex`, then re-run `/lazy-core.setup`.
 
 ---
 
@@ -487,7 +532,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause**: A child skill (such as `/lazy-core.install`, `/lazy-guard.allow-mcp`, or `/lazy-core.agent-models`) encountered a failure that appears in its own report. `/lazy-core.setup` never aborts the chain on a child failure — it collects all results and surfaces them together.
 
-**Fix**: Read the reason listed per failed child in the setup report. Address the root cause for each (the other entries in this guide cover the most common child failure modes). Then re-run `/lazy-core.setup` — it is idempotent, so children that already succeeded will complete cleanly again and previously-failed ones will be retried.
+**Fix**: Read the reason listed per failed child in the setup report. Address the root cause for each (the other entries in this guide cover the most common child failure modes). Then re-run `/lazy-core.setup` — it is idempotent, so children that already succeeded will complete cleanly again and previously-failed ones will be retried. While any child fails, setup writes no version stamp (`not-stamped`), so the project still counts as needing setup.
 
 ---
 
@@ -506,6 +551,16 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 **Likely cause**: `/lazy-core.setup` derives the enabled-plugin set purely from the `enabledPlugins` maps in `.claude/settings.json` and `.claude/settings.local.json`; the machine-wide `~/.claude/plugins/installed_plugins.json` registry, which spans every project on the host, is never an enablement signal. It only supplies where an install lives. A plugin is skipped when it is enabled in this repo's settings (synced from another machine, or another checkout) but no source for it resolves. By default setup runs from the installed plugins, so a skipped plugin has no install recorded for this repo or for the whole user — an install made only for some other project on this host does not count. A repo that carries its own `plugins/claude/<plugin>/` sources does not change that: setup ignores those sources unless a `LAZYCORTEX_PLUGIN_DIRS` export names them or setup itself runs from them, so merely having the folder in the checkout does not prevent the skip.
 
 **Fix**: Run `/plugin install <plugin>@lazycortex` (or `/plugin update`) for this repo or for your user account, then re-run `/lazy-core.setup` — the skipped plugin's install runs on the next pass. If you want setup to use the sources in this checkout instead, name them in a `LAZYCORTEX_PLUGIN_DIRS` export or run setup from those sources. This is not a hard failure; every other enabled plugin's install still completes in the same run.
+
+---
+
+## `/lazy-core.setup` Step 6 reports `failed: dirty` or `failed: commit-refused`
+
+**Symptom**: Setup runs every child successfully, then its stamp step ends with `failed: dirty: <paths>` or `failed: commit-refused: <message>`.
+
+**Likely cause**: A `.state/lazy-core.setup.*.json` stamp file already had uncommitted changes, or git or a hook refused the stamp commit. In the second case the stamps were taken back.
+
+**Fix**: Clear what the message names (commit or discard the stamp file, or resolve what git refused), then re-run `/lazy-core.setup`. Until it stamps, the project still counts as needing setup. A plugin whose skills ran from a session opened before `/plugin update` is stamped with the old version, so restart the session first.
 
 ---
 
@@ -533,13 +588,13 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-core.scaffold-local` fails to resolve the registry or the core CLI
 
-`<core-cli>` stands for the core plugin's `bin/lazycortex-core` file — the `plugins/claude/lazycortex-core/` copy in a checkout that authors the plugin, otherwise the `installPath` of the highest-version `lazycortex-core` record that `~/.claude/plugins/installed_plugins.json` holds for the whole user or for this repo's main checkout (a record made for another project is never used). The plugin cache folder is never searched for it: it keeps every version ever installed, so a search can land on an old copy the registry no longer names. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
+`<core-cli>` stands for the core plugin's `bin/lazycortex-core` file. The skill finds the core plugin in this order: a `LAZYCORTEX_PLUGIN_DIRS` entry, the dev-vault sibling, and last the install recorded for this repo or for the whole user (an install made only for another project is never used). The plugin cache folder is never searched for it: it keeps every version ever installed, so a search can land on an old copy. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 
 **Symptom**: Running `/lazy-core.scaffold-local` fails immediately with "`registry not found at <path>`", "`cannot resolve core CLI — lazycortex-core not installed`", or "`core CLI not found at <path>`".
 
-**Likely cause (registry not found)**: `.claude/rules/lazy-core.scaffold.md` does not exist in this repo yet — the scaffold registry itself was never initialised.
+**Likely cause (registry not found)**: `.claude/scaffold.registry.json` does not exist in this repo yet — the scaffold registry itself was never initialised.
 
-**Likely cause (core CLI unresolved)**: `installed_plugins.json` has no `lazycortex-core` record for the whole user or for this repo's main checkout (an install made only for another project does not count, even at a higher version), or the `installPath` it does record points at a path that no longer exists (a stale or partially refreshed plugin cache).
+**Likely cause (core CLI unresolved)**: None of the three places above names `lazycortex-core` for this repo or your user (the skill also prints the `error:` line naming every place searched), or the resolved root holds no `bin/lazycortex-core` file (a stale or partially refreshed plugin cache).
 
 **Fix (registry not found)**: Run `/lazy-core.install` to initialise the scaffold registry, then re-run `/lazy-core.scaffold-local`.
 
@@ -557,7 +612,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause (set-entry/drop-entry error)**: The core CLI rejected the write — malformed input, or a registry-write failure underneath.
 
-**Likely cause (validate FAIL)**: The registry has a structural problem left over after the write — usually a hand-edit to `.claude/rules/lazy-core.scaffold.md` made outside this skill.
+**Likely cause (validate FAIL)**: The registry has a structural problem left over after the write — usually a hand-edit to `.claude/scaffold.registry.json` made outside this skill.
 
 **Fix (entry not found)**: List the current `_local` entries with `scaffold list --registry <regPath>` to see the exact name on record, then retry with that name.
 
@@ -565,7 +620,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Fix (set-entry/drop-entry error)**: Read the full error output from the failed call, correct the input it points at, then re-run `/lazy-core.scaffold-local`.
 
-**Fix (validate FAIL)**: Open `.claude/rules/lazy-core.scaffold.md` directly, fix the structural issue the validation output names, and validate again.
+**Fix (validate FAIL)**: Open `.claude/scaffold.registry.json` directly, fix the structural issue the validation output names, and validate again.
 
 ---
 
@@ -577,13 +632,13 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause (`collision`)**: Two of the plugin's own template groups declare the same template path with different globs — an authoring bug in the plugin's own `scaffold.entries.json` manifests, not something this repo's config can fix. Nothing was written; the report's message names the key and both groups.
 
-**Likely cause (`error`)**: The `lazy-core.scaffold.md` registry in your repo does not parse. Nothing was written; the report's message carries the findings.
+**Likely cause (`error`)**: The `.claude/scaffold.registry.json` registry in your repo does not parse or carries a structural defect. Nothing was written; the report's message carries the findings.
 
 **Fix (`none`)**: No action needed.
 
 **Fix (`collision`)**: This is a defect in the plugin shipping the colliding manifests, not something to fix locally — report it against that plugin so its `scaffold.entries.json` files are edited to stop overlapping.
 
-**Fix (`error`)**: Fix the registry block the message names in `.claude/rules/lazy-core.scaffold.md`, then re-run the plugin's own install so it re-dispatches `/lazy-core.scaffold-sync`.
+**Fix (`error`)**: Fix what the message names in `.claude/scaffold.registry.json`, then re-run the plugin's own install so it re-dispatches `/lazy-core.scaffold-sync`.
 
 ---
 
@@ -609,14 +664,34 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-core.audit` flags a routine's `command` or `expert` shape as invalid
 
-**Symptom**: `/lazy-core.audit` reports one of "routine `<name>` names neither a command nor an expert + request", "... names both a command and an expert", "routine `<name>` command path does not exist: `<path>`", or "routine `<name>` dispatches unregistered expert `<expert>`" against a routine you registered — even when the plugin or expert it should be reaching looks fine.
+**Symptom**: `/lazy-core.audit` reports one of "routine `<name>` names neither a command nor an expert + request", "... names both a command and an expert", "routine `<name>` command refused by the daemon", or "routine `<name>` dispatches unregistered expert `<expert>`" against a routine you registered — even when the plugin or expert it should be reaching looks fine.
 
 **Likely cause**: Every routine names its worker in exactly one of two shapes — a `command` list (a plain subprocess), or an `expert` name paired with a `request` template (an expert-dispatching routine, the shape every curator and coordinator routine ships in). The audit's routine check validates both shapes, not just `command`:
 - Carrying **neither** shape, or carrying **both** at once, is always a FAIL — the registry validator only accepts exactly one.
-- A `command`-shape routine's path must resolve under the plugin cache's versioned layout (`$HOME/.claude/plugins/cache/<registry>/<plugin>/<version>/bin/<plugin>`); a routine registered against an older cache layout, or before the owning plugin was last reinstalled, points at a bin path that no longer exists.
+- A `command`-shape routine in the shared `.claude/lazy.settings.json` runs only when an installed plugin declared that command (see the entry on a refused routine command below).
 - An `expert`-shape routine's `expert` field must name a key already present in `lazy.settings.json[experts]`; a typo, a removed expert, or a routine registered before the expert was added dispatches to nothing the runtime recognises.
 
-**Fix**: For a routine carrying neither or both shapes, re-register it with the correct one via `/lazy-routine.register --force` — a `command` list, or an `expert` name plus `request` template, never both. For a stale `command` path, reinstall the plugin that owns the routine (`/plugin update <plugin>@lazycortex`), then re-run `/lazy-core.install` for that plugin so the routine's command path is refreshed. For an unregistered `expert`, either register the missing expert through the `/lazy-core.install` expert wizard, or re-register the routine against an existing expert key with `/lazy-routine.register --force`. Re-run `/lazy-core.audit` to confirm.
+**Fix**: For a routine carrying neither or both shapes, re-register it with the correct one via `/lazy-routine.register --force` — a `command` list, or an `expert` name plus `request` template, never both. For a refused `command`, follow the entry on a refused routine command below. For an unregistered `expert`, either register the missing expert through the `/lazy-core.install` expert wizard, or re-register the routine against an existing expert key with `/lazy-routine.register --force`. Re-run `/lazy-core.audit` to confirm.
+
+---
+
+## A routine does not run: its command is refused
+
+**Symptom**: A routine never runs. `/lazy-core.doctor`, `/lazy-core.audit` or `/lazy-runtime.preflight` says `routine <name> does not run`, and a `routine:<name>` incident with cause `routine_command_refused` is open. The daemon goes on and the other routines run.
+
+**Likely cause**: The command stands in the shared `.claude/lazy.settings.json`, and no installed plugin declared it, or it is not a list of strings. A job or anyone who can push to the repository can change that file, so only declared plugin commands count from it. Your own commands count only from `.claude/lazy.settings.local.json`.
+
+**Fix**: The message names the reason. For a command of your own, run `/lazy-routine.register` for the same name with `--force` in the checkout the daemon runs in; it writes the command to the local file. For a plugin's command, install, enable or update that plugin on the daemon's machine. The program must be a full path, a `~/` path, a name on the daemon's `PATH`, or an installed plugin's name, never a path relative to the checkout. If you do not know the command and nobody here added it, do not allow it: remove the routine with `/lazy-routine.unregister`. The incident closes on the daemon's first pass after the fix.
+
+---
+
+## A routine registered as your own command does nothing
+
+**Symptom**: You registered a command of your own, but it never runs in the daemon and nothing reports an error.
+
+**Likely cause**: A command of your own is written to `.claude/lazy.settings.local.json`, which git does not copy. If you registered it in another checkout than the one `daemon.run_here` names, the daemon never sees it.
+
+**Fix**: Run `/lazy-routine.register` again in the checkout the daemon runs in, on that machine.
 
 ---
 
@@ -624,7 +699,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: `/lazy-core.doctor` reports a FAIL like "`routine <name> does not conform to its type schema — daemon halts on read`", or more specifically "`retired grouping shape on routines[<name>] (<key>) — the unit of work is the group key: "all" | "file" | "dir" | [globs]`" against an entry in `.claude/lazy.settings.json[routines]`. The runtime daemon itself may independently halt with reason `routine_config_invalid` naming the same routine.
 
-**Likely cause (schema mismatch)**: The routine's config doesn't match the schema for its declared `type` — an unknown field, a missing required one, or a value of the wrong shape. A broken entry is invisible until the daemon actually reads it; entries written by hand, seeded by an older plugin install, or left behind by a schema change are exactly the ones no write-time validator ever caught.
+**Likely cause (schema mismatch)**: The routine's config doesn't match the schema for its declared `type` — an unknown field, a missing required one, or a value of the wrong shape. A broken entry is invisible until the daemon actually reads it; entries written by hand, seeded by an older plugin install, or left behind by a schema change are exactly the ones no write-time validator ever caught. Two related findings do not halt the daemon and only leave the routine out: `cannot use its provider` (the routine's `provider` is undeclared or invalid, or `run_when` is set on a provider paid per token) and `command refused` (see the entry on a refused routine command).
 
 **Likely cause (retired grouping shape)**: A `git`-type routine's `group` field is still a plain boolean, or the entry still carries the retired `group_globs` key — both predate the current unit-of-work shape, which is the string `"all"` (the default), `"file"`, `"dir"`, or a list of directory globs.
 
@@ -640,7 +715,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause**: This is expected — the daemon supervisor was just installed by `/lazy-core.daemon-setup` and has not been started yet, so there is no live process or recent log line for the check to confirm against.
 
-**Fix**: Start the daemon via the supervisor `/lazy-core.daemon-setup` installed — `launchctl bootstrap` on macOS or `systemctl --user start` on Linux — then re-run `/lazy-core.audit` once the daemon has had a chance to write its first log line.
+**Fix**: Install and start the daemon's unit with `/lazy-core.daemon-setup`, then re-run `/lazy-core.audit` once the daemon has had a chance to write its first log line.
 
 ---
 
@@ -714,13 +789,13 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
-## `/lazy-core.doctor` Fix L1 fails: systemd unit not found
+## `/lazy-core.doctor` Fix L1 fails: the unit is not loaded or not found
 
-**Symptom**: `/lazy-core.doctor` offers to restart the daemon via `systemctl --user restart`, but the fix fails with "Unit not found".
+**Symptom**: `/lazy-core.doctor` offers to restart the daemon, but the fix reports `restart-attempted` with a reason such as "is not loaded" or "Unit not found".
 
-**Likely cause**: The systemd user unit was never installed for this checkout — this happens when `/lazy-core.daemon-setup` was never run for this checkout, or was interrupted before its supervisor step.
+**Likely cause**: No supervisor unit is installed or loaded for this checkout — `/lazy-core.daemon-setup` was never run here, or was interrupted before its supervisor step.
 
-**Fix**: Run `/lazy-core.daemon-setup` to install the unit file and register it, then re-run `/lazy-core.doctor` to confirm the daemon restarts cleanly.
+**Fix**: Run `/lazy-core.daemon-setup` in the checkout that drives the daemon, then re-run `/lazy-core.doctor` to confirm the daemon restarts cleanly. If the reason names a `sudo` command, run it yourself in a terminal.
 
 ---
 
@@ -734,11 +809,11 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
-## `/lazy-core.doctor` can't remove a stray routine, or the routine keeps coming back
+## `/lazy-core.doctor` can't unregister a refused routine, or the routine keeps coming back
 
-**Symptom**: `/lazy-core.doctor` offers to remove a routine it considers stray, but the fix fails with "settings file not writable" — or the fix succeeds, but the same routine reappears the next time you run `/lazy-core.doctor`.
+**Symptom**: `/lazy-core.doctor` offers to unregister a routine whose command is refused, but the fix fails with "settings file not writable" — or the fix succeeds, but the same routine reappears the next time you run `/lazy-core.doctor`.
 
-**Likely cause (not writable)**: `.claude/lazy.settings.json` is read-only or the current process lacks write permission.
+**Likely cause (not writable)**: The settings file holding the routine is read-only or the current process lacks write permission.
 
 **Likely cause (reappears)**: The routine is one a plugin re-adds automatically on every install — running `/lazy-core.install` again after the removal restores it because the plugin's default-routines bootstrap doesn't know it was deliberately removed.
 
@@ -760,11 +835,11 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-core.doctor` reports a `provider_*` FAIL finding
 
-**Symptom**: `/lazy-core.doctor` reports one of `provider_unknown`, `provider_endpoint_incomplete`, `provider_tier_gap`, `provider_claude_literal`, or `provider_reserved_route` against your project's provider configuration.
+**Symptom**: `/lazy-core.doctor` reports one of `provider_unknown`, `provider_billing_invalid`, `provider_endpoint_incomplete`, `provider_tier_gap`, `provider_claude_literal`, or `provider_reserved_route` against your project's provider configuration.
 
-**Likely cause**: This check takes the `providers` block from the gitignored local overlay alone — the runtime ignores a tracked `providers` section — and validates it with the same rules the runtime applies at expert-dispatch time, so a passing check here can never drift from what actually happens at spawn. `provider_unknown` means an expert's `provider` field names something absent from that block entirely — a typo, a provider removed from this machine's local overlay while still assigned to an expert, or a provider that is only recorded in the tracked file and is therefore ignored. The other four mirror `/lazy-core.providers`'s own field validation: `provider_endpoint_incomplete` (a blank `base_url` or `token_env`), `provider_tier_gap` (the four-tier `models` map is missing one of `fable`/`opus`/`sonnet`/`haiku`), `provider_claude_literal` (a tier value is a `claude-*` model name, which cannot route through a foreign endpoint or the local proxy), and `provider_reserved_route` (the `openai` provider's tiers must carry the `rt-openai/` prefix rather than the bare `openai/*` interactive-key route).
+**Likely cause**: This check takes the `providers` block from the gitignored local overlay alone — the runtime ignores a tracked `providers` section — and validates it with the same rules the runtime applies at expert-dispatch time, so a passing check here can never drift from what actually happens at spawn. `provider_unknown` means an expert's or a routine's `provider` field is neither `claude` nor a name in that block — a typo, a provider removed from this machine's local overlay while still assigned, or a provider that is only recorded in the tracked file and is therefore ignored. The others mirror `/lazy-core.providers`'s own field validation: `provider_billing_invalid` (the payment fields do not fit together: `api` takes `account`, `subscription` takes `codex_home`), `provider_endpoint_incomplete` (a blank `base_url` or `token_env`), `provider_tier_gap` (the four-tier `models` map is missing one of `fable`/`opus`/`sonnet`/`haiku`), `provider_claude_literal` (a tier value is a `claude-*` model name, which cannot route through a foreign endpoint or the local proxy), and `provider_reserved_route` (a tier value starts with `openai/`, the proxy's route for your own interactive key).
 
-**Fix**: For `provider_unknown`, either register the missing provider with `/lazy-core.providers add <name>` (or run `/lazy-core.setup` if it is only in the tracked file) or point the expert's `provider` field at one that already exists. For the other four, run `/lazy-core.providers update <name>` and correct the field the finding names — the wizard re-validates before writing, so a corrected entry clears the finding on the next doctor run. `/lazy-core.doctor` only surfaces these findings; it does not write the fix for you.
+**Fix**: For `provider_unknown`, either register the missing provider with `/lazy-core.providers add <name>` or point the `provider` field at one that already exists. For the others, run `/lazy-core.providers update <name>` and correct the field the finding names; for `provider_reserved_route`, name the model by its runtime route, such as `rt-openai/<model>`. The wizard re-validates before writing, so a corrected entry clears the finding on the next doctor run. `/lazy-core.doctor` only surfaces these findings; it does not write the fix for you.
 
 ---
 
@@ -775,6 +850,42 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 **Likely cause**: The `token_env` variable name recorded for that provider does not resolve in either the current environment or `~/.claude/.env` — the same two places the runtime checks when an expert actually dispatches against that provider. The entry itself is structurally valid; only the credential is missing right now.
 
 **Fix**: Export the named variable in your shell, or add it to `~/.claude/.env`, then re-run `/lazy-core.doctor` to confirm the warning clears. If the variable name itself is wrong, run `/lazy-core.providers update <name>` to correct `token_env`.
+
+---
+
+## `provider_unusable`, `provider_unlimited`, or "no weekly limit" for a provider
+
+**Symptom**: `/lazy-core.doctor` reports `provider_unusable` or `provider_unlimited`, `/lazy-core.audit` or `/lazy-core.setup` reports that a provider has no weekly limit, or a provider row carries an error such as "the account is not declared in ~/.claude/lazy.settings.json" or "no price for [...]".
+
+**Likely cause (unlimited)**: The provider is paid per token and its account sets no weekly limit, so its spend is counted and never stops it.
+
+**Likely cause (error)**: The provider names an account this machine has no record of, or the account has a limit but a model of the provider has no price.
+
+**Fix**: Run `/lazy-core.providers account <account>` and give the limit, its reset moment and the four prices per model. Leave the limit out if you do not want spend to stop the provider. The numbers are yours; no skill proposes them.
+
+---
+
+## Jobs of one provider wait in the queue
+
+**Symptom**: Jobs of one provider stay queued while others run. `/lazy-core.providers list` shows `jobs wait until <time>`, `/lazy-runtime.preflight` shows "probe skipped — rate limit" for its experts, or a `provider-hold:<repo>/<provider>` warning is open. The daemon is not halted.
+
+**Likely cause (spent)**: The provider's window is closed, or its spent percent reached this project's `stop_at_percent` (97 when none is set).
+
+**Likely cause (refused or unreachable)**: A run ended non-zero after HTTP 429 retries (an exhausted balance, quota or suspended key), which holds the provider for 30 minutes. A network failure or server error holds it for 5 minutes, or 30 when it repeats in a row.
+
+**Fix**: Usually nothing: the next try ends the hold and its warning when the provider accepts requests again. Refill the balance or restore the key if it refused. To spend more of the window, run `/lazy-core.providers limit <provider>`. To try at once after you reset or refilled the limit, run `/lazy-runtime.recover`. Spend from sessions you start by hand is not counted in an API's percent.
+
+---
+
+## A provider shows "percent unknown", or no job starts because of a boundary setting
+
+**Symptom**: `/lazy-core.providers list` shows `percent unknown`, a `provider-usage:<repo>/<provider>` warning is open, or `/lazy-runtime.tick` reports `stopped: guard_invalid`.
+
+**Likely cause (percent unknown)**: The ChatGPT login of a subscription provider does not answer, or `codex` is not installed. Its jobs still go on, but routines with `run_when` on it do not run.
+
+**Likely cause (`guard_invalid`)**: No ready job may start and some provider cannot be judged: its `stop_at_percent` is not a percent above 0 and up to 100, or the accounts file or an account's ledger cannot be read.
+
+**Fix**: For an unknown percent, log that account in again with `CODEX_HOME=<dir> codex login`, naming its `codex_home` directory, or install `codex`. For `guard_invalid`, correct what the stderr line names; `/lazy-core.providers limit <provider>` sets a valid boundary.
 
 ---
 
@@ -1106,7 +1217,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-runtime.preflight` has nothing to validate
 
-**Symptom**: Running `/lazy-runtime.preflight` reports "No expert-shape routines carry a local expert to validate" and exits without probing anything.
+**Symptom**: Running `/lazy-runtime.preflight` reports "No expert-shape routines carry an expert to validate" and exits without probing anything.
 
 **Likely cause**: Every registered routine is either `command`-shape (a plain subprocess, no expert dispatch) or targets a cross-repo expert (`expert@<repo>`) rather than an expert local to the repo you ran the preflight from. The skill only emulates spawns for experts it can actually launch from the current repo.
 
@@ -1128,9 +1239,9 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: For an expert bound to a `provider`, the preflight table shows a message in the server-statuses cell and no MCP server was probed.
 
-**Likely cause**: The pump would refuse that job before spawning it — the provider entry does not validate, or its `token_env` variable resolves in neither the environment nor `~/.claude/.env`.
+**Likely cause**: The pump would refuse that job before spawning it — the provider entry does not validate, its `token_env` variable resolves in neither the environment nor `~/.claude/.env`, its account cannot be used, or a `stop_at_percent`, the accounts file or the ledger is unusable.
 
-**Fix**: Act on what the message names. Correct the provider entry with `/lazy-core.providers update <name>`, or export the token variable (or add it to `~/.claude/.env`), then re-run `/lazy-runtime.preflight`.
+**Fix**: Act on what the message names. Correct the provider entry with `/lazy-core.providers update <name>`, the account with `/lazy-core.providers account <account>`, or the boundary with `/lazy-core.providers limit <name>`, or export the token variable (or add it to `~/.claude/.env`), then re-run `/lazy-runtime.preflight`.
 
 ---
 
@@ -1138,7 +1249,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: The preflight report includes a note that plugin-dir resolution was best-effort, and a server that should be fine shows up as failing.
 
-**Likely cause**: The preflight ran interactively with no `LAZYCORTEX_PLUGIN_DIRS` environment variable set, and it found neither a dev plugin source in the repo nor any cached plugin to confirm the probe against, so a probe failure may be a false negative.
+**Likely cause**: The preflight ran interactively with no `LAZYCORTEX_PLUGIN_DIRS` environment variable set, and it found neither an in-repo plugin source (read only when `daemon.supervisor.dev_mode` is `true`) nor a plugin installed for this repo or your user to confirm the probe against, so a probe failure may be a false negative.
 
 **Fix**: Treat a failure alongside this warning as unconfirmed. Re-run the same expert under the daemon (which always exports `LAZYCORTEX_PLUGIN_DIRS`), or export `LAZYCORTEX_PLUGIN_DIRS` yourself before running `/lazy-runtime.preflight` interactively, then confirm the result.
 
@@ -1158,9 +1269,9 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: `/lazy-runtime.preflight` reports every individual expert as `ok`, but a `fail` line appears above the per-expert table and the overall run does not pass.
 
-**Likely cause**: Each expert is individually launchable, but the checkout as a whole is not — another daemon already registered on this host drives one of the same inboxes this checkout would use, so starting this checkout's daemon would double-dispatch every file that lands there.
+**Likely cause**: Each expert is individually launchable, but the checkout as a whole is not. The `fail` line names the reason: another daemon on this host already drives one of the same inboxes (so every file would be dispatched twice), plugin auto-update is not locked in the daemon checkout, a routine's command is refused, or a directory is closed to jobs.
 
-**Fix**: Remove this host's entry from the tracked `.claude/lazy.settings.json[daemon][run_here]` map in the checkout that must not drive the shared inbox (or empty the map to `{}`), then re-run `/lazy-runtime.preflight` to confirm.
+**Fix**: For an inbox, remove this host's entry from the tracked `.claude/lazy.settings.json[daemon][run_here]` map in the checkout that must not drive the shared inbox (or empty the map to `{}`). For the other lines, see the matching entry on this page. Then re-run `/lazy-runtime.preflight` to confirm.
 
 ---
 
@@ -1168,9 +1279,9 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: An expert job fails with `Operation not permitted`, but `/lazy-runtime.preflight` for that expert reports everything fine — no missing MCP server, no unresolvable agent, no bad `mcp_config` path.
 
-**Likely cause**: The sandbox allowlist that confines the expert's spawn names a directory reached through a symlink — commonly one of the external working directories `/lazy-core.install` links in at Step 12.5 — and confinement is checked against the resolved (real) path rather than the symlinked one, so the allowlist entry never actually matches what the spawn tries to reach.
+**Likely cause**: The sandbox records only its own sources: the checkout, the daemon's write root, the plugin cache, on macOS the host's temporary directory, the paths the local overlay declares, and the external directories the overlay confirms. Confinement is checked against the resolved path. A symlink inside a writable place, or one standing where a source should be, is never followed, because a job could create or redirect it.
 
-**Fix**: Run `/lazy-runtime.preflight` again — it now offers a `sandbox` fix for this case; accept it, or run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-sync --repo-root "$PWD"` by hand to regenerate `.runtime/sandbox.settings.json` against resolved paths. If the sync records the symlink target and the job still fails, the path is none of the sandbox's sources: a project path (a key file, a tool's config directory, a working directory outside the tree) is declared in the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout, under `sandbox.filesystem.allowRead` for a path a job only reads and `allowWrite` for one it writes; the next job picks it up. A tool cache or temporary file needs no grant — the plugin's wrapper must send it into the job's cache directory or `TMPDIR`.
+**Fix**: Run `/lazy-runtime.preflight`. For a missing entry it offers a `sandbox` fix; accept it, or run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-sync --repo-root "$PWD"`. For a directory closed to jobs, run the command the finding prints. A project path that none of the sources names (a key file, a tool's config directory, a working directory outside the tree) is declared in the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout, under `sandbox.filesystem.allowRead` for a path a job only reads and `allowWrite` for one it writes; the next job picks it up. A tool cache or temporary file needs no grant — the plugin's wrapper must send it into the job's cache directory or `TMPDIR`.
 
 ---
 
@@ -1184,13 +1295,13 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
-## `/lazy-core.audit` warns that a key is "still in the tracked file, where it is ignored"
+## `/lazy-core.audit` or `/lazy-core.setup` says a tracked key "enables nothing"
 
-**Symptom**: `/lazy-core.audit` reports a WARN like "`<key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json`", or, after an upgrade, a daemon refuses to start, a supervisor unit lost its login shell and env files, a worktree job lost its bootstrap, an expert bound to a provider fails at dispatch, or a sandbox you had switched off is on again.
+**Symptom**: `/lazy-core.audit` warns "`<key>` is recorded in the tracked file, where it enables nothing", or `/lazy-core.setup` prints an `ignored:` line. After an upgrade, a daemon may refuse to start, a supervisor unit may have lost its login shell and env files, a worktree job its bootstrap, nothing runs after a push, an expert bound to a provider fails at dispatch, a job runs with the default sandbox, or declared external directories are not linked.
 
-**Likely cause**: The daemon runs outside the sandbox and a job can write the tracked `.claude/lazy.settings.json`, so a few keys are read only from the gitignored local overlay `.claude/lazy.settings.local.json`: `sandbox.enabled`, `sandbox.allowUnsandboxedCommands`, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env`, and the whole `providers` section. A tracked value of any of them is ignored, and a checkout that recorded one there loses it on upgrade until the migration step moves it.
+**Likely cause**: A job can write the tracked `.claude/lazy.settings.json`, so these keys count only from the gitignored `.claude/lazy.settings.local.json`: the whole `sandbox` section, `daemon.git.worktree_bootstrap_cmd`, `daemon.git.post_push_hook`, `daemon.git.allowed_hooks`, the whole `daemon.supervisor` block, `daemon.token_env`, the whole `providers` section, the whole `live_session` section, `external_dirs.root` and `external_dirs.confirmed`. The upgrade removes them from the tracked file and copies nothing into the local one.
 
-**Fix**: Run `/lazy-core.setup`. Its core migration step copies each such value into the local overlay of this checkout and, when `daemon.run_here` names another git checkout on this host, into that daemon checkout's overlay too, then removes it from this checkout's tracked file. A value the overlay already holds is never overwritten, and values are copied unchanged, so a sandbox switched off stays off. If the step reports the daemon's state as `missing` (`daemon.run_here` names a path on this host that is not a git checkout) or `not-this-host` (the daemon runs on another machine), run `/lazy-core.setup` in the daemon's checkout on that host so its overlay receives the values. The daemon checkout's own tracked file is never written by the step — the removal reaches it through git.
+**Fix**: For each key you want, check in git who wrote it, then set it yourself in the local file of the checkout that needs it; for jobs and the daemon that is the checkout the daemon runs from. The removed values stay in the git history of the tracked file, and the report shows a removed post-push command in full. Providers are registered again with `/lazy-core.providers add`, and `live_session` is answered at `/lazy-core.install`. If the key is still in the tracked file, run `/lazy-core.setup`, which removes it.
 
 ---
 
@@ -1282,6 +1393,28 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
+## A job fails with "the model refused the prompt as too long"
+
+**Symptom**: A job fails with a `logical` error saying the model refused the prompt as too long. It is not retried.
+
+**Likely cause**: The job's prompt is larger than the model accepts. The same input would make the same prompt, so the job is closed for good.
+
+**Fix**: Dispatch a smaller job with `/lazy-expert.dispatch-job`: name fewer `source`, `context` or `guidelines` files, and drop `embed: true` from large inline texts.
+
+---
+
+## `/lazy-expert.dispatch-job` refuses `parallel`, or prints `warnings`
+
+**Symptom**: Dispatch returns an error naming `parallel`, or queues the job and prints `warnings` beside its `job_id`.
+
+**Likely cause (`parallel`)**: It is not an object, has a key besides `paths` and `keys`, holds a value that is not a non-empty string, or names an absolute path or one outside the repository.
+
+**Likely cause (`warnings`)**: A file named in `guidelines` could not be cut into pieces.
+
+**Fix**: Name files by their path from the repository root and put anything outside it in `keys`. A warning needs no action: the job is queued, and the expert reads that file whole.
+
+---
+
 ## A job shows `cancelled` although nobody cancelled it
 
 **Symptom**: `/lazy-expert.list-jobs` reports a job as `cancelled`, `/lazy-expert.collect-job` keeps answering `pending`, and no error or incident was raised.
@@ -1352,6 +1485,20 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
+## A dead job's edits are gone from the working tree, or the queue is held by a dirty tree
+
+**Symptom**: Uncommitted changes a job was making disappeared after it died. Or jobs stay `queued`, and `/lazy-expert.list-jobs` shows "The queue is not being served: uncommitted_changes".
+
+**Likely cause (edits gone)**: When a job dies in the middle of an edit on the shared checkout, the runtime saves the changes as a patch in the job's folder and returns the tree to the last commit, so the queue goes on. The whole uncommitted state of that checkout goes into the patch; ignored files stay.
+
+**Likely cause (queue held)**: The working tree is dirty and no halt is recorded, for example from an edit of your own. No ordinary job starts over it.
+
+**Fix (edits gone)**: The patch is in `.experts/.jobs/<expert>/<job_id>/`. Inspect it there before you use any of it; a retried job starts from the last commit. If the tree could not be cleaned, the daemon halts with `uncommitted_changes` naming the reason.
+
+**Fix (queue held)**: Run `/lazy-runtime.recover`, which lists the dirty paths and the waiting jobs and walks you through commit, stash or discard.
+
+---
+
 ## `/lazy-expert.list-jobs` rejects the status filter
 
 **Symptom**: Running `/lazy-expert.list-jobs` with a `status` argument fails immediately with "status must be one of: queued, active, cancelled, dead, done, deferred, failed."
@@ -1368,7 +1515,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause (name format)**: The `name` argument does not split into two or three non-empty dot-separated parts — `<plugin>.<verb>` or `<plugin>.<verb>.<scope>`. The optional third segment is for a routine registered once per scope (for example `lazy-wiki.mirror-sync.<scope-id>`); a name with one, zero, or more than three dot-separated parts, or with any empty part, is rejected.
 
-**Likely cause (already registered)**: A routine with the same name is already present in the `routines` section of `.claude/lazy.settings.json`. The skill refuses to silently overwrite.
+**Likely cause (already registered)**: A routine with the same name is already present in the routine settings. The skill refuses to silently overwrite. A related refusal says the name is in `.claude/lazy.settings.json` with other settings: your own command goes to the local file, but the shared file already holds that name with something the new routine lacks.
 
 **Likely cause (unknown type)**: The `type` field is not one of `subprocess`, `inbox`, `schedule`, `git`, or `md-scan`.
 
@@ -1378,9 +1525,9 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause (unwritable)**: `.claude/lazy.settings.json` does not exist (the expert runtime was never bootstrapped) or the file has permissions that prevent writing.
 
-**Fix (name format)**: Rename the routine to follow the `<plugin>.<verb>` convention, for example `acme-lint.tick` — or add a third `<scope>` segment when registering one instance per scope, for example `lazy-wiki.mirror-sync.spec-catalog`.
+**Fix (name format)**: Rename the routine to follow the `<plugin>.<verb>` convention, for example `notes.backup` for a routine of your own (never start it with `lazy-`) — or add a third `<scope>` segment when registering one instance per scope, for example `lazy-wiki.mirror-sync.spec-catalog`.
 
-**Fix (already registered)**: Re-run with `--force` to overwrite, or run `/lazy-routine.unregister <name>` first.
+**Fix (already registered)**: Re-run with `--force` to overwrite, or run `/lazy-routine.unregister <name>` first. For the "other settings" refusal, unregister the name and register again.
 
 **Fix (unknown type)**: Correct the `type` to one of the five supported values.
 
@@ -1389,6 +1536,16 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 **Fix (inbox not gitignored)**: Add the inbox directory to `.gitignore` — the wizard offers to do this for you at the prompt — or point the routine at a directory that already lives outside version control.
 
 **Fix (unwritable)**: Run `/lazy-core.install` to bootstrap the file. If the file exists but is read-only, fix its permissions, then re-run `/lazy-routine.register`.
+
+---
+
+## `/lazy-routine.register` rejects `provider`, `model`, or `run_when`
+
+**Symptom**: Registration fails with "run_when is not allowed for provider", "model must be one of [...]", "unknown condition", a range message under `run_when`, a message naming the provider, or "not allowed here — the pump runs the jobs of every provider".
+
+**Likely cause**: A provider paid per token has no subscription window for `run_when` to use; `model` on a routine takes a tier only; the rule is malformed; the provider is not registered in this checkout or is invalid; or one of the three was set on `lazy-expert.pump`.
+
+**Fix**: Use `fable`, `opus`, `sonnet` or `haiku` as `model`. Drop `run_when` or name a subscription provider; to run always, leave `run_when` out rather than empty. Check the provider with `/lazy-core.providers list`, then `add` or `update`. Set these keys on the routine that queues the jobs or on its expert, never on the pump.
 
 ---
 
@@ -1432,11 +1589,11 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: `/lazy-core.doctor` reports "runtime daemon appears stale" even after running `/lazy-core.daemon-setup` and installing the supervisor. Re-running the doctor immediately after install still shows the same warning.
 
-**Likely cause 1**: On macOS, the launchd plist was written to `~/Library/LaunchAgents/` but has not been loaded yet. A `launchctl bootstrap` step is required before `launchctl kickstart` can start the daemon — `/lazy-core.daemon-setup` reloads the supervisor whenever it rewrote the unit or the unit is not loaded, so a re-render always takes effect.
+**Likely cause 1**: On macOS, the unit file was written but has not been loaded yet. `/lazy-core.daemon-setup` reloads the supervisor whenever it rewrote the unit or the unit is not loaded, so a re-run loads it. A daemon set to start at boot waits for you to run the printed `sudo` command.
 
 **Likely cause 2**: The daemon started successfully but has not yet written a JSONL log line — this takes up to one polling interval (`polling_interval_sec`, default 5 seconds). The liveness check uses log recency as one of its signals.
 
-**Fix for cause 1**: Run `/lazy-core.doctor`. When it reports the daemon as stalled, accept the "Restart via supervisor" fix offer (Fix L1). If `launchctl kickstart` fails with "No such process", the plist is not loaded — run `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.lazycortex.runtime.<repo-name>.plist` manually, or just re-run `/lazy-core.daemon-setup` (it loads the unit for you when it is not loaded), then confirm the supervisor is registered.
+**Fix for cause 1**: Run `/lazy-core.doctor`. When it reports the daemon as stalled, accept the "Restart via supervisor" fix offer (Fix L1), which needs no password. If it reports that the unit is not loaded, run `/lazy-core.daemon-setup`.
 
 **Fix for cause 2**: Wait one polling cycle (5 seconds by default), then re-run `/lazy-core.doctor` to confirm the daemon is now live.
 
@@ -1444,11 +1601,11 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-runtime.recover` reports "Daemon was not halted"
 
-**Symptom**: You run `/lazy-runtime.recover` expecting to clear a halt, and it prints "Daemon was not halted. Any live rate-limit flag records its pump defers on were removed; deferred jobs start on the next pump tick." Or expert jobs stay deferred even though no halt is on record.
+**Symptom**: You run `/lazy-runtime.recover` expecting to clear a halt, and it prints "Daemon was not halted. Every held provider was released; waiting jobs start on the next pump tick."
 
-**Likely cause**: The daemon's state file did not carry a `daemon_halted` block when the skill ran — whatever prompted you to run recovery (a stale status page, a cached daemon-status view) no longer matches the daemon's current state. The skill still runs its resume step in that case, so it is not a pure no-op: a closed subscription rate-limit window never halts the daemon, it only raises a host-local flag under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` that makes the queue defer every expert job. Resuming deletes the live flag records the daemon's pump reads — those of the account the daemon spends under and those carrying no account.
+**Likely cause**: No halt is on record. The skill still runs its resume step, so it is not a pure no-op: it releases every provider held for this project, which was the usual reason jobs were waiting. If the tree is dirty with no halt, the skill says so instead and walks you through the cleanup.
 
-**Fix**: Usually nothing more is needed: deferred jobs start on the next pump tick. If the subscription limit was not really reset, the next job raises the flag again and the queue defers again; wait for the window to reopen. If jobs still do not start, check the pump's entries in `.logs/lazy-core/runtime/<date>.jsonl`, confirm the state directly with `cat .runtime/state.json`, or re-run `/lazy-core.doctor` for a fresh liveness read.
+**Fix**: Usually nothing more is needed. If the limit was not really reset, or the provider still refuses, it is held again. To let the project use more of a window, raise its boundary with `/lazy-core.providers limit <provider>`. If jobs still do not start, check the pump's entries in `.logs/lazy-core/runtime/<date>.jsonl`, or re-run `/lazy-core.doctor`.
 
 ---
 
@@ -1488,13 +1645,13 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
-## The daemon halts with `rate_limit` and the detail reads `provider <name> refused requests (429)`
+## The daemon halts with `rate_limit`
 
-**Symptom**: The daemon is halted with reason `rate_limit`, and the halt's incident detail reads `provider <name> refused requests (429)`. `/lazy-runtime.recover` describes the halt as a rate-limit halt, yet nothing in the host-local rate-limit cache shows a closed subscription window.
+**Symptom**: `/lazy-runtime.recover` shows a halt with reason `rate_limit`.
 
-**Likely cause**: An expert bound to a provider (see `/lazy-core.providers`) ran, retried through HTTP 429 responses, and still exited non-zero — typically an exhausted balance, a quota, or a suspended key on the provider's side. This is the second source of a `rate_limit` halt: it has no host-local flag record, so only this runtime halts. The job that was refused goes back to the queue with its attempt unspent, so nothing is lost. A subscription run, or a provider run that never saw a 429, is treated as an ordinary transient error and raises no halt.
+**Likely cause**: An earlier version of `lazycortex-core` wrote this halt. A spent window, a refusal or an outage now holds only the jobs of one provider and never halts the daemon (see the entry on jobs waiting in the queue).
 
-**Fix**: Nothing is required — the daemon lifts this halt itself half an hour after the refusal, and the next tick spawns one job against the provider. If the provider still refuses, the daemon halts for another half hour. Fix the cause on the provider's side (top up the balance, restore the key) to make the retry succeed. To retry sooner, run `/lazy-runtime.recover`; that re-spawns the job against the same provider at once, and a provider that still refuses halts the daemon again.
+**Fix**: Nothing is required — the daemon lifts the halt itself at the recorded `resets_at` time. To resume sooner, run `/lazy-runtime.recover`; this also releases every held provider.
 
 ---
 
@@ -1560,11 +1717,21 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## The daemon's post-push hook doesn't seem to fire, or fires but nothing happens
 
-**Symptom**: You configured `daemon.git.post_push_hook` in `lazy.settings.json`, but the automation it is meant to trigger (a deploy, a notification, anything downstream of a push) never appears to run — with no error surfaced anywhere in the daemon's normal output, and the daemon itself keeps ticking normally.
+**Symptom**: You configured `daemon.git.post_push_hook`, but the automation it is meant to trigger (a deploy, a notification, anything downstream of a push) never appears to run — with no error surfaced anywhere in the daemon's normal output, and the daemon itself keeps ticking normally.
 
-**Likely cause**: The hook is deliberately isolated from the daemon's own health, by design. A non-zero exit, a timeout past `post_push_timeout_sec` (30 seconds by default), or a spawn failure is recorded as a `_post_push_hook` entry in the daemon's journal at `.logs/lazy-core/runtime/<date>.jsonl` — it never halts the daemon, retries the push, or fails the tick, so nothing about the daemon's visible behaviour signals a hook failure. It is also possible the hook simply never fired: it only runs immediately after a push that actually advances `origin/<base_branch>` — an in-sync tick, the already-published fallthrough, and a discarded rebase-conflict retry all skip it on purpose.
+**Likely cause**: The command counts only from `.claude/lazy.settings.local.json` of the daemon's checkout; one in the tracked file enables nothing. The hook is also deliberately isolated from the daemon's own health. A non-zero exit, a timeout past `post_push_timeout_sec` (30 seconds by default), or a spawn failure is recorded as a `_post_push_hook` entry in the daemon's journal at `.logs/lazy-core/runtime/<date>.jsonl` — it never halts the daemon, retries the push, or fails the tick, so nothing about the daemon's visible behaviour signals a hook failure. It is also possible the hook simply never fired: it only runs immediately after a push that actually advances `origin/<base_branch>` — an in-sync tick, the already-published fallthrough, and a discarded rebase-conflict retry all skip it on purpose.
 
-**Fix**: Check today's journal file at `.logs/lazy-core/runtime/<date>.jsonl` for a `_post_push_hook` record — its error message names the exit code, "timeout", or the underlying spawn failure. Reproduce the command by hand with `sh -c "<your command>"`, exporting the same five environment variables the daemon sets — `LAZY_PUSH_REPO`, `LAZY_PUSH_BRANCH`, `LAZY_PUSH_REMOTE`, `LAZY_PUSH_OLD_SHA`, `LAZY_PUSH_NEW_SHA` — to see the actual failure. Fix the command, or raise `post_push_timeout_sec` in the `daemon.git` block of `lazy.settings.json` if it legitimately needs more than 30 seconds. If no `_post_push_hook` record appears for a tick where you expected one, confirm a push actually advanced `origin/<base_branch>` on that tick (`git log origin/<base_branch>`) before assuming the hook itself is broken.
+**Fix**: Confirm the command is in the local file of the daemon's checkout. Then check today's journal file at `.logs/lazy-core/runtime/<date>.jsonl` for a `_post_push_hook` record — its error message names the exit code, "timeout", or the underlying spawn failure. Reproduce the command by hand with `sh -c "<your command>"`, exporting the same five environment variables the daemon sets — `LAZY_PUSH_REPO`, `LAZY_PUSH_BRANCH`, `LAZY_PUSH_REMOTE`, `LAZY_PUSH_OLD_SHA`, `LAZY_PUSH_NEW_SHA` — to see the actual failure. Fix the command, or raise `post_push_timeout_sec` in the `daemon.git` block of `lazy.settings.json` if it legitimately needs more than 30 seconds. If no `_post_push_hook` record appears for a tick where you expected one, confirm a push actually advanced `origin/<base_branch>` on that tick (`git log origin/<base_branch>`) before assuming the hook itself is broken.
+
+---
+
+## The daemon stops pulling and pushing: a commit tracks a file "only the operator of this machine may write"
+
+**Symptom**: A critical incident says a commit tracks a file only the operator of this machine may write. Routines keep running, but the daemon takes nothing from the remote and publishes nothing. No halt is recorded.
+
+**Likely cause**: Some commit puts `.claude/lazy.settings.local.json`, `.claude/settings.local.json` or the sandbox file under git. These files grant rights on your machine, so the daemon refuses any commit that tracks one.
+
+**Fix**: In your own terminal, run `git rm --cached <path>` for the named path, commit and push. A bad commit of the daemon's own checkout that was never published stays refused even with a removal on top, until you rewrite it or publish it yourself.
 
 ---
 
@@ -1574,7 +1741,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause**: The checkout's supervisor unit already holds a live daemon. A concurrent manual tick would race that daemon over the working tree, the git index, and the job queue, so the skill refuses outright rather than risk the collision.
 
-**Fix**: Either let the running daemon do the work, or stop its supervisor first — `launchctl stop com.lazycortex.runtime.<repo-name>` on macOS, `systemctl --user stop lazy-core-runtime-<repo-name>` on Linux — then re-run `/lazy-runtime.tick`. Alternatively, run the tick from a checkout that has no daemon supervisor installed.
+**Fix**: Either let the running daemon do the work, or take its unit down first. `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> daemon-unit status --repo-root <repo-root>` names the domain and the unit; then run `launchctl bootout <domain>/<label>` on macOS (with `sudo` for a daemon started at boot) or `systemctl --user stop <unit>` on Linux, and re-run `/lazy-runtime.tick`. Alternatively, run the tick from a checkout that has no daemon supervisor installed.
 
 ---
 
@@ -1592,7 +1759,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: The JSON summary `/lazy-runtime.tick` prints ends with `halted: true`, and no further routines ran that pass.
 
-**Likely cause**: A routine halted the runtime mid-tick — a dirty working tree, a provider that kept refusing requests or a transient outage (both reported as `rate_limit`), or a remote-sync failure. A closed subscription rate-limit window alone does not halt the runtime; it only defers expert jobs. This is the same halt state the daemon itself would raise; `/lazy-runtime.tick` surfaces it rather than pushing through.
+**Likely cause**: A routine halted the runtime mid-tick — a dirty working tree, a remote-sync failure, or a forbidden commit. A held provider never halts the runtime. This is the same halt state the daemon itself would raise; `/lazy-runtime.tick` surfaces it rather than pushing through. A summary that says `stopped: rate_limited` without a halt means every waiting job runs on a held provider (`/lazy-core.providers list` shows which).
 
 **Fix**: Run `/lazy-runtime.recover` to see the halt reason explained and clear it. Until it clears, subsequent ticks run cleanly but skip every routine that isn't marked `ignore_halt`.
 
@@ -1602,9 +1769,9 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: You followed `/lazy-core.daemon-authoring` to wire a new standalone daemon through `~/.local/bin/lazy-claude`, but every headless call exits 75 right away and no tokens are spent.
 
-**Likely cause**: Exit 75 is not an error — it means the host's subscription rate-limit window is closed, and the wrapper refused the call before burning any tokens. A live record of the closed window sits under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/`. The daemon is healthy; retrying in a loop or alerting on 75 defeats the point of the guard.
+**Likely cause**: Exit 75 is not an error — it means a window of the Claude subscription is closed or at least 97 percent spent, and the wrapper refused the call before burning any tokens. This boundary is fixed for the wrapper. The last reading sits under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/readings/`. The daemon is healthy; retrying in a loop or alerting on 75 defeats the point of the guard.
 
-**Fix**: Wait for the window to reopen — the daemon's own next scheduled tick picks the work back up. If you need to know who raised the flag and until when, inspect the records under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` directly. For the lazycortex runtime's own expert queue, if you have already reset the subscription limit and do not want to wait, run `/lazy-runtime.recover`: its resume step deletes the live flag records the runtime pump reads, whether or not the daemon is halted, and deferred jobs start on the next pump tick.
+**Fix**: Wait for the window to reset — the daemon's own next scheduled tick picks the work back up. To see until when the reading counts, inspect the records in that folder. For the lazycortex runtime's own expert queue, if you have already reset the subscription limit and do not want to wait, run `/lazy-runtime.recover`: it releases the held providers of this project.
 
 ---
 

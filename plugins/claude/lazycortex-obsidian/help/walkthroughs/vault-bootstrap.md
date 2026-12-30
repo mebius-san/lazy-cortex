@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Go from a bare repo to a fully-wired Obsidian vault — tag pages, Iconize sync, diagram glue, click-to-zoom — one chained install."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "Journey at a glance"
   request: "Sequence diagram showing the vault bootstrap journey: user runs /lazy-obsidian.install, which first installs Dataview into the vault by running the plugin-install verb directly (not via /lazy-obsidian.update-plugin), then chains into /lazy-obsidian.iconize-install (installs folder-notes, obsidian-icon-folder, iconize-reloader, scaffolds icon-map and repaint routine), then in its own snippet step syncs every CSS snippet the plugin ships (mermaid-fit.css, ascii-fit.css, callouts.css) into .obsidian/snippets/ and enables all of them in appearance.json through the snippet-enable verb, and finally chains into /lazy-obsidian.diagram-install, which only installs mermaid-popup for click-to-zoom and never syncs or enables any snippet; ending with the user reloading Obsidian and verifying."
@@ -10,8 +10,9 @@ source_skills:
   - lazy-obsidian.iconize-install
   - lazy-obsidian.diagram-install
   - lazy-obsidian.gen-tag-pages
-source_sha: d9416311f79fb35ac27c6a41e57afa2a54a9253d
-surface_sha: e061f86a0f09bc28cd07da161dce2f2491e3cf46fc5c300b7eeee6a3a2171c6e
+source_sha: 2eb9215b7c3e09abe0dabcb04863f7421b38f075
+surface_sha: a69a77168cbb6d2906555f12c882feec56d0922be5f654c0395c08eded6c13e0
+code_sha: 9eff3bd52ac283770df3d334c3e17cbcf4594af40a38acdcdef81fd040db9eef
 ---
 # How do I wire up a fresh vault from scratch?
 
@@ -58,9 +59,10 @@ After this walkthrough your vault has:
   and `.mcp.json` are per-repo).
 - An Obsidian vault already initialized in the repo root — meaning `.obsidian/`
   exists. Open the folder in Obsidian once to create it if it doesn't exist yet.
-- `git`, `python3`, and `curl` on `$PATH` (used by the sub-skills).
+- `git` and `python3` on `$PATH`.
 - Network access for the initial run so the community-registry lookups can
-  resolve `folder-notes`, `obsidian-icon-folder`, and `mermaid-popup`.
+  resolve `dataview`, `folder-notes`, `obsidian-icon-folder`, and
+  `mermaid-popup`.
 - `lazycortex-core` enabled (declared as a dependency in `plugin.json`; the
   install pattern is reused).
 
@@ -150,7 +152,8 @@ template's value, a value only you changed stays, a key the template removed
 and you left untouched is removed, and a key only the template added is added
 — all silently. A prompt appears only when both sides changed the same key
 (including a template removal of a key you changed), and you choose
-`keep-authored` or `take-shipped` per key. Without a snapshot (a map from an
+`keep-authored` or `take-shipped` per key. You are asked about that key again
+only when a later template changes it. Without a snapshot (a map from an
 older install) the merge is two-way, so any key carrying different values on
 both sides is a conflict. Once the map is in place the chain records the
 current template as the new snapshot. A schema-version mismatch triggers an
@@ -173,16 +176,21 @@ commit and carries its own bot identity (`git_author: lazy-obsidian.repaint`)
 directly on the routine entry, so sibling coordinators — lazycortex-review's
 review loop, for instance — never mistake a repaint commit for an operator
 edit and wake up on it; without a daemon this step reports `no-daemon` and
-moves on. On a re-run, if the registered routine's command, watch trigger,
-`ignore_halt` flag, or bot identity no longer match what this install would
-register (an older version wrote it), the chain refreshes it in place — your
-tuned `interval_sec` is carried over, everything else resets to the shipped
-defaults. If an older install also left a duplicate of that identity in
+moves on. On a re-run, if the registered routine's type, command, watch
+trigger, or bot identity no longer match what this install would register (an
+older version wrote it), the chain refreshes those in place. Your
+`interval_sec`, `branch`, and `ignore_halt` values are kept. If an older install also left a duplicate of that identity in
 `lazy.settings.json`'s `experts` table, this run prunes it — the routine's own
 identity is now the single record. A git-watch routine only sees commits made
 after it starts, so right after registering it the chain also runs one
 `reconcile` sweep to paint notes committed before the routine existed, and
 reports how many paths it touched (or that the vault was already clean).
+
+The routine commits only notes whose sole difference is their icon keys (a
+frontmatter block holding nothing else counts). A note with other uncommitted
+edits, or one git does not track yet, gets its previous text back instead, so
+the repaint never leaves the tree dirty by its own write. A large repaint lands
+as several commits.
 
 **Callbacks directory and legacy cleanup** — the chain creates an empty
 `.claude/callbacks/` directory (with a `.gitkeep`) where you can drop
@@ -229,9 +237,10 @@ regions; only a same-region conflict prompts you.
 After the snippets land, the base install enables all three in
 `appearance.json` under `enabledCssSnippets` — this is the one writer of that
 array. `/lazy-obsidian.diagram-install` only declares the two diagram-fit
-snippets it depends on; it does not install or enable them itself. On a re-run
-after a plugin update that withdraws a snippet, the install also drops that
-snippet's now-dead entry from the array.
+snippets it depends on; it does not install or enable them itself. The enable
+step only adds entries and never removes one. If a plugin update withdraws a
+snippet, its entry stays in the array until you remove it, for example by
+switching it off under Settings → Appearance → CSS snippets.
 
 **Verification gate:** if the report shows any snippet outcome of `deferred`
 (snippet file absent — can happen if a conflict earlier in the run was
@@ -277,9 +286,9 @@ single `/lazy-obsidian.install` invocation. Scan it for:
   need to **reload Obsidian** (or click ↻ next to each snippet in Settings →
   Appearance → CSS snippets) before the snippets take effect mid-session.
 - Any **refreshed** outcome on the repaint routine (Step 3) — a previous
-  install wrote an older shape of the routine (its command, watch trigger,
-  `ignore_halt` flag, or bot identity) and this run brought it current; your
-  `interval_sec` tuning was preserved.
+  install wrote an older shape of the routine (its type, command, watch
+  trigger, or bot identity) and this run brought it current; your
+  `interval_sec`, `branch`, and `ignore_halt` values were preserved.
 - A **kept-orphan** note for a legacy `mermaid-no-bg.css` snippet — the diagram
   chain leaves it in place; it is now redundant because mermaid fences carry a
   transparent-background directive, and you can delete it by hand.
@@ -295,12 +304,11 @@ plugins and enabled snippets take effect.
 
 Verify the result:
 
-1. **Iconize** — in the file explorer, open any note under your seeded
-   `paint_roots` scope (the spec content root, by default `specs/`), add
+1. **Iconize** — in the file explorer, open any note, add
    `iconize_icon: LiInfo` to its frontmatter, save. The icon should appear
-   next to the file name immediately. A note outside that scope is left alone
-   by design — widen `paint_roots` in the icon-map first if you need painting
-   elsewhere.
+   next to the file name immediately. This checks Iconize itself;
+   `paint_roots` limits only which notes the plugin's repaint writes icon keys
+   into.
 2. **mermaid-fit** — open a note containing a mermaid fence; the rendered SVG
    should fit the reading-pane width without overflowing.
 3. **mermaid-popup** — click a rendered mermaid diagram; it should open in a
@@ -320,9 +328,9 @@ same baseline, or reconcile an older run's repaint routine to the current shape.
 **Generate your first tag pages.** The template scaffolded in Step 1 doesn't
 populate `Tags/` by itself. Ask Claude to regenerate tag pages (e.g.
 "regenerate tag pages") to dispatch the `lazy-obsidian.gen-tag-pages` agent —
-it scans every note's `tags:` frontmatter and creates, updates, or removes
-pages under `Tags/` to match. Existing summaries are kept, not overwritten;
-re-run it any time tags change. The agent writes the files but does not
+it scans every note's `tags:` frontmatter, creates pages under `Tags/` for new
+tags, and removes stale ones. Existing pages are never rewritten; re-run it any
+time tags change. The agent writes the files but does not
 commit them; it reports the touched paths for you to commit. It refuses,
 writing nothing, if the tag-page template from Step 1 is missing.
 
@@ -337,8 +345,9 @@ the worker writes.
 keeps icon painting scoped to your spec content root. If your notes live
 elsewhere too, edit `paint_roots` directly in
 `.claude/iconize/obsidian-icon-map.json` — it's a structural key, not a
-registry entry, so `/lazy-obsidian.iconize-config` doesn't manage it. An empty
-or absent list opens the whole vault back up.
+registry entry, so `/lazy-obsidian.iconize-config` doesn't manage it. Removing
+the key opens the whole vault back up, while an empty list stops the plugin
+from painting any note.
 
 **Install a single plugin out-of-band.** If you need to refresh one vault
 plugin independently (e.g. after the community registry ships a new version),

@@ -12,9 +12,10 @@ source_skills:
   - lazy-js.help
   - lazy-js.install
   - lazy-js.test-writer
-last_regen: 2026-12-25
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
-surface_sha: 02ede85f19a0b01b51bd66dd29e8010ce02b7546e83010038d4043d59990e8d5
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: bbdfc166a98950d3f2905a8e9f4f6d15349746540771e73d1fb3a020a6f59336
+code_sha: 145c0fd0c8ce52cb93b5c913d5efe3d14d2c7fd2d9906d7e612298faf3a0f76e
 ---
 
 # lazycortex-js FAQ
@@ -41,7 +42,7 @@ No to both. The plugin rules load from `.claude/rules/` regardless of any pointe
 
 ## What does `/lazy-js.audit` check, and does it change anything?
 
-It is read-only. It walks 19 checks over what the plugin ships and what the install puts in place: rule mirrors, references, plugin artifacts, wrappers and config mirrors, project config, JetBrains `inspect.sh`, overlay headers, the scaffold registry, the CLAUDE.md pointer, the hook manifest, the `node_modules` state, job worktrees reaching `node_modules`, the registered expert, agent model tiers, the `.gitignore` line, the `js.env_source` script, the Node requirement, the seeded checker settings and the per-user wrappers. Every finding names its own repair route, and most of them are a re-run of `/lazy-js.install`. The report ends with one verdict line, `PASS`, `WARN` or `FAIL`, with the number of findings.
+It is read-only. It walks 20 checks over what the plugin ships and what the install puts in place: rule mirrors, references, plugin artifacts, wrappers and config mirrors, project config, JetBrains `inspect.sh`, overlay headers, the scaffold registry, the CLAUDE.md pointer, the hook manifest, the `node_modules` state, job worktrees reaching `node_modules`, the registered expert, agent model tiers, the `.gitignore` line, the `js.env_source` script, the Node requirement, the seeded checker settings, the per-user wrappers and the overlay links to canon sections. The checks are numbered 1 to 11, 14, 16 to 22 and 24, so gaps in the numbering are expected. Every finding names its own repair route, and most of them are a re-run of `/lazy-js.install`. The report ends with one verdict line, `PASS`, `WARN` or `FAIL`, with the number of findings.
 
 ## The audit reports `WARN` for `inspect.sh`. Do I have to fix it?
 
@@ -73,7 +74,7 @@ Only some test edits stop and ask. A fix under `tests/` that strengthens a test,
 
 ## What is `chk-js review`, and why is it not part of `chk-js all`?
 
-The guideline review runs on its own cadence. It resolves its scope (the current diff plus untracked files, explicit paths, or `--base <ref>`), writes a manifest and names the `lazy-js.code-reviewer` agent to run against it. It never calls a model itself and exits with code 2 while the review is pending. The reviewer judges the guideline clauses no syntax check can prove and writes findings; it never edits the code under review. Findings are rendered back through `chk-js review --render` on the findings file.
+The guideline review runs on its own cadence. It resolves its scope (the current diff plus untracked files, explicit paths, or `--base <ref>`), writes a manifest and names the `lazy-js.code-reviewer` agent to run against it. By default the command calls no model and exits with code 2 while the review is pending. With `CHK_REVIEW=headless` set, it starts the reviewer itself through the `claude` CLI and prints the findings in one pass. The reviewer judges the guideline clauses no syntax check can prove and writes findings; it never edits the code under review. Without headless mode, you render the findings with `chk-js review --render` on the findings file.
 
 ## Which agent do I use for what?
 
@@ -89,7 +90,7 @@ When the domain-writer finds no fitting group in the project's domain-groups dic
 
 ## How do I add project-specific rules on top of the canon?
 
-Put them in the overlay files under `docs/guidelines/js/` (`coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`). The install scaffolds them as stubs. The writer agents and the reviewer read the canon first and then your overlay, and the overlay wins on conflict. Keep the `# Project additions to <topic>` header on the first line of each file, or the audit warns about it.
+Put them in the overlay files under `docs/guidelines/js/` (`coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`). The install scaffolds them as stubs. The writer agents and the reviewer read the canon first and then your overlay, and the overlay wins on conflict. Keep the `# Project additions to <topic>` header on the first line of each file, or the audit warns about it. When an overlay entry carries an `<!-- overrides: <heading> -->` marker, the marker must name exactly one heading of the matching canon file. The audit warns about a heading the canon lacks or repeats. Correct the marker by hand, and write a repeated heading with its enclosing headings, as `A > B`.
 
 ## Why is there no template for `.cjs` files?
 

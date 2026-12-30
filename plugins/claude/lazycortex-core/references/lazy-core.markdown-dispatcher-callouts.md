@@ -90,8 +90,9 @@ Structure:
 ### Where a question callout stands
 
 - **Review writer or review coordinator**: `[!question] #review/question` inside the document under review.
-- **Spec coordinator** (`spec.asset-coordinator`, `spec.catalog-coordinator`): a `[!question]` with no `#review/*` tag. The coordinator of an asset drops it on the asset's folder-note (`lazy-spec.coordination-playbook.md` § 11); the catalog coordinator drops its routing question into the `# Routing` section of the request it routes. Review's code ignores an untagged question, which is what keeps it out of the review loop.
-- **Signature**: every question callout is signed (§ Agent callout signatures); a spec coordinator's last quoted line is `> — spec.asset-coordinator` or `> — spec.catalog-coordinator`, exactly.
+- **Spec coordinator** (`spec.asset-coordinator`, `spec.catalog-coordinator`): a `[!question]` with no `#review/*` tag. The coordinator drops it on the note it leads (`lazy-spec.coordination-playbook.md` § 11). Review's code ignores an untagged question, which is what keeps it out of the review loop.
+- **Request router** (`pilot.router` of the `lazycortex-pilot` plugin): a `[!question]` with no `#review/*` tag, its routing question, in the `# Routing` section of the request it routes.
+- **Signature**: every question callout is signed (§ Agent callout signatures); a spec coordinator's last quoted line is `> — spec.asset-coordinator` or `> — spec.catalog-coordinator`, and the request router's is `> — pilot.router`, exactly.
 
 ```
 > [!question] Which asset does this request belong to?
@@ -101,7 +102,7 @@ Structure:
 > - [ ] ★ `attach specs/p/features/login/login.md` — <explanation>
 > - [ ] `spawn change sso targets=features/login` — <explanation>
 >
-> — spec.catalog-coordinator
+> — pilot.router
 ```
 
 ## Recommendation markers (`★`)
@@ -116,7 +117,7 @@ Structure:
 - **What it means**: the author's vote, never a pre-approval — the operator's tick is the only signal that counts.
 - **How many**: exactly one `★` on an ordinary question; on the routing question one `★` at most per asset.
 - **Lists of fixed rows carry none**: the accept / reject pair of a decision candidate, the rows of a `[!gate]`, the gestures of a review banner and every other set whose rows a playbook fixes carry no `★`.
-- **A `★` row is read like any other**: the routing question's `★ attach …` row is the same `attach` row (`note_ops` strips the mark before it reads the target).
+- **A `★` row is read like any other**: the routing question's `★ attach …` row is the same `attach` row (the reader strips the mark before it reads the target).
 - **Not a tick-list, no star**: plain bullets and prose enumeration never use `★`.
 
 ## Checkbox rows are operator-facing only
@@ -160,14 +161,14 @@ A `[!todo]` callout with a non-empty body is the free-text channel into the revi
 
 - **Progress marks**: a prefix at the start of each numbered line — `✓` done, `→` in progress, `·` not started; Unicode symbols, never markdown checkboxes (those read as gestures, not progress).
 - **A chain that stopped on a failure**: the block is locked with an outcome line naming where it stopped, `reached step N, failed at <what failed>`.
-- **A finished or locked command**: one line lands in `# History` through `history-append` (§ History sections) and the whole callout is removed, leaving the channel empty for the next command.
+- **A finished or locked command**: one line lands in the journal through `history-append` (§ History sections) and the whole callout is removed, leaving the channel empty for the next command.
 - **A catalog note** (spec asset, level note): the command is the body of its own `# Coordinator commands` section, tagged `#protected/spec/coordinator-commands`, never a callout; the mini-plan and its marks go into that section, and a finished command leaves it empty the same way.
 
 When a command is unfolded and how each step runs belong to the commands playbooks (`lazy-review.commands-playbook.md`, `lazy-spec.commands-playbook.md`).
 
 ## History sections
 
-A `# History` H1 is a journal for the operator, and the same shape serves every plugin that keeps one — the catalog's status and level notes (`#protected/spec/history`) and a document that went through review (`#protected/review/history`). What a line says belongs to the plugin that keeps the journal.
+A `# History` H1 is a journal for the operator, and the same shape serves every plugin that keeps one — the catalog's status and level notes (`#protected/spec/history`) and a document in review and after it (`#protected/review/log` while the review runs, under the heading `# Review log`; `#protected/review/history` for what it turned down). What a line says belongs to the plugin that keeps the journal.
 
 ```
 # History
@@ -208,7 +209,7 @@ There is no concern callout: a `[!attention]` carrying a `#review/concern` tag i
 
 | Role | Type + tag | Author | Mandatory elements |
 |---|---|---|---|
-| Operator question with answer options | `[!question]` with `- [ ]` options, no `#review/*` tag | `spec.asset-coordinator`, `spec.catalog-coordinator` | a blank `>` line, then `> — spec.asset-coordinator` or `> — spec.catalog-coordinator` as the block's last quoted line |
+| Operator question with answer options | `[!question]` with `- [ ]` options, no `#review/*` tag | `spec.asset-coordinator`, `spec.catalog-coordinator`, `pilot.router` | a blank `>` line, then `> — spec.asset-coordinator`, `> — spec.catalog-coordinator` or `> — pilot.router` as the block's last quoted line |
 | Notice to the operator | `[!attention]` | coordinator | the target it is about, and a link to it; the coordinator's signature; when it is used is the asset-type playbooks' |
 | Status brief | `# Status brief`, `#protected/spec/status-brief` its first content line | coordinator | the explainer line under the tag; the brief below it |
 | Operator rules | `# Coordinator rules`, `#protected/spec/coordinator-rules` its first content line | operator | — |

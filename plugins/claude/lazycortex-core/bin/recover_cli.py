@@ -19,9 +19,13 @@ import subprocess
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import queue_block  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import recover  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from constants import HaltKey, HaltReason, IncidentKey  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -178,7 +182,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
   # the read-only verbs take no arguments of their own
   # waiver: argparse CLI signature and help strings, not domain keys
-  verbs.add_parser(Verb.HALT, help = "print the halt block as JSON, or `not_halted`")
+  verbs.add_parser(Verb.HALT,
+                   help = "print the halt block, or a dirty tree holding the queue, as JSON; else `not_halted`")
   # waiver: argparse CLI signature and help strings, not domain keys
   verbs.add_parser(Verb.RESUME, help = "clear the halt block; refuses while the tree is dirty")
 
@@ -359,11 +364,15 @@ def _run_revert_review_leftovers(repo: Path) -> int:
     repo: Absolute repository root.
 
   Returns:
-    Process exit code: 0 when the tree was judged, whether or not anything was restored; 1 on a git failure.
+    Process exit code: 0 when the tree was judged, whether or not anything was restored; 1 on a refused restore or a
+    git failure.
   """
   # the restored list is the whole answer, empty included; a git failure becomes an `error:` line
   try:
     print(json.dumps(recover.revert_review_leftovers(repo)))
+  except recover.RecoverError as error:
+    print(_render_printable(f"{Outcome.ERROR_PREFIX}{error}"))
+    return 1
   except subprocess.CalledProcessError as error:
     return _report_git_failure(error)
   return 0
@@ -423,6 +432,9 @@ def cmd_recover(argv: list[str]) -> int:
   `cleanup`, `revert` or `resume`, and the still-dirty paths of `revert-retry`, show a byte that is not UTF-8 as
   a replacement character.
 
+  The `halt` verb also prints JSON, carrying `halted: false`, when no halt stands but a dirty working tree holds
+  queued jobs back.
+
   Guarantees:
     - For the `cleanup`, `revert`, and `resume` verbs, a recovery or git failure never escapes as an
       exception: it becomes one printed `error: ...` line (`still-dirty: ...` for `resume`) and a non-zero
@@ -433,6 +445,9 @@ def cmd_recover(argv: list[str]) -> int:
     - On success the `revert-review-leftovers` verb prints exactly one JSON array of the restored
       repository-relative paths, an empty array when nothing matched, and exits 0; on a git failure the output
       starts with an `error: ` line and the exit code is 1.
+    - When no halt stands and a dirty tree holds queued jobs back, the `halt` verb prints one JSON object with
+      `halted` set to false, `reason`, `dirty_paths`, `waiting_jobs`, and null `triggered_by`, `expert` and
+      `job_id`; it prints `not_halted` only when no halt stands and no such job is held back.
 
   Args:
     argv: Argument vector after the `recover` subcommand name.
@@ -462,12 +477,28 @@ def cmd_recover(argv: list[str]) -> int:
   # array and branches on empty versus non-empty. On a git failure the output starts with an `error: ` line and
   # the exit code is 1.
 
+  # Contract:
+  # When no halt stands and a dirty tree holds queued jobs back, the `halt` verb MUST print one JSON object with
+  # `halted` set to false, `reason`, `dirty_paths`, `waiting_jobs`, and null `triggered_by`, `expert` and
+  # `job_id`; the recover skill parses it. `not_halted` is printed ONLY when no halt stands and no such job is
+  # held back.
+
   args = _build_parser().parse_args(argv)
   repo = query_repo_root(args.cwd)
 
   # halt is read-only: it prints the block the skill branches on and is done before any verb acts
   if args.verb == Verb.HALT:
     halt = recover.read_halt(repo)
+
+    # a dirty tree with no halt holds the queue all the same, so it is reported in the shape of a halt
+    if halt is None and (block := queue_block.find_block(repo)) is not None:
+      halt = {
+        # waiver: fields of this verb's own report, not reusable domain keys
+        "halted": False, HaltKey.REASON: HaltReason.UNCOMMITTED_CHANGES, HaltKey.DIRTY_PATHS: block.dirty_paths,
+        # waiver: field of this verb's own report, not a reusable domain key
+        "waiting_jobs": block.waiting_jobs, HaltKey.TRIGGERED_BY: None, IncidentKey.EXPERT: None,
+        IncidentKey.JOB_ID: None,
+      }
     print(Outcome.NOT_HALTED if halt is None else json.dumps(halt, indent = 2))
     return 0
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,9 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
-surface_sha: 3173f36e22a3e94ab4783a5468f539ec6e74a58f38fb44315a947cba3bc0207e
+source_sha: 70b8209b9b9a6fe13353093240feea37457b9cd8
+surface_sha: ace363a458f5f8dede69de5696ac73d3bb12ec1f07b5c035c47385de2bbf0623
+code_sha: 2362e6a007b8dcb3dc893be217a97b35f323d442351672e292165bdc59a661bd
 ---
 # Troubleshooting
 
@@ -31,19 +32,19 @@ surface_sha: 3173f36e22a3e94ab4783a5468f539ec6e74a58f38fb44315a947cba3bc0207e
 
 **Symptom**: Running `/lazy-experts.install` immediately stops with a message like `lazycortex-experts not enabled — add "lazycortex-experts@lazycortex": true to enabledPlugins in your settings.json and run /plugin install lazycortex/lazycortex-experts.`
 
-**Likely cause**: `lazycortex-experts@lazycortex` has no entry in `~/.claude/plugins/installed_plugins.json`. This happens when the plugin was never installed, or when the install completed but the plugin key was not added to `enabledPlugins` before the run.
+**Likely cause**: The install registry, `~/.claude/plugins/installed_plugins.json`, holds no install of `lazycortex-experts@lazycortex` for this repository or for your whole user. An install made for another project does not count. Enablement alone does not satisfy the check: the plugin's files have to be installed.
 
-**Fix**: Add `"lazycortex-experts@lazycortex": true` to `enabledPlugins` in your `settings.json`, restart Claude Code so the plugin loads, then run `/plugin install lazycortex/lazycortex-experts` to complete the install. Once the entry appears in `installed_plugins.json`, re-run `/lazy-experts.install`.
+**Fix**: Run `/plugin install lazycortex/lazycortex-experts`. Make sure `"lazycortex-experts@lazycortex": true` is in `enabledPlugins` in your `settings.json`, restart Claude Code so the plugin loads, then re-run `/lazy-experts.install`.
 
 ---
 
-## `/lazy-experts.install` aborts with "lazycortex-core not installed"
+## `/lazy-experts.install` aborts with "plugin lazycortex-core not found"
 
-**Symptom**: Running `/lazy-experts.install` stops with `lazycortex-core not installed; install it before /lazy-experts.install`.
+**Symptom**: Running `/lazy-experts.install` stops in its first step with a line that starts `error: plugin lazycortex-core not found: searched …`.
 
-**Likely cause**: When the install reaches the step that seeds agent-model tiers, the `agent-models-seed` verb answered `sot-missing` — it could not find `lazycortex-core`'s `default-tiers.json`. This means `lazycortex-core` is either not installed or its cache was cleared and not repopulated. `lazycortex-core` is a declared dependency — it must be present so that agent-model tiers can be seeded from its `default-tiers.json`.
+**Likely cause**: `lazycortex-core` is a declared dependency, and the install needs its command-line tool before it can do anything. It looks in three places, in order: the directories listed in `$LAZYCORTEX_PLUGIN_DIRS`, a source tree beside this plugin, and the install recorded for this repository or for your whole user. An install recorded only for another project is not used. The error line names each place it searched.
 
-**Fix**: Install `lazycortex-core` first by running `/plugin install lazycortex/lazycortex-core`, then re-run `/lazy-experts.install`. If `lazycortex-core` is already installed but its cache appears incomplete, run `/plugin update` to refresh the cache and try again.
+**Fix**: Run `/plugin install lazycortex/lazycortex-core`, then re-run `/lazy-experts.install`.
 
 ---
 
@@ -69,7 +70,7 @@ surface_sha: 3173f36e22a3e94ab4783a5468f539ec6e74a58f38fb44315a947cba3bc0207e
 
 ## A class registered before this release gains no `editor` or `fiction-editor` entry
 
-**Symptom**: Your technical class carries all fourteen older roles but no `<domain>.editor`, or your fiction class carries `fiction-writer` alone. Documents come back from a review round without an editing pass, and `/lazy-experts.audit` reports nothing wrong.
+**Symptom**: Your technical class carries all thirteen older roles but no `<domain>.editor`, or your fiction class carries `fiction-writer` alone. Documents come back from a review round without an editing pass, and `/lazy-experts.audit` reports nothing wrong.
 
 **Likely cause**: The two editing roles joined the class map in this release. `/lazy-experts.install` seeds a class's full role set at registration time, and it does not revisit an already-registered class on its own — so a class seeded before the release keeps the role set that existed then. The audit does not flag it either, because an entry set missing a role is not malformed, only out of date.
 
@@ -193,17 +194,27 @@ A tester run can also stop before it commits a scenario it wrote — at its time
 
 **Symptom**: The `agent_models` portion of the report shows `sot-missing` or `no-entries` instead of the usual per-key `added` / `unchanged` / `kept-local` list.
 
-**Likely cause**: Seeding `agent_models` is delegated to a shared tier-seeding primitive that locates `lazycortex-core`'s `default-tiers.json` and reads the `lazycortex-experts:*` rows out of it. `sot-missing` means the primitive couldn't find that file at all — this is the very answer that raises the "lazycortex-core not installed" abort above, so the two share one root cause. `no-entries` means the file was found but carries no `lazycortex-experts:*` rows yet — usually a version mismatch after `lazycortex-experts` was updated ahead of `lazycortex-core`.
+**Likely cause**: Seeding `agent_models` is delegated to a shared tier-seeding primitive that locates `lazycortex-core`'s `default-tiers.json` and reads the `lazycortex-experts:*` rows out of it. `sot-missing` means the primitive couldn't find that file, and its message reads `lazycortex-core not installed; install it before seeding lazycortex-experts tiers`. A core plugin that cannot be located at all already stops the install in its first step (see above), so at this point suspect an incomplete core install. `no-entries` means the file was found but carries no `lazycortex-experts:*` rows yet — usually a version mismatch after `lazycortex-experts` was updated ahead of `lazycortex-core`.
 
 **Fix**: Run `/plugin update lazycortex-core@lazycortex` to refresh the tiers file (add `/plugin update lazycortex-experts@lazycortex` too if `no-entries` persists), then re-run `/lazy-experts.install`.
 
 ---
 
+## `/lazy-experts.audit` aborts with "core-cli-unresolved"
+
+**Symptom**: Running `/lazy-experts.audit` stops immediately with `FAIL core-cli-unresolved`, followed by an `error:` line naming every place searched.
+
+**Likely cause**: The audit could not locate `lazycortex-core`. It looks in the directories listed in `$LAZYCORTEX_PLUGIN_DIRS`, then for a source tree beside this plugin, then for the install recorded for this repository or for your whole user. No further check runs.
+
+**Fix**: Run `/plugin install lazycortex/lazycortex-core`, then re-run `/lazy-experts.audit`.
+
+---
+
 ## `/lazy-experts.audit` aborts with "plugin-root-unresolved"
 
-**Symptom**: Running `/lazy-experts.audit` stops immediately with `FAIL plugin-root-unresolved` before any other check runs.
+**Symptom**: Running `/lazy-experts.audit` stops with `FAIL plugin-root-unresolved` before it checks your experts.
 
-**Likely cause**: The audit resolves the plugin root through the `plugin-root` verb, which tries four stages in turn: a `$LAZYCORTEX_PLUGIN_DIRS` entry, a dev-vault sibling plugin tree, a `plugins/claude/lazycortex-experts/` tree in the current repo, and finally the `installPath` recorded in `~/.claude/plugins/installed_plugins.json`. This failure appears only when all four come up empty — a missing registry entry alone does not trigger it when one of the earlier stages finds the plugin. With no shipped agent/reference tree, there is nothing to check your composed experts against.
+**Likely cause**: The audit could not locate the `lazycortex-experts` plugin itself. There are three places it looks, in order: a `$LAZYCORTEX_PLUGIN_DIRS` entry, a source tree beside `lazycortex-core`'s own, and the install recorded in `~/.claude/plugins/installed_plugins.json` for this repository or for your whole user. This failure appears only when all three come up empty. Plugin sources that merely sit in your current repository are not searched as a place of their own. With no shipped agent and reference files, there is nothing to check your composed experts against.
 
 **Fix**: Run `/plugin install lazycortex/lazycortex-experts`, then re-run `/lazy-experts.audit`.
 

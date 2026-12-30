@@ -26,6 +26,8 @@ import doc_class as _doc_class  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import review_note_ops as _note_ops  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import review_spec_doc as _spec_doc  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import review_locator as _review_locator  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from errors import SettingsReadError  # pylint: disable=import-error
@@ -338,13 +340,17 @@ def _collect_review_files(settings_root: Path, paths: list[str]) -> list[Path]:
     subdirs[:] = [sub for sub in subdirs if not sub.startswith(".")]
     for name in files:
       full = Path(base) / name
-      rel = full.relative_to(settings_root).as_posix()
+      rel = PurePosixPath(full.relative_to(settings_root).as_posix())
+
+      # a document that is the note of its own folder is covered by a glob that names it as a lone file too
+      forms = [ rel, rel.parent.parent / rel.name ] \
+          if rel.stem == rel.parent.name and _spec_doc.is_typed_document(full) else [ rel ]
 
       # the same matcher the router uses: right-anchored `PurePath.match` for a plain glob, where
       # `*` never crosses `/`, and a repo-root-anchored match with `**` spanning any number of
       # segments for a product override glob — so the audit walks exactly the files the router
       # would route into the class, at any asset depth
-      if any(_doc_class.is_glob_match(pat, PurePosixPath(rel)) for pat in paths):
+      if any(_doc_class.is_glob_match(pat, form) for pat in paths for form in forms):
         matches.append(full)
   return matches
 

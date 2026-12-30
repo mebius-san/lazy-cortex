@@ -13,8 +13,6 @@ import argparse
 import importlib
 import json
 import os
-import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,6 +28,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 # sys.path; the locator is standard-library only, so loading it up front cannot take a subcommand down
 # pylint: disable-next=import-error,wrong-import-position
 from plugin_locator import PluginNotFoundError, installed_plugin_root, query_repo_root  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path; the guard needs only the shared constants, so loading it up front cannot take a subcommand down
+# pylint: disable-next=import-error,wrong-import-position
+from rights_guard import RightsWriteError  # noqa: E402
 
 # Claude Code puts `<installPath>/bin` of every installed plugin on the session's PATH at
 # startup and never refreshes it, so after `/plugin update` a long-lived session — and every
@@ -62,22 +64,29 @@ _CLI_FILENAME = "lazycortex-core"
 _PROG = "lazycortex-core"
 # Text encoding of every subprocess pipe and runtime file this CLI reads or writes.
 _ENCODING = "utf-8"
+# Longest list of dirty paths the pump line carries, and longest single path on it, in characters. The daemon keeps
+# only the last 2000 characters of a routine's output, and one character may take six in the list's JSON.
+_QUEUE_BLOCK_LIST_CHARS = 1500
+_QUEUE_BLOCK_PATH_CHARS = 200
 
 # Top-level usage text printed when no subcommand, or an unknown one, is given.
 USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "Subcommands: expert-pump-once, doctor-tick, runtime-tick, runtime, resume, memory-reflect-all, "
          "dispatch-job, collect-job, consume-job, retire-jobs, cancel-job, lookup-expert, scaffold, file-sync, "
          "ensure-dirs, move-file, "
-         "remote-mirror, safe-pull, error-record, error-list, settings-get, settings-set, settings-localize, "
+         "remote-mirror, safe-pull, error-record, error-list, settings-get, settings-set, settings-ignored, "
+         "settings-provider-spend, provider-usage, provider-account-validate, "
          "markdown-style-split, "
          "resolve-language, "
          "routine-ensure-filter, permission-allow, add-protocols, detect-scope, daemon-pause, daemon-resume, "
          "daemon-list, metrics-alloc-port, metrics-scrape-file, sandbox-sync, sandbox-audit, autoupdate-lock, "
          "index-guard, "
          "history-append, reconcile-routine, plugin-root, job-process, resolve-ref, guidelines-resolve, "
+         "guidelines-overlay-check, "
          "external-dirs, "
          "language-providers, inbox-check, "
-         "protocol-audit, error-ledger-audit, provider-validate, provider-token, routine-validate, "
+         "protocol-audit, error-ledger-audit, provider-validate, provider-token, live-session, "
+         "routine-validate, "
          "routine-register, "
          "routine-unregister, routine-show, routine-migrate, install-phase, daemon-run-here, daemon-unit, "
          "git-lock, recover, "
@@ -85,7 +94,7 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "seed-value, permission-edit, "
          "guard-public-write, guard-public-files, mcp-config-drop, context-scan, gitignore-ensure, runtime-gc, "
          "migrate-plan, migrate-stamp, migrate-verb, migrate-release, settings-rungs, worktree-links-add, worktree-env-check, "
-         "setup")
+         "setup, setup-release, setup-stamp, setup-check")
 
 
 
@@ -117,6 +126,9 @@ class _Verb:
     MIGRATE_VERB: Run a plugin's verb and tell its answer from its crash.
     MIGRATE_RELEASE: Set the release version on a plugin's unreleased migration steps.
     SETTINGS_RUNGS: List the settings-ladder rungs a plugin gained since a git revision.
+    SETUP_RELEASE: Decide whether a plugin release needs setup and record the answer in the plugin.
+    SETUP_STAMP: Record the plugin versions a repository's setup succeeded on.
+    SETUP_CHECK: Print whether a repository needs setup, and because of which plugins and versions.
     DAEMON_PAUSE: Create the daemon pause semaphore.
     DAEMON_RESUME: Remove the daemon pause semaphore.
     DAEMON_LIST: List the runtime daemons installed on this host.
@@ -174,6 +186,12 @@ class _Verb:
   MIGRATE_RELEASE = "migrate-release"
   # List the settings-ladder rungs a plugin gained since a git revision.
   SETTINGS_RUNGS = "settings-rungs"
+  # Decide whether a plugin release needs setup and record the answer in the plugin.
+  SETUP_RELEASE = "setup-release"
+  # Record the plugin versions a repository's setup succeeded on.
+  SETUP_STAMP = "setup-stamp"
+  # Print whether a repository needs setup, and because of which plugins and versions.
+  SETUP_CHECK = "setup-check"
   # Create the daemon pause semaphore.
   DAEMON_PAUSE = "daemon-pause"
   # Remove the daemon pause semaphore.
@@ -269,7 +287,7 @@ class _Arg:
   APPEND = "append"
   # Optional single positional.
   OPTIONAL = "?"
-  # Report-only flag of memory-reflect-all and reconcile-routine.
+  # Report-only flag of memory-reflect-all, reconcile-routine, and runtime-gc.
   DRY_RUN = "--dry-run"
   # Log-window flag of memory-reflect-all.
   DAYS = "--days"
@@ -403,6 +421,7 @@ class _Field:
     DEDUP_KEY: Dedup key of a dispatch bundle.
     CAN_COMMIT_IN_REPO: Per-job commit right of a dispatch bundle.
     INHERIT_PROTOCOLS: Whether a dispatch bundle's job inherits the dispatching routine's protocols.
+    PARALLEL: What a dispatch bundle's job changes, for a job allowed to run beside another one.
     NAME: Expert name of a lookup-expert request.
     FOUND: Whether lookup-expert found the expert.
     ENTRY: Settings entry lookup-expert found.
@@ -441,6 +460,9 @@ class _Field:
     PUMP_EXPERTS: Experts expert-pump-once visited.
     PUMP_PROCESSED: Jobs expert-pump-once processed.
     PUMP_DEFERRED: Whether expert-pump-once deferred on a rate limit.
+    PUMP_BLOCKED: Reason the queue is held back while no halt stands.
+    PUMP_BLOCKED_JOBS: Count of the jobs held back.
+    PUMP_DIRTY_PATHS: Dirty lines of the tree that holds the queue back.
     RESETS_AT: Reset time of the rate-limit window expert-pump-once deferred on.
     SETTINGS_VERSION: Version key of a settings section, never an entry.
     SETTINGS_EXPERTS: Settings section holding the expert registry.
@@ -476,6 +498,8 @@ class _Field:
   CAN_COMMIT_IN_REPO = "can_commit_in_repo"
   # Whether a dispatch bundle's job inherits the dispatching routine's protocols.
   INHERIT_PROTOCOLS = "inherit_protocols"
+  # What a dispatch bundle's job changes, for a job allowed to run beside another one.
+  PARALLEL = "parallel"
   # Expert name of a lookup-expert request.
   NAME = "name"
   # Whether lookup-expert found the expert.
@@ -552,6 +576,12 @@ class _Field:
   PUMP_PROCESSED = "processed"
   # Whether expert-pump-once deferred on a rate limit.
   PUMP_DEFERRED = "deferred"
+  # Reason the queue is held back while no halt stands.
+  PUMP_BLOCKED = "blocked"
+  # Count of the jobs held back.
+  PUMP_BLOCKED_JOBS = "blocked_jobs"
+  # Dirty lines of the tree that holds the queue back.
+  PUMP_DIRTY_PATHS = "dirty_paths"
   # Reset time of the rate-limit window expert-pump-once deferred on.
   RESETS_AT = "resets_at"
   # Version key of a settings section, never an entry.
@@ -576,9 +606,12 @@ class _Token:
     STATUS_ERROR: Reconcile-routine status of a rejected call.
     STOP_HALTED: Drain-loop stop reason: the daemon is halted.
     STOP_DIRTY_TREE: Drain-loop stop reason: the working tree is dirty.
-    STOP_RATE_LIMITED: Drain-loop stop reason: the rate-limit flag is raised.
+    STOP_RATE_LIMITED: Drain-loop stop reason: the rate-limit guard holds the project.
+    STOP_GUARD_INVALID: Drain-loop stop reason: the rate-limit guard's settings are unusable.
     STOP_NO_PROGRESS: Drain-loop stop reason: a pass changed nothing.
     PUMP_DEFERRED_LINE: Line fragment expert-pump-once appends on the first deferral of a rate-limit window.
+    PUMP_BLOCKED_LINE: Line fragment expert-pump-once appends when a dirty tree starts holding the queue or its paths
+      change.
     PUMP_LINE: Counter line expert-pump-once prints.
   """
 
@@ -606,12 +639,16 @@ class _Token:
   STOP_HALTED = "halted"
   # Drain-loop stop reason: the working tree is dirty.
   STOP_DIRTY_TREE = "dirty_tree"
-  # Drain-loop stop reason: the rate-limit flag is raised.
+  # Drain-loop stop reason: the rate-limit guard holds the project.
   STOP_RATE_LIMITED = "rate_limited"
+  # Drain-loop stop reason: the rate-limit guard's settings are unusable.
+  STOP_GUARD_INVALID = "guard_invalid"
   # Drain-loop stop reason: a pass changed nothing.
   STOP_NO_PROGRESS = "no_progress"
   # Line fragment expert-pump-once appends on the first deferral of a rate-limit window.
   PUMP_DEFERRED_LINE = " deferred=rate_limit resets_at={}"
+  # Line fragment expert-pump-once appends when a dirty tree starts holding the queue or its paths change.
+  PUMP_BLOCKED_LINE = " blocked={} waiting={} dirty={}"
   # Counter line expert-pump-once prints.
   PUMP_LINE = "experts={} processed={}"
 
@@ -628,6 +665,7 @@ class _RepoPath:
     MD_SUFFIX: Suffix of a run log or memory note.
     RUNTIME: Directory of the daemon's per-machine runtime files.
     RATE_LIMIT_DEFERRED: Marker file remembering which rate-limit window expert-pump-once last announced.
+    QUEUE_BLOCKED: Marker file remembering which dirty paths expert-pump-once last announced as holding the queue.
   """
 
   # The repo's lazycortex settings file.
@@ -642,27 +680,19 @@ class _RepoPath:
   RUNTIME = ".runtime"
   # Marker file remembering which rate-limit window expert-pump-once last announced.
   RATE_LIMIT_DEFERRED = "rate-limit-deferred.json"
+  # Marker file remembering which dirty paths expert-pump-once last announced as holding the queue.
+  QUEUE_BLOCKED = "queue-blocked.json"
 
 
 # ----------------------------------------------------------------------------------------
 class _Probe:
   """
-  Command words of the git and supervisor probes, plus the answers they are read against.
+  Names and defaults the subcommands probe the environment with.
 
   Attributes:
     ENV_REPO_ROOT: Environment variable naming the repository root.
     ENV_GIT_OPTIONAL_LOCKS: git environment variable that turns optional locks off.
     GIT_OPTIONAL_LOCKS_OFF: Value that turns git's optional locks off.
-    DARWIN: `sys.platform` value of macOS.
-    LAUNCHCTL: macOS supervisor executable.
-    LAUNCHCTL_LIST: launchctl sub-verb describing one unit.
-    LAUNCHD_LABEL: launchd unit label of this checkout's runtime daemon.
-    LAUNCHD_PID: Key a launchd listing carries only while the unit runs a process.
-    SYSTEMCTL: Linux supervisor executable.
-    SYSTEMCTL_USER: systemctl flag addressing the user instance.
-    SYSTEMCTL_IS_ACTIVE: systemctl sub-verb printing one unit's state.
-    SYSTEMD_UNIT: systemd unit name of this checkout's runtime daemon.
-    SYSTEMD_ACTIVE: State systemctl prints for a running unit.
     SECONDS_PER_DAY: Seconds in one day, for the reflect log window.
     POLLING_DEFAULT_SEC: Daemon polling interval runtime-tick falls back to, in seconds.
   """
@@ -673,26 +703,6 @@ class _Probe:
   ENV_GIT_OPTIONAL_LOCKS = "GIT_OPTIONAL_LOCKS"
   # Value that turns git's optional locks off.
   GIT_OPTIONAL_LOCKS_OFF = "0"
-  # `sys.platform` value of macOS.
-  DARWIN = "darwin"
-  # macOS supervisor executable.
-  LAUNCHCTL = "launchctl"
-  # launchctl sub-verb describing one unit.
-  LAUNCHCTL_LIST = "list"
-  # launchd unit label of this checkout's runtime daemon.
-  LAUNCHD_LABEL = "com.lazycortex.runtime.{}"
-  # Key a launchd listing carries only while the unit runs a process.
-  LAUNCHD_PID = '"PID"'
-  # Linux supervisor executable.
-  SYSTEMCTL = "systemctl"
-  # systemctl flag addressing the user instance.
-  SYSTEMCTL_USER = "--user"
-  # systemctl sub-verb printing one unit's state.
-  SYSTEMCTL_IS_ACTIVE = "is-active"
-  # systemd unit name of this checkout's runtime daemon.
-  SYSTEMD_UNIT = "lazy-core-runtime-{}.service"
-  # State systemctl prints for a running unit.
-  SYSTEMD_ACTIVE = "active"
   # Seconds in one day, for the reflect log window.
   SECONDS_PER_DAY = 86400
   # Daemon polling interval runtime-tick falls back to, in seconds.
@@ -707,33 +717,36 @@ class _Msg:
   Attributes:
     REQUEST_PARSE: A job request that is not JSON.
     REQUEST_MISSING: A job request without an expert or a job id.
-    CONSUME_FAILED: consume-job's call into the runtime raised.
+    CONSUME_FAILED: A consume-job call into the runtime that raised.
     RETIRE_REQUEST_MISSING: A retire request without an expert or a dedup key.
     RETIRE_KEY_NOT_STRING: A retire request whose dedup key is not a string.
-    RETIRE_FAILED: retire-jobs' call into the runtime raised.
-    CANCEL_FAILED: cancel-job's call into the runtime raised.
-    COLLECT_FAILED: collect-job's call into the runtime raised.
+    RETIRE_FAILED: A retire-jobs call into the runtime that raised.
+    CANCEL_FAILED: A cancel-job call into the runtime that raised.
+    COLLECT_FAILED: A collect-job call into the runtime that raised.
     BUNDLE_PARSE: A dispatch bundle that is not JSON.
     BUNDLE_MISSING: A dispatch bundle without a field the runtime requires.
     BUNDLE_COMMIT_NOT_BOOL: A dispatch bundle whose commit right is not a boolean.
     BUNDLE_INHERIT_NOT_BOOL: A dispatch bundle whose protocol inheritance switch is not a boolean.
-    DISPATCH_FAILED: dispatch-job's call into the runtime raised.
-    REPO_ROOT_UNSET: lookup-expert run without the repository root in the environment.
-    STDIN_NOT_JSON: lookup-expert's stdin is not JSON.
-    STDIN_MISSING_NAME: lookup-expert's stdin carries no expert name.
+    BUNDLE_PARALLEL_NOT_OBJECT: A dispatch bundle whose parallel mark is not an object.
+    DISPATCH_FAILED: A dispatch-job call into the runtime that raised.
+    REPO_ROOT_UNSET: A lookup-expert run without the repository root in the environment.
+    STDIN_NOT_JSON: A lookup-expert stdin that is not JSON.
+    STDIN_MISSING_NAME: A lookup-expert stdin that carries no expert name.
     EMPTY_JSON: Empty JSON object lookup-expert reads an empty stdin as.
-    CAUSE_REQUIRED: error-record asked to open an event without a cause.
-    SUBJECT_UNUSABLE: error-record given a subject that is no existing path inside the repository.
-    ONLY_RESOLVE: error-record opened an incident nothing closes on its own.
-    CFG_PARSE: reconcile-routine's --cfg-json is not JSON.
-    CFG_NOT_OBJECT: reconcile-routine's --cfg-json is not an object.
-    NOT_HALTED: resume found no halt block.
-    TICK_BAD_ARGS: runtime-tick got a flag it does not know or a second routine name.
-    TICK_DAEMON_ALIVE: runtime-tick found the daemon running on this checkout.
-    TICK_UNKNOWN_ROUTINE: runtime-tick was named a routine the registry does not hold.
+    CAUSE_REQUIRED: An error-record call that opens an event without a cause.
+    SUBJECT_UNUSABLE: An error-record subject that is no existing path inside the repository.
+    ONLY_RESOLVE: An incident opened by error-record that nothing closes on its own.
+    CFG_PARSE: A reconcile-routine `--cfg-json` value that is not JSON.
+    CFG_NOT_OBJECT: A reconcile-routine `--cfg-json` value that is not an object.
+    NOT_HALTED: A resume call that finds no halt block.
+    TICK_BAD_ARGS: A runtime-tick call with an unknown flag or a second routine name.
+    TICK_DAEMON_ALIVE: A runtime-tick call while the daemon runs on this checkout.
+    TICK_DAEMON_UNKNOWN: A runtime-tick call that cannot tell whether the daemon runs on this checkout.
+    TICK_UNKNOWN_ROUTINE: A runtime-tick routine name the registry does not hold.
     TICK_NO_ROUTINES: Placeholder for an empty routine registry.
-    TICK_NOT_DISPATCHED: runtime-tick's named routine never dispatched.
-    UNKNOWN_SUBCOMMAND: The subcommand is not one this CLI knows.
+    TICK_GUARD_INVALID: A runtime-tick call that cannot judge the rate-limit guard on the project's settings.
+    TICK_NOT_DISPATCHED: A routine named to runtime-tick that never dispatched.
+    UNKNOWN_SUBCOMMAND: A subcommand this CLI does not know.
     LIST_SEP: Separator of the registered-routine list in the unknown-routine refusal.
   """
 
@@ -761,6 +774,8 @@ class _Msg:
   BUNDLE_COMMIT_NOT_BOOL = "bundle field 'can_commit_in_repo' must be a boolean, got {!r}"
   # A dispatch bundle whose protocol inheritance switch is not a boolean.
   BUNDLE_INHERIT_NOT_BOOL = "bundle field 'inherit_protocols' must be a boolean, got {!r}"
+  # A dispatch bundle whose parallel mark is not an object.
+  BUNDLE_PARALLEL_NOT_OBJECT = "bundle field 'parallel' must be an object, got {!r}"
   # dispatch-job's call into the runtime raised.
   DISPATCH_FAILED = "dispatch failed: {}"
   # lookup-expert run without the repository root in the environment.
@@ -789,10 +804,14 @@ class _Msg:
   # runtime-tick found the daemon running on this checkout.
   TICK_DAEMON_ALIVE = ("refused: the runtime daemon is running on this checkout — a concurrent manual "
                        "tick would race it over the tree, index, and job queue. Stop the unit first.")
+  # runtime-tick could not learn whether the daemon runs on this checkout.
+  TICK_DAEMON_UNKNOWN = "refused: cannot tell whether the runtime daemon is running on this checkout: {}"
   # runtime-tick was named a routine the registry does not hold.
   TICK_UNKNOWN_ROUTINE = "refused: unknown routine {!r}; registered: {}"
   # Placeholder for an empty routine registry.
   TICK_NO_ROUTINES = "(none)"
+  # runtime-tick could not judge the rate-limit guard on the project's settings.
+  TICK_GUARD_INVALID = "stopped: daemon.rate_limit_guard.{} or its settings are unusable: {}"
   # runtime-tick's named routine never dispatched.
   TICK_NOT_DISPATCHED = ("refused: routine {!r} did not dispatch — the runtime is stuck "
                          "(dirty tree or halt); see /lazy-runtime.recover")
@@ -812,13 +831,17 @@ _DELEGATED = {
   "safe-pull":             ( "safe_pull", "main" ),
   "settings-get":          ( "settings_cli", "cmd_settings_get" ),
   "settings-set":          ( "settings_cli", "cmd_settings_set" ),
-  "settings-localize":     ( "settings_localize", "cmd_settings_localize" ),
+  "settings-ignored":      ( "settings_ignored", "cmd_settings_ignored" ),
+  "settings-provider-spend": ( "provider_settings_migrate", "cmd_settings_provider_spend" ),
   "markdown-style-split":  ( "markdown_style_split", "cmd_markdown_style_split" ),
   _Verb.MIGRATE_PLAN:      ( "migration_cli", "cmd_migrate_plan" ),
   _Verb.MIGRATE_STAMP:     ( "migration_cli", "cmd_migrate_stamp" ),
   _Verb.MIGRATE_VERB:      ( "migration_cli", "cmd_migrate_verb" ),
   _Verb.MIGRATE_RELEASE:   ( "migration_cli", "cmd_migrate_release" ),
   _Verb.SETTINGS_RUNGS:    ( "migration_cli", "cmd_settings_rungs" ),
+  _Verb.SETUP_RELEASE:     ( "setup_release", "cmd_setup_release" ),
+  _Verb.SETUP_STAMP:       ( "setup_state", "cmd_setup_stamp" ),
+  _Verb.SETUP_CHECK:       ( "setup_state", "cmd_setup_check" ),
   "resolve-language":      ( "language_resolver", "main" ),
   "routine-ensure-filter": ( "routine_filter", "cmd_routine_ensure_filter" ),
   "permission-allow":      ( "permission_cli", "cmd_permission_allow" ),
@@ -826,6 +849,7 @@ _DELEGATED = {
   "index-guard":           ( "index_guard", "main" ),
   "resolve-ref":           ( "reference_cli", "cmd_resolve_ref" ),
   "guidelines-resolve":    ( "guideline_resolver", "cmd_guidelines_resolve" ),
+  "guidelines-overlay-check": ( "guideline_pieces", "cmd_guidelines_overlay_check" ),
   "language-providers":    ( "language_providers", "cmd_language_providers" ),
   "external-dirs":         ( "external_dirs_cli", "cmd_external_dirs" ),
   "inbox-check":           ( "inbox_cli", "cmd_inbox_check" ),
@@ -833,6 +857,9 @@ _DELEGATED = {
   "error-ledger-audit":    ( "error_ledger_audit", "cmd_error_ledger_audit" ),
   "provider-validate":     ( "provider_cli", "cmd_provider_validate" ),
   "provider-token":        ( "provider_cli", "cmd_provider_token" ),
+  "provider-usage":        ( "provider_cli", "cmd_provider_usage" ),
+  "provider-account-validate": ( "provider_cli", "cmd_provider_account_validate" ),
+  "live-session":          ( "live_session", "cmd_live_session" ),
   "routine-validate":      ( "routine_cli", "cmd_routine_validate" ),
   "routine-register":      ( "routine_cli", "cmd_routine_register" ),
   "routine-unregister":    ( "routine_cli", "cmd_routine_unregister" ),
@@ -872,6 +899,9 @@ def _print_error(message: str) -> int:
 
   Every job verb reports a failure this way.
 
+  Notes:
+    - Prints to standard output.
+
   Args:
     message: Human-readable failure text.
 
@@ -885,6 +915,9 @@ def _print_error(message: str) -> int:
 def _find_newer_cached_cli() -> Path | None:
   """
   Return the registry-installed CLI when this cache-resident copy is not the one it names.
+
+  Notes:
+    - Reads the environment, the install registry and the file system, and runs `git`; changes nothing.
 
   Returns:
     The installed version's CLI path, or `None` when this copy is the live one or nothing newer is installed.
@@ -911,6 +944,13 @@ def _find_newer_cached_cli() -> Path | None:
 def _forward_if_stale() -> None:
   """
   Re-exec into the registry-installed version, once.
+
+  Notes:
+    - Reads and sets an environment variable, and reads the install registry.
+    - When it hands over, the running process is replaced and the call never returns.
+
+  Raises:
+    OSError: If the installed version cannot be started.
   """
   # guard: a forwarded process dispatches itself, so a registry mismatch can never loop
   if os.environ.get(_FORWARDED_ENV):
@@ -930,6 +970,9 @@ def _read_job_request() -> tuple[str, str] | None:
   Read the `{expert, job_id}` address of a job from a JSON request on stdin.
 
   A malformed or incomplete request is reported as an error JSON on stdout before returning.
+
+  Notes:
+    - Consumes standard input, and prints to standard output when the request is refused.
 
   Returns:
     The expert name and job id, or `None` when the request is not JSON or lacks either half of the address.
@@ -964,6 +1007,12 @@ def _cmd_consume_job() -> int:
   Guarantees:
     - Idempotent: re-consuming an already-consumed job, or one whose job directory is gone, is a no-op that still
       reports success.
+
+  Notes:
+    - Reads standard input and prints to standard output.
+    - Marks the job consumed; this may also write the unpushed-consumes ledger and close the job's error-ledger
+      incident.
+    - Reads the environment and runs `git` to find the repository.
 
   Returns:
     Process exit code: 0 on success, 1 with an error JSON on stdout on a malformed request or a runtime failure.
@@ -1008,6 +1057,11 @@ def _cmd_retire_jobs() -> int:
     - Idempotent: a second call finds nothing left to retire and prints an empty list.
     - A request whose `dedup_key` is not a string is refused with exit code 1 and an error JSON, and nothing is
       retired.
+
+  Notes:
+    - Reads standard input and prints to standard output.
+    - Marks the matching jobs consumed, and may write error-ledger events.
+    - Reads the environment and runs `git` to find the repository.
 
   Returns:
     Process exit code: 0 on success, 1 with an error JSON on stdout on a malformed request, a `dedup_key` that is not
@@ -1070,6 +1124,11 @@ def _cmd_cancel_job() -> int:
       cancel call never clobbers a finished bundle's terminal marker. A job that finishes while a cancel is in
       flight may still end up cancelled.
 
+  Notes:
+    - Reads standard input and prints to standard output.
+    - Stops the job's executor process, marks the bundle cancelled and closes its error-ledger incident.
+    - Reads the environment and runs `git` to find the repository.
+
   Returns:
     Process exit code: 0 with the cancellation report, 1 with an error JSON on stdout on a malformed request or a
     runtime failure.
@@ -1120,6 +1179,10 @@ def _cmd_collect_job() -> int:
   present only when `status` is `done`, `deferred` or `failed`. This is the read-side companion to `dispatch-job`
   and the contract sibling plugins use to inspect a job they queued earlier.
 
+  Notes:
+    - Reads standard input and the job's bundle, and prints to standard output.
+    - Reads the environment and runs `git` to find the repository.
+
   Returns:
     Process exit code: 0 on success, 1 with an error JSON on stdout on a malformed request or a runtime failure.
   """
@@ -1162,10 +1225,18 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
   `inherit_protocols` is optional and, when `false`, queues the job with exactly the bundle's `protocols`, leaving
   out the dispatching routine's own; when absent or `true`, the job inherits them. Any other value, `null`
   included, is refused.
+  `parallel` is optional and is an object `{"paths": [...], "keys": [...]}` naming what the job changes, which
+  allows the job to run beside another one; when absent, the job is an ordinary one.
 
   Prints `{"job_id": "...", "queue_path": "..."}` on a fresh dispatch and
-  `{"job_id": "...", "status": "already-queued"}` on a dedup hit. This is the contract sibling plugins MUST use to
-  queue jobs.
+  `{"job_id": "...", "status": "already-queued"}` on a dedup hit. A fresh dispatch also carries `warnings`, a list
+  of strings, when a file of the payload's `guidelines` could not be cut into pieces. This is the contract sibling
+  plugins MUST use to queue jobs.
+
+  Notes:
+    - Reads standard input and prints to standard output.
+    - Queues a job bundle for the pump, and may write error-ledger events.
+    - Reads the environment and runs `git` to find the repository.
 
   Args:
     argv: Command-line arguments after the verb; the optional `--allow-no-commit` flag marks a continuation that
@@ -1174,7 +1245,11 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
   Returns:
     Process exit code: 0 on success, 1 with an error JSON on stdout on a bundle parse or dispatch error, or when
     `can_commit_in_repo` is present but neither a boolean nor `null`, or `inherit_protocols` is present but not a
-    boolean (`null` included); no job is queued in that case.
+    boolean (`null` included), or `parallel` is present but not an object (`null` included) or is malformed; no
+    job is queued in that case.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from expert_runtime import dispatch_job
@@ -1200,6 +1275,10 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
   if not isinstance(inherit_protocols, bool):
     return _print_error(_Msg.BUNDLE_INHERIT_NOT_BOOL.format(inherit_protocols))
 
+  # guard: a present mark must be an object; a null would otherwise queue an ordinary job without a word
+  if _Field.PARALLEL in bundle and not isinstance(bundle[_Field.PARALLEL], dict):
+    return _print_error(_Msg.BUNDLE_PARALLEL_NOT_OBJECT.format(bundle[_Field.PARALLEL]))
+
   # queue the job; a missing field or any runtime failure is reported, never raised at the caller
   # noinspection PyBroadException
   try:
@@ -1217,6 +1296,7 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
       dedup_key = bundle.get(_Field.DEDUP_KEY),
       can_commit_in_repo = can_commit_in_repo,
       allow_no_commit = args.allow_no_commit,
+      parallel = bundle.get(_Field.PARALLEL),
       inherit_protocols = inherit_protocols,
     )
   except KeyError as error:
@@ -1233,9 +1313,16 @@ def _cmd_lookup_expert() -> int:
 
   Reads `{"name": "..."}` from stdin and prints `{"found": true, "entry": {...}}` or `{"found": false}` to stdout.
 
+  Notes:
+    - Reads the environment, standard input and the settings files, and runs `git` to find the repository.
+    - Prints the answer to standard output and a refusal to standard error.
+
   Returns:
     Process exit code: 0 whether or not the expert was found, 2 when the repository root is not in the environment
     or the request is not JSON or names no expert.
+
+  Raises:
+    ValueError: If a settings file is not a valid JSON object.
   """
   # guard: the lookup reads the repo's own settings, so the root must be named
   if not (repo := os.environ.get(_Probe.ENV_REPO_ROOT)):
@@ -1268,6 +1355,9 @@ def _collect_reflect_sources(repo: Path, name: str, cutoff: float) -> list[dict[
   """
   Collect the source manifest of a reflect job for one expert.
 
+  Notes:
+    - Lists the run-log and memory folders and reads file times; changes nothing.
+
   Args:
     repo: Repository root.
     name: Expert name.
@@ -1275,6 +1365,9 @@ def _collect_reflect_sources(repo: Path, name: str, cutoff: float) -> list[dict[
 
   Returns:
     The recent run logs, then the current memory notes, of the expert, each as a path and a description.
+
+  Raises:
+    OSError: If a folder or a file in it cannot be read.
   """
   # recent run logs: the runs the reflect job consolidates
   sources = []
@@ -1299,11 +1392,22 @@ def _cmd_memory_reflect_all(argv: list[str]) -> int:
 
   Prints the counters of dispatched, skipped, would-dispatch, and failed experts as JSON.
 
+  Notes:
+    - Reads the settings, run logs and memory notes, and prints to standard output.
+    - Unless `--dry-run` is given, queues expert jobs.
+    - The run-log window is measured from the current time.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail: `--dry-run` lists the targets without dispatching, `--days N` sets the run-log window.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    ValueError: If a settings file is not valid JSON or not a JSON object.
+    OSError: If a run log or a memory folder cannot be read.
   """
   # parse the flags
   parser = argparse.ArgumentParser(prog = f"{_PROG} {_Verb.MEMORY_REFLECT_ALL}")
@@ -1368,6 +1472,9 @@ def _read_subject(repo: Path, given: str | None) -> str | None:
   """
   Turn the subject a caller named into the repo-relative path the ledger keeps.
 
+  Notes:
+    - Reads the file system, and prints to standard error when the path is unusable.
+
   Args:
     repo: Repository root the ledger belongs to.
     given: The path as given, relative to the repository root or absolute; None when the caller named none.
@@ -1404,16 +1511,21 @@ def _cmd_error_record(argv: list[str]) -> int:
   `--cause` is required when opening, so a plugin cannot drop a causeless event into the ledger.
 
   Notes:
-    - Best-effort: the underlying ledger write never raises.
+    - Appends to the repository's error ledger; the write is best-effort and never raises.
+    - Prints the answer to standard output and warnings to standard error.
     - The scheduled routine and run an opened event is reported from are read from the environment.
     - `--severity` accepts `info`, `warn`, `error` or `crit`; when omitted, the severity follows the event's kind
       and cause.
+    - Runs `git` to find the repository.
 
   Args:
     argv: Argument tail with the incident key and the event flags.
 
   Returns:
     Process exit code: 0 on success, 2 when opening an event without `--cause`.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   import error_ledger
@@ -1481,12 +1593,19 @@ def _cmd_history_append(argv: list[str]) -> int:
 
   File mode rewrites the note in place; `--stdin` transforms a JSON-carried text and touches no file.
 
+  Notes:
+    - In file mode rewrites the note on disk; with `--stdin` reads standard input and prints to standard output.
+    - Without `--date` the day is taken from the clock, in UTC.
+
   Args:
     argv: Argument tail of the history-append subcommand.
 
   Returns:
     Process exit code: 0 on success; 2 with a one-line stderr message on a missing file, an empty or multi-line
     line, a bad date, or malformed stdin JSON.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from history import main as history_main
@@ -1502,15 +1621,22 @@ def _cmd_reconcile_routine(argv: list[str]) -> int:
   only when the entry never carried it, and everything else the entry carries is left exactly as the operator wrote
   it.
 
+  Notes:
+    - Unless `--dry-run` is given, may rewrite the repository's settings file.
+    - Prints to standard output.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail: the routine name, `--cfg-json` with the shipped config object, `--managed` with a
       comma-separated owned-key list (empty owns nothing), an optional `--cwd` directory inside the repository, and
       `--dry-run` to report the status the call would return and write nothing.
 
   Returns:
-    Process exit code: 0 with `{"status": "registered|refreshed|unchanged"}` on stdout, 1 with
-    `{"status": "error", "reason": ...}` on malformed cfg JSON or a config the routine schema rejects, 2 on
-    argument error.
+    Process exit code: 0 with `{"status": "registered|refreshed|unchanged"}` on stdout, 1 with `{"status": "error",
+    "reason": ...}` on malformed cfg JSON or a config the routine schema rejects.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # parse the flags
   parser = argparse.ArgumentParser(prog = f"{_PROG} {_Verb.RECONCILE_ROUTINE}")
@@ -1549,41 +1675,6 @@ def _cmd_reconcile_routine(argv: list[str]) -> int:
   return 0
 
 
-def _is_daemon_alive(repo: Path) -> bool:
-  """
-  Report whether this checkout's supervisor unit is currently running a daemon process.
-
-  Args:
-    repo: Repository root whose runtime unit is probed.
-
-  Returns:
-    `True` when the unit is running, `False` when it is not or the host has no supervisor.
-  """
-  # macOS: a launchd listing carries a PID only while the unit runs a process
-  if sys.platform == _Probe.DARWIN:
-    # guard: a host without launchctl has no supervisor that could be running the unit
-    if shutil.which(_Probe.LAUNCHCTL) is None:
-      return False
-    probe = subprocess.run([ _Probe.LAUNCHCTL, _Probe.LAUNCHCTL_LIST, _Probe.LAUNCHD_LABEL.format(repo.name) ],
-                           capture_output = True, text = True, check = False, encoding = _ENCODING,
-                           # waiver: stdlib decode-error mode, not a domain constant
-                           errors = "replace")
-    return probe.returncode == 0 and _Probe.LAUNCHD_PID in probe.stdout
-
-  # guard: same reasoning for a non-systemd host
-  if shutil.which(_Probe.SYSTEMCTL) is None:
-    return False
-
-  # Linux: the systemd user unit reports `active` only while it runs
-  probe = subprocess.run(
-    [ _Probe.SYSTEMCTL, _Probe.SYSTEMCTL_USER, _Probe.SYSTEMCTL_IS_ACTIVE, _Probe.SYSTEMD_UNIT.format(repo.name) ],
-    capture_output = True, text = True, check = False, encoding = _ENCODING,
-    # waiver: stdlib decode-error mode, not a domain constant
-    errors = "replace",
-  )
-  return probe.returncode == 0 and probe.stdout.strip() == _Probe.SYSTEMD_ACTIVE
-
-
 def _cmd_runtime_tick(repo: Path, argv: list[str]) -> int:
   """
   Run daemon iterations by hand and print a JSON summary of the run.
@@ -1591,26 +1682,38 @@ def _cmd_runtime_tick(repo: Path, argv: list[str]) -> int:
   Each pass is a full daemon iteration with the push deferred. An optional routine name forces that routine due for
   a single pass; `--drain` keeps iterating until the queue empties or a stop signal fires.
 
+  Notes:
+    - Runs real daemon iterations: routines are dispatched, files and commits are written; the push is deferred.
+    - Runs the supervisor's query commands to tell whether a daemon is alive.
+    - Prints the summary to standard output and refusals to standard error.
+    - Blocks while routines run, and with `--drain` sleeps between passes.
+
   Args:
     repo: Repository root.
     argv: Argument tail: an optional routine name and the `--drain` flag.
 
   Returns:
-    Process exit code: 0 on success, 2 on a refusal (unrecognised arguments, a running daemon, an unknown routine,
-    or a named routine that never dispatched).
+    Process exit code: 0 on success; 2 on a refusal: unrecognised arguments, a daemon that is running or cannot be
+    ruled out, an unknown routine, or a named routine that never dispatched.
+
+  Raises:
+    ValueError: If a settings file is not valid JSON or not a JSON object.
+    OSError: If the jobs tree cannot be listed, or the project's settings or `state.json` exist and cannot be read.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from runtime_daemon import (
-    check_working_tree, run_iteration, compute_sleep, due_routines, time_until_next_due,
+    check_working_tree, run_iteration, compute_sleep, due_routines, list_runnable_routines, time_until_next_due,
   )
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from lazy_settings import load_section
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from constants import (
-    DaemonKey, JobMarker, RepoDir, SettingsFile, SettingsKey, StateKey,
+    DaemonKey, JobMarker, RateLimitGuardKey, RepoDir, SettingsFile, SettingsKey, StateKey,
   )
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
-  import rate_limit_flag
+  import daemon_unit
+  # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
+  import provider_gate
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   import runtime_state
 
@@ -1629,7 +1732,13 @@ def _cmd_runtime_tick(repo: Path, argv: list[str]) -> int:
   routine = names[0] if names else None
 
   # guard: a live daemon and a manual tick would race over the tree, the index, and the job queue
-  if _is_daemon_alive(repo):
+  # and a daemon that cannot be ruled out counts as a live one
+  try:
+    alive = daemon_unit.is_daemon_alive(repo)
+  except daemon_unit.UnitSyncError as error:
+    print(_Msg.TICK_DAEMON_UNKNOWN.format(error.reason), file = sys.stderr)
+    return 2
+  if alive:
     print(_Msg.TICK_DAEMON_ALIVE, file = sys.stderr)
     return 2
 
@@ -1705,14 +1814,22 @@ def _cmd_runtime_tick(repo: Path, argv: list[str]) -> int:
       stopped = _Token.STOP_DIRTY_TREE
       break
 
-    # a raised rate-limit flag blocks every dispatch the next pass would make
-    if rate_limit_flag.is_raised(repo = repo):
-      stopped = _Token.STOP_RATE_LIMITED
+    # a queue whose every job waits for its provider gives the next pass nothing to run, and neither do guard
+    # settings the pump cannot use
+    try:
+      if provider_gate.is_queue_held(repo):
+        stopped = _Token.STOP_RATE_LIMITED
+        break
+    except (ValueError, TypeError, OverflowError) as error:
+      print(_Msg.TICK_GUARD_INVALID.format(RateLimitGuardKey.STOP_AT_PERCENT, error),
+            file = sys.stderr)
+      stopped = _Token.STOP_GUARD_INVALID
       break
 
-    # the drain is complete once no routine is due and the queue is empty
+    # the drain is complete once no routine is due and the queue is empty; one left out for its provider never runs
     last_run = load_last_run()
-    if (not due_routines(time.time(), registry, last_run, repo_root = repo, system_stuck = False)
+    runnable = list_runnable_routines(repo, registry)
+    if (not due_routines(time.time(), runnable, last_run, repo_root = repo, system_stuck = False)
         and count_ready_jobs() == 0):
       break
 
@@ -1723,7 +1840,7 @@ def _cmd_runtime_tick(repo: Path, argv: list[str]) -> int:
       break
 
     # wait for the next due routine exactly as the daemon would
-    time.sleep(compute_sleep(time_until_next_due(time.time(), registry, last_run), polling))
+    time.sleep(compute_sleep(time_until_next_due(time.time(), runnable, last_run), polling))
 
   # named mode: whether the one routine the operator named actually dispatched; None for a plain tick
   dispatched = None
@@ -1755,11 +1872,19 @@ def _cmd_resume(argv: list[str]) -> int:
   Guarantees:
     - Idempotent: if the daemon is not halted, nothing changes and the verb exits 0 with `resumed: false`.
 
+  Notes:
+    - Clears the halt in the repository's runtime state, and prints to standard output or standard error.
+    - Runs `git` to find the repository and to check the working tree.
+
   Args:
     argv: Argument tail: an optional directory inside the repository.
 
   Returns:
     Process exit code: 0 on a clear or a no-op, 1 when the halt cannot be cleared (still-dirty tree).
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If the repository's `state.json` cannot be written.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   import recover
@@ -1794,11 +1919,18 @@ def _cmd_error_list(argv: list[str]) -> int:
   """
   Print error-ledger incidents as JSON, optionally filtered by state, kind, and since-cursor.
 
+  Notes:
+    - Reads the error ledger and prints to standard output; changes nothing.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail with the `--state`, `--kind`, and `--since` filters.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   import error_ledger
@@ -1828,11 +1960,18 @@ def _cmd_detect_scope(argv: list[str]) -> int:
   else the process working directory sits in, so a call from any subdirectory resolves the same scope. This is the
   boundary-legal path for sibling install skills to detect their own scope without importing lazycortex-core Python.
 
+  Notes:
+    - Reads the Claude Code settings files and the install registry, and prints to standard output; changes nothing.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail: the plugin key and an optional `--cwd` directory inside the project.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from lazy_install_phases import detect_install_scope
@@ -1857,11 +1996,18 @@ def _cmd_plugin_root(argv: list[str]) -> int:
   single implementation every install, audit, and seed skill points at instead of reading `installed_plugins.json`
   itself.
 
+  Notes:
+    - Reads the environment and the install registry, and runs `git`; changes nothing.
+    - Prints to standard output, or the error to standard error.
+
   Args:
     argv: Argument tail: the plugin and an optional `--cwd` directory inside the checkout.
 
   Returns:
     Process exit code: 0 with one path on stdout, 1 with an `error:` line on stderr when nothing resolves.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from lazy_setup import resolve_plugin_root
@@ -1891,11 +2037,18 @@ def _cmd_job_process(argv: list[str]) -> int:
   """
   Start a background process of an expert job under a watcher, or stop such processes and wait until they are gone.
 
+  Notes:
+    - Starts or stops operating-system processes and prints to standard output or standard error.
+    - A stop blocks while it waits for the processes to go.
+
   Args:
     argv: Argument tail: `start` or `stop` and their flags.
 
   Returns:
     Process exit code: 0 on success, 1 when a process could not be started or stopped as asked.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from job_process import main as job_process_main
@@ -1913,11 +2066,19 @@ def _cmd_daemon_pause(argv: list[str]) -> int:
   Guarantees:
     - Idempotent: pausing an already-paused daemon succeeds and leaves the existing semaphore in place.
 
+  Notes:
+    - Creates the semaphore file and its folder, and prints to standard output.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail; the verb takes no arguments.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If the semaphore or its folder cannot be created.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from constants import RuntimeFile
@@ -1946,11 +2107,19 @@ def _cmd_daemon_resume(argv: list[str]) -> int:
   Guarantees:
     - Idempotent: resuming a daemon that is not paused is a no-op that still reports success.
 
+  Notes:
+    - Deletes the semaphore file and prints to standard output.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail; the verb takes no arguments.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If the semaphore cannot be removed.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from constants import RuntimeFile
@@ -1977,11 +2146,19 @@ def _cmd_daemon_list(argv: list[str]) -> int:
   boundary-legal path for sibling plugins (lazycortex-observe) to learn the host's scrape-target set without
   importing lazycortex-core Python.
 
+  Notes:
+    - Reads the host's supervisor units and each checkout's settings, may run `git`, and prints to standard output.
+    - May write error-ledger events in the asking repository for units it skips.
+
   Args:
     argv: Argument tail; only the call-site-clarity `--json` flag is accepted.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If a directory of the units cannot be listed.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from daemon_registry import enumerate_local_daemons
@@ -2003,11 +2180,19 @@ def _cmd_metrics_alloc_port(argv: list[str]) -> int:
   Allocation is sequential from 9464: the repo's already-recorded port is reused verbatim; otherwise the first port
   that is neither recorded by another local daemon nor currently blocked is returned.
 
+  Notes:
+    - Reads the host's supervisor units and settings, probes ports by binding them, and prints to standard output.
+    - May write error-ledger events in the named repository for units it skips.
+
   Args:
     argv: Argument tail with the required `--repo-root`.
 
   Returns:
     Process exit code: 0 on success, 1 with an `error` JSON when the whole range is exhausted.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If a directory of the units cannot be listed.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from port_alloc import allocate_port
@@ -2033,11 +2218,20 @@ def _cmd_metrics_scrape_file(argv: list[str]) -> int:
   (`{"targets": ["127.0.0.1:<port>"], "labels": {"repo": "<label>"}}`). The file is server-blind: no repo paths,
   hostnames, or credentials. The default location is `${XDG_CONFIG_HOME:-~/.config}/lazycortex/scrape-targets.json`.
 
+  Notes:
+    - Writes the scrape-targets file and prints to standard output.
+    - Reads the host's supervisor units, and may write error-ledger events for units it skips.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail with the optional `--out` path override.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If the file cannot be read or written, or a directory of the units cannot be listed.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from daemon_registry import write_scrape_targets_file
@@ -2058,19 +2252,24 @@ def _cmd_sandbox_sync(argv: list[str]) -> int:
   Rebuild the expert-spawn sandbox scope for a repo and print the sync result.
 
   The two allowlists are rebuilt on every call, never appended to: the repo root and the daemon write root
-  (`${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>`) are granted read and write, the LazyCortex
-  plugin cache read, plus the passed grants and the paths the local overlay `.claude/lazy.settings.local.json`
-  declares under `sandbox.filesystem.allowRead` / `allowWrite`. Every such entry also contributes the location it
-  resolves to through symlinks, plus the targets of the symlinks directly inside it: macOS checks the resolved
-  path, so an unresolved entry grants nothing where the data lives. A recorded entry from no such source is
-  dropped, and path allowlists in the tracked `lazy.settings.json` are ignored. The two local settings files of
-  the repo always land in `filesystem.denyWrite`. The rest of the `sandbox` section of the repo's settings (Claude
-  Code's own `sandbox` shape, `network.allowedDomains` above all) becomes the file's `sandbox` block; only
-  `enabled`, `allowUnsandboxedCommands` and the managed path lists survive undeclared.
+  (`${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<checkout name>`) are granted read and write, the LazyCortex
+  plugin cache read, plus the host's per-user temporary directory, the passed grants, and the paths and confirmed
+  external directories the local overlay `.claude/lazy.settings.local.json` names. Each entry is also recorded where
+  it really lies, since macOS checks the resolved path, but a link a job could have made or redirected opens
+  nothing. A recorded entry from no such source is dropped, and path allowlists in the tracked `lazy.settings.json`
+  are ignored. The two local settings files of the repo and the sandbox file itself always land in
+  `filesystem.denyWrite`. The rest of the local overlay's `sandbox` section (Claude Code's own `sandbox` shape,
+  `network.allowedDomains` above all) becomes the file's `sandbox` block; only `enabled`, `allowUnsandboxedCommands`,
+  the managed path lists and, on a checkout whose overlay consents to live sessions, the launcher's patterns in
+  `excludedCommands` survive undeclared.
 
-  Prints `{"path", "present", "enabled", "added_read", "added_write", "removed_read", "removed_write", "changed"}`.
+  Prints `{"path", "present", "enabled", "added_read", "added_write", "removed_read", "removed_write",
+  "closed_links", "changed"}`.
   `added_*` name what the rebuilt file grants that the previous one did not, `removed_*` what it recorded and the
-  rebuild dropped.
+  rebuild dropped, `closed_links` the links and declared directories that open nothing to jobs.
+
+  Notes:
+    - Rewrites the sandbox settings file in the repository's runtime directory, and prints to standard output.
 
   Args:
     argv: Argument tail: the required `--repo-root` and repeatable `--allow-read` and `--allow-write` grants, held
@@ -2078,6 +2277,12 @@ def _cmd_sandbox_sync(argv: list[str]) -> int:
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    ValueError: If the tracked settings file or the local overlay is not valid JSON, or the overlay's top level is
+      not a JSON object.
+    OSError: If the runtime directory or the settings file cannot be written.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from sandbox_scope import sync
@@ -2100,16 +2305,25 @@ def _cmd_sandbox_audit(argv: list[str]) -> int:
   Report how the recorded sandbox scope falls short of what `sandbox-sync` would rebuild.
 
   Read-only companion to `sandbox-sync`: prints
-  `{"path", "present", "enabled", "allow_unsandboxed", "missing_read", "missing_write", "drift"}`. A non-empty
-  `missing_write` names locations a rebuild grants that the file does not record, where confined spawns fail every
-  write with `Operation not permitted`; a recorded entry a rebuild would drop is never missing. `drift` lists the
-  dotted keys on which the settings' `sandbox` section and the file disagree.
+  `{"path", "present", "enabled", "allow_unsandboxed", "missing_read", "missing_write", "drift",
+  "closed_links"}`. A non-empty `missing_write` names locations a rebuild grants that the file does not record,
+  where confined spawns fail every write with `Operation not permitted`; a recorded entry a rebuild would drop is
+  never missing. `drift` lists the dotted keys on which the settings' `sandbox` section and the file disagree,
+  `closed_links` the links and declared directories that open nothing to jobs.
+
+  Notes:
+    - Reads the settings and prints to standard output; changes nothing.
 
   Args:
     argv: Argument tail with the required `--repo-root`.
 
   Returns:
     Process exit code 0 either way; the verdict travels in the JSON.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
+    ValueError: If the local overlay's top level is not a JSON object.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from sandbox_scope import audit
@@ -2134,13 +2348,19 @@ def _cmd_sandbox_probe(argv: list[str]) -> int:
   `sandbox: false`.
 
   Notes:
-    - Spawns one `claude -p` session, which spends model tokens and runs every check and every test suite.
+    - Spawns one `claude -p` session, which spends model tokens and runs every check and every test suite; blocks
+      until it ends or times out.
+    - Rewrites the checkout's sandbox settings file when its sources changed.
+    - Prints to standard output.
 
   Args:
     argv: Argument tail with the required `--repo-root`.
 
   Returns:
     Process exit code 0 on a completed run; the verdict travels in the JSON.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from sandbox_check_probe import probe
@@ -2160,13 +2380,24 @@ def _cmd_expert_pump_once(repo: Path) -> int:
   Run one expert-pump pass and print its counter line.
 
   The line reports the experts visited and jobs processed. A rate-limit deferral is announced on the
-  line only the first time per rate-limit window, so repeated idle ticks stay quiet.
+  line only the first time per rate-limit window, so repeated idle ticks stay quiet. A queue held over a dirty
+  tree is announced when it starts and again when its dirty paths change.
+
+  Notes:
+    - Runs expert jobs, which spawns processes, changes the checkout and may block for long.
+    - Prints to standard output, and writes or deletes marker files in the repository's runtime directory.
 
   Args:
     repo: Repository root.
 
   Returns:
     Process exit code 0.
+
+  Raises:
+    _PumpEnvironmentError: If the pump's settings or environment are unusable, or a job's bundle or queue folder
+      cannot be handled.
+    ValueError: If the job queue exists and a settings file is not a valid JSON object.
+    OSError: If the job queue cannot be listed, or the project's settings or `state.json` cannot be read.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from expert_pump import pump
@@ -2208,20 +2439,83 @@ def _cmd_expert_pump_once(repo: Path) -> int:
     except OSError:
       pass
 
-  # the counter line, with the deferral fragment when this tick announced one
-  print(line)
+  # the counter line, with the fragments of whatever this tick announced
+  print(line + _describe_queue_block(repo, result))
   return 0
+
+
+def _describe_queue_block(repo: Path, result: dict) -> str:
+  """
+  Return the line fragment that announces a queue held over a dirty tree.
+
+  Notes:
+    - Remembers the announced paths in a gitignored marker file and forgets them once nothing is held.
+
+  Args:
+    repo: Repository root.
+    result: The pump's summary.
+
+  Returns:
+    The fragment; empty when nothing is held or the same paths were announced already.
+  """
+  marker = repo / _RepoPath.RUNTIME / _RepoPath.QUEUE_BLOCKED
+
+  # guard: nothing is held, so the next block is announced anew; a failed delete costs at most one announcement
+  if not result.get(_Field.PUMP_BLOCKED):
+    try:
+      marker.unlink()
+    except OSError:
+      pass
+    return ""
+  paths = result[_Field.PUMP_DIRTY_PATHS]
+
+  # guard: the same paths were announced already; an unreadable marker counts as nothing announced
+  try:
+    if json.loads(marker.read_text(encoding = _ENCODING)).get(_Field.PUMP_DIRTY_PATHS) == paths:
+      return ""
+  except (OSError, ValueError, AttributeError):
+    pass
+
+  # a failed write only means the next tick announces the block again
+  try:
+    marker.parent.mkdir(parents = True, exist_ok = True)
+    marker.write_text(json.dumps({ _Field.PUMP_DIRTY_PATHS: paths }), encoding = _ENCODING)
+  except OSError:
+    pass
+
+  # the journal keeps only the end of a long line, so the list stops where it would no longer fit
+  shown: list[str] = []
+  for path in paths:
+    if len(json.dumps([ *shown, path[:_QUEUE_BLOCK_PATH_CHARS] ])) > _QUEUE_BLOCK_LIST_CHARS:
+      break
+    shown.append(path[:_QUEUE_BLOCK_PATH_CHARS])
+
+  # a cut list says how many paths are missing
+  if len(shown) < len(paths):
+    shown.append(f"... ({len(paths) - len(shown)} more)")
+  return _Token.PUMP_BLOCKED_LINE.format(
+    result[_Field.PUMP_BLOCKED], result[_Field.PUMP_BLOCKED_JOBS], json.dumps(shown),
+  )
 
 
 def _cmd_runtime_gc(argv: list[str]) -> int:
   """
   Sweep the repository's runtime garbage and print the summary as JSON.
 
+  Notes:
+    - Deletes runtime files and writes the deletion journal and the error ledger; with `--dry-run` it changes
+      nothing.
+    - Prints to standard output.
+    - Reads the environment and runs `git` to find the repository.
+
   Args:
     argv: Argument tail with the optional `--dry-run`.
 
   Returns:
     Process exit code 1 when any deletion failed or any journal record was lost, else 0.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from runtime_gc import sweep
@@ -2241,6 +2535,10 @@ def _cmd_doctor_tick(repo: Path) -> int:
   """
   Run one doctor tick and print its result as JSON.
 
+  Notes:
+    - May probe the remote and lift a halt, retire a finished doctor job and queue a new one.
+    - Prints to standard output.
+
   Args:
     repo: Repository root.
 
@@ -2257,11 +2555,17 @@ def _cmd_runtime(repo: Path) -> int:
   """
   Run the runtime daemon in the foreground for the repository.
 
+  Notes:
+    - Blocks until the daemon is terminated; the daemon runs routines, writes commits and may push them.
+
   Args:
     repo: Repository root.
 
   Returns:
     Process exit code 0 once the daemon exits.
+
+  Raises:
+    SystemExit: If the checkout may not run the daemon or its token cannot be resolved, at startup or later.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from runtime_daemon import run
@@ -2320,8 +2624,20 @@ def main() -> int:
     - An invocation handed over to the installed version is dispatched by that version and never handed over
       again.
 
+  Notes:
+    - Reads the command line and the environment, and runs `git` to find the repository.
+    - The subcommand does its own input, output and changes; `runtime-tick` also sets an environment variable.
+    - A stale cache-resident copy replaces its own process with the installed version.
+
   Returns:
     Process exit code of the subcommand, or 2 when the subcommand is missing or unknown.
+
+  Raises:
+    SystemExit: On an argument error of a subcommand, with exit code 2, or when the daemon refuses to run.
+    _PumpEnvironmentError: If `expert-pump-once` finds its settings, environment or queue unusable.
+    ValueError: If a subcommand meets a settings file that is not a valid JSON object.
+    OSError: If the installed version cannot be started, or a subcommand cannot read or write a file it needs.
+    RightsWriteError: If a routine's process runs a subcommand that changes a file that grants rights.
   """
 
   # Contract:
@@ -2369,4 +2685,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-  sys.exit(main())
+  # a refusal reaches the operator's log as one line, whichever verb met it, never as a traceback
+  try:
+    sys.exit(main())
+  except RightsWriteError as refusal:
+    print(refusal, file = sys.stderr)
+    sys.exit(1)

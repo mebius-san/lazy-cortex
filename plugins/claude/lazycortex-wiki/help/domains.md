@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Query a generated reference tree built from code's Domain(…) comments — one document, one section or one term at a time, never the whole tree."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How the domain tree stays current"
   request: "Flow diagram: code Domain(…)/Contract: comments feed domain-plan detection, which dispatches the domain-spec writer per changed group to write the group's folder note and the documents of its changed comments under docs/domains/<group folder>/, then orphan removal, anchor and link repair and the domains.md index rebuild; /lazy-wiki.domains reads that generated tree to answer group, document, section and term queries."
@@ -10,8 +10,9 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.domain-spec-writer
-source_sha: c9239508c2f1736fb4a12b1910ee77b2aa34a979
+source_sha: c0019cf48228ff75a060f0a3c496e042c34ae73f
 surface_sha: e0296848dd0975584f5ea2c37faab67885706f88f8da87c2f2167718b4dc460e
+code_sha: f3947018a67b618aac03d375ccf2472130d6050800dee1fe77ccdec311cfb9ac
 ---
 # Domain knowledge lookup
 
@@ -109,7 +110,7 @@ Source comments stay English regardless of the project's documentation language 
 - **A sync lists code files as unreadable** — the wiki reads code only through the enabled language plugins, and no enabled plugin answered for those files (none claims the extension, the plugin failed, or the file could not be opened). The documents of the groups those files name are held back, never deleted, and a forced rewrite aimed at such a group rewrites nothing of it. Enable the language plugin that claims the extension (for example `lazycortex-python` for `.py`, `lazycortex-js` for `.js`) or repair the file, then sync again.
 - **A comment has no document** — a sync reports it as untitled because it doesn't open with a `# # <title>` line; add the title line to the comment in the code and sync again.
 - **Documents vanished after a sync** — the report names them under the unlisted-group deletions: their group left the dictionary. Restore the group key and sync again to bring them back, or accept the removal and refile the code's comments under the new name with `/lazy-wiki.knowledge-sweep`.
-- **`/lazy-wiki.audit` reports a domain doc using an axis your project never declared** — a generated doc's `tags:` frontmatter carries a `wiki/<axis>/…` tag whose axis isn't in `wiki.tag_axes`. That's not fixed by re-running the sync; extend the axis vocabulary via `/lazy-wiki.configure vault`, or treat it as a typo and let the next regeneration replace the tag once the doc's coverage genuinely changes.
+- **`/lazy-wiki.audit` reports a domain doc using an axis your project never declared** — a generated doc's `tags:` frontmatter carries a `wiki/<axis>/…` tag whose axis isn't in `wiki.tag_axes`. Re-running the sync, with or without `--force`, doesn't fix it, because a regeneration carries the document's existing tags forward and only adds to them. If you mean to use the axis, register it via `/lazy-wiki.configure vault`. A mistyped axis is not replaced by a later regeneration either, even when the document's coverage changes.
 
 ## How the domain tree stays current
 

@@ -15,6 +15,7 @@ Canonical contract for jobs dispatched to `spec.coherence-checker` through lazyc
   "role":       "<free-form string transported from the expert's config>",
   "checked":    "<repo-relative path of the approved document>",
   "neighbours": ["<repo-relative path of an approved neighbour>", "..."],
+  "parts":      ["<repo-relative path of a part of the checked document>", "..."],
   "result":     [{"path": "result/conflicts.json", "description": "the conflicts found, [] when none"}]
 }
 ```
@@ -22,9 +23,11 @@ Canonical contract for jobs dispatched to `spec.coherence-checker` through lazyc
 Field notes:
 
 - `kind` — see `## Kind enum` below.
-- The consumer writes no `request` prose: the three fields `kind`, `checked` and `neighbours` are the whole payload, and this contract is the whole instruction.
+- The consumer writes no `request` prose: the fields `kind`, `checked`, `neighbours` and, for a document split into parts, `parts` are the whole payload, and this contract is the whole instruction.
 - `checked` — required string: the repo-relative path of the document whose approval triggered the job.
 - `neighbours` — required non-empty list of strings: the repo-relative paths of the approved documents the checked one is compared with — the wiki's neighbours of the document united with its product hierarchy — sorted, never containing `checked`. The list holds only the neighbours that fit the check's text budget of 150 KB (153600 bytes, the size of each neighbour's file on disk at dispatch) — filled with the wiki's neighbours first, then the level documents of the document's own product, then those of its parent and nested products, stopping at the first document that would exceed it — so it can be shorter than the full neighbour set; every document listed is read whole. The neighbours left out are not named to the expert; the consumer records their count itself. The expert reads each listed neighbour from the working tree at that path, as the file stands when the job runs; the job dir holds no copy of it. A document with no neighbours, or none that fits the budget, is never dispatched, and a check already queued for an earlier text of it is cancelled.
+- `parts` — optional, present only when `checked` is split into parts: the repo-relative paths of all its parts, sorted. They are the rest of the checked document; the expert reads each of them whole.
+- A neighbour split into parts is listed as its note. Beside the note stand only those of its parts that the wiki links with the checked document. The note's `# Parts` section says what the other parts hold; the expert opens one of them when the checked document touches what its line names.
 - Every document the expert names in its result is one of `checked` or `neighbours`, spelled exactly as here.
 
 ## Response shape (`response.json`)
@@ -65,7 +68,7 @@ The response envelope — `outcome`, `result`, `error` — belongs to the expert
 ]
 ```
 
-- `inner` — the document the entry stands for: `checked` or one of `neighbours`, spelled exactly as in the request.
+- `inner` — the document the entry stands for: `checked` or one of `neighbours`, spelled exactly as in the request. A contradiction found in a part is named by the part's document.
 - `with` — one or more documents of the job that contradict `inner` on this point, each `checked` or one of `neighbours`; never `inner` itself.
 - `essence` — one short sentence naming the contradiction, on one line, written in the effective language of the `checked` document: the expert resolves it itself with the `resolve-language` verb, as `lazy-spec.expert-signals-protocol.md` § Language describes, and never infers it from the documents' own text. `inner` and `with` stay the paths of the request, verbatim.
 - Only conflicts the checked document is a party to: `checked` is either `inner` or in `with` of every entry. A contradiction between two neighbours that the checked document takes no part in is not reported.

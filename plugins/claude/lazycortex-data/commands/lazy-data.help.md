@@ -30,7 +30,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 
 **Hook** (registered automatically):
 
-- `lazy-data.check-style` — after every `Edit` or `Write` of a file with one of the plugin's extensions, runs the `dcf` phase on that file and hands its findings back as context. It never blocks the edit, says nothing about a clean file and skips a path under `exclude` in `[data.dcf]` of `project.toml`.
+- `lazy-data.check-style` — after every `Edit` or `Write` of a file with one of the plugin's extensions, runs the `dcf` phase on that file and hands its findings back as context. It never blocks the edit, says nothing about a clean file and skips a file programs write and a path under `exclude` in `[data.dcf]` of `project.toml`.
 
 **Rules** (loaded automatically):
 

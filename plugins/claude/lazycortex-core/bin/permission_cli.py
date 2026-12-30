@@ -198,6 +198,7 @@ def ensure_permission_allow(settings_path: Path, pattern: str) -> str:
   Raises:
     json.JSONDecodeError: If the settings file exists but is not valid JSON.
     OSError: If the file or its parent directory cannot be written.
+    RightsWriteError: If a routine's process adds an entry to a settings file that grants rights.
   """
 
   # Contract:
@@ -384,6 +385,7 @@ def apply_permission_edit(path: Path, *, allow: Sequence[str] = (), ask: Sequenc
   Raises:
     json.JSONDecodeError: If the settings file exists but is not valid JSON.
     OSError: If the file or its parent directory cannot be written.
+    RightsWriteError: If a routine's process writes a settings file that grants rights.
   """
 
   # Contract:

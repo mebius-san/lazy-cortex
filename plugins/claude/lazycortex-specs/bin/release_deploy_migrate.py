@@ -67,6 +67,9 @@ _SCOPE_FLAG = "--scope"
 _LOCAL_SCOPE = "local"
 _CWD_FLAG = "--cwd"
 
+# The arguments that name each settings layer to the core verb: the tracked file, then the local overlay.
+LAYER_ARGS = ( ( _VERBATIM_FLAG, ), ( _SCOPE_FLAG, _LOCAL_SCOPE ) )
+
 _MD_SUFFIX = ".md"
 _ENCODING = "utf-8"
 
@@ -169,9 +172,9 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   # each layer's products section goes back to its own layer through the core verb only when it changed, both
   # layers before any note is touched
   if settings_dropped:
-    _write_settings(settings_root, _VERBATIM_FLAG, payload = json.dumps(products))
+    write_products(settings_root, _VERBATIM_FLAG, payload = json.dumps(products))
   if local_dropped:
-    _write_settings(settings_root, _SCOPE_FLAG, _LOCAL_SCOPE, payload = json.dumps(local_products))
+    write_products(settings_root, _SCOPE_FLAG, _LOCAL_SCOPE, payload = json.dumps(local_products))
 
   # then every changed note
   for note, text in rewrites:
@@ -275,7 +278,7 @@ def _is_release_note(fm_values: dict) -> bool:
       and isinstance(kind, str) and kind.strip() == ReleaseKey.ASSET_TYPE
 
 
-def _write_settings(settings_root: Path, *args: str, payload: str) -> None:
+def write_products(settings_root: Path, *args: str, payload: str) -> None:
   """
   Write the products section of one settings layer through the core `settings-set` verb.
 

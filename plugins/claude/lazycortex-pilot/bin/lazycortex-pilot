@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+
+"""
+Command-line entry point of the lazycortex-pilot plugin.
+
+Routes each subcommand named on the command line to its sibling module and passes that module's exit code back.
+Run without arguments or with `-h` / `--help` to print the subcommand list.
+"""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from pathlib import Path
+
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+  from collections.abc import Callable
+
+
+_BIN = Path(__file__).resolve().parent
+if str(_BIN) not in sys.path:
+  sys.path.insert(0, str(_BIN))
+
+# The module of the refusals this entry answers for itself.
+_PATHS_MODULE = "pilot_paths"
+_EXIT_REFUSED = 2
+
+# The subcommands, each with the sibling module and the entry function it routes to; a new verb is one more line here
+# and one in the usage text.
+_ROUTES: dict[str, tuple[str, str]] = {
+    "open-request": ( "pilot_open", "main" ),
+    "apply-request": ( "pilot_apply", "main" ),
+    "request-attachments": ( "pilot_attachments", "main" ),
+    "list-requests": ( "pilot_attachments", "main_list" ),
+    "routing-fold": ( "pilot_routing", "main" ),
+    "linked-documents": ( "pilot_linked", "main" ),
+    "upstream-tick": ( "pilot_upstream", "main" ),
+    "upstream-doctor": ( "pilot_upstream_doctor", "main" ),
+    "migrate-from-specs": ( "pilot_migrate", "main" ),
+    "folder-plan": ( "pilot_folder", "main_plan" ),
+    "folder-finish": ( "pilot_folder", "main_finish" ),
+}
+
+# waiver: usage string -- help text printed to stderr; not a domain constant
+_USAGE = """usage: lazycortex-pilot <subcommand> [args...]
+
+subcommands:
+  open-request <file> [--author-name N] [--author-email E] [--no-commit]
+      Put a request file under review
+  apply-request <file> [--author-name N] [--author-email E]
+      Carry out a finished request's decision and archive it
+  request-attachments <doc>
+      Name the attachments of the requests a document grew from
+  list-requests [--cwd DIR]
+      List the requests and the problems of their folders
+  routing-fold <note> [--section-out FILE]
+      Fold the ticked routing answers into the decision
+  linked-documents [--cwd DIR]
+      List the documents whose links follow a catalog move
+  upstream-tick [--cwd DIR]
+      Fetch the configured upstream sources and advance their units
+  upstream-doctor [--cwd DIR] [--apply]
+      Report what is wrong with the upstream mirror; with --apply release units whose request is gone
+  migrate-from-specs [--check] [--cwd DIR]
+      Move requests, the upstream mirror and their settings here from lazycortex-specs
+  folder-plan [--cwd DIR]
+      Name the notes of the operator folder an install has to create
+  folder-finish [--cwd DIR]
+      Record the first install as finished once every note it needs is there
+"""
+
+
+def resolve_entry(sub: str) -> Callable[[list[str]], int] | None:
+  """
+  Find the entry function a subcommand routes to, loading its sibling module.
+
+  Guarantees:
+    - Only the sibling module of the subcommand asked for is loaded, so a module that cannot load leaves the entry
+      itself and every other subcommand working.
+
+  Args:
+    sub: The subcommand name.
+
+  Returns:
+    The entry function, which takes the subcommand's own arguments and returns its exit code; None when no
+    subcommand carries the name.
+
+  Raises:
+    ImportError: When the routed sibling module cannot be loaded.
+    AttributeError: When the routed sibling module has no entry function of the routed name.
+  """
+
+  # Contract:
+  # A sibling module MUST load only when its own subcommand is resolved, never when the entry loads or another
+  # subcommand runs, so one module that cannot load never takes the whole entry down.
+
+  route = _ROUTES.get(sub)
+
+  # guard: a name no subcommand carries routes nowhere
+  if route is None:
+    return None
+
+  # the sibling module loads only now, when its own subcommand runs
+  module_name, entry = route
+  # waiver: the annotated local is what types the entry function; `getattr` alone would hand the caller `Any`
+  handler: Callable[[list[str]], int] = getattr(importlib.import_module(module_name), entry)
+  return handler
+
+
+def main(argv: list[str]) -> int:
+  """
+  Dispatch a lazycortex-pilot subcommand from the CLI argument list.
+
+  Guarantees:
+    - A subcommand that resolves the spec content-root under a refused `spec.vault_root` ends with exit 2 and the
+      refusal's message on stderr, never with a traceback and never with a result computed from a default.
+    - A refusal of the content root or of the settings file that propagates out of the routed subcommand to `main`
+      ends the same way: exit 2, the message naming the file on stderr, no traceback, and no result computed from
+      a default. A subcommand that answers for itself keeps its own exit code, passed back unchanged.
+
+  Args:
+    argv: Argument list (typically `sys.argv[1:]`).
+
+  Returns:
+    `0` for `-h` / `--help`; `2` for no arguments, an unknown subcommand, or a refusal of the content root or of
+    the settings file that propagates out of the routed subcommand to `main`; otherwise the routed subcommand's
+    own exit code, unchanged, including the code of a subcommand that answers for broken settings itself.
+  """
+
+  # Contract:
+  # A subcommand that resolves the spec content-root under a refused `spec.vault_root` ends with exit 2 and
+  # the refusal's message on stderr, never with a traceback and never with a result computed from a default.
+  # A refusal of the content root or of the settings file that propagates out of the routed subcommand to `main`
+  # ends the same way: exit 2, the message naming the file on stderr, no traceback, and no result computed from
+  # a default. A subcommand that answers for itself keeps its own exit code, passed back unchanged.
+
+  if not argv or argv[0] in ("-h", "--help"):
+    sys.stderr.write(_USAGE)
+    return 0 if argv else 2
+  sub, *rest = argv
+  handler = resolve_entry(sub)
+
+  # guard: a name no subcommand carries is refused on stderr with exit 2
+  if handler is None:
+    sys.stderr.write(f"unknown subcommand: {sub}\n")
+    return 2
+
+  # the routed subcommand's own exit code passes back unchanged, unless it refused the vault root; the
+  # refusal's class is looked up only once an exception is in flight, so the entry still loads no sibling early
+  try:
+    return handler(rest)
+  except importlib.import_module(_PATHS_MODULE).VaultRootError as exc:
+    sys.stderr.write(f"{exc}\n")
+    return _EXIT_REFUSED
+  # settings that cannot be read as a JSON object refuse the subcommand the same way, the file named
+  except importlib.import_module(_PATHS_MODULE).SettingsError as exc:
+    sys.stderr.write(f"{exc}\n")
+    return _EXIT_REFUSED
+
+
+if __name__ == "__main__":
+  sys.exit(main(sys.argv[1:]))

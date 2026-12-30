@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -20,11 +21,14 @@ from pathlib import Path
 # waiver: bare-name sibling imports (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import process_table  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from job_response import is_job_bundle  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
+  EnvVar,
   JOBS_BASE, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
   JobArtifact, JobConfigKey, JobFile, JobMarker, JobRequestKey, StateKey, WorkspaceMode,
 )
@@ -89,6 +93,23 @@ def read_barred_identity(jdir: Path) -> tuple[str, str] | None:
   if (cfg := _read_config(jdir)) is None or cfg.get(JobConfigKey.CAN_COMMIT_IN_REPO, False):
     return None
   return _read_identity(jdir, cfg)
+
+
+def runs_in_own_worktree(jdir: Path, cfg: dict | None = None) -> bool:
+  """
+  Report whether a job runs in a branch worktree of its own rather than on the shared checkout.
+
+  Args:
+    jdir: Job bundle directory whose `config.json` and `request.json` are read.
+    cfg: The job's config when the caller has read it already.
+
+  Returns:
+    True for a branch job whose request names its branch; False otherwise, an unreadable config included.
+  """
+  config = cfg if cfg is not None else _read_config(jdir)
+  return (
+    config is not None and config.get(JobConfigKey.WORKSPACE) == WorkspaceMode.BRANCH and _has_payload_branch(jdir)
+  )
 
 
 def judge(repo: Path, jdir: Path) -> tuple[list[str], str | None] | None:
@@ -413,37 +434,80 @@ def is_tainted(jdir: Path) -> bool:
 
 def find_spawn_pids(jdir: Path) -> list[int] | None:
   """
-  List the processes, other than this one, whose command line names a job directory.
+  List the running processes of a job: those that name its directory, and everything below them.
+
+  A process belongs to the job when its command line names the job directory, when its environment carries that
+  directory in `LAZYCORTEX_JOB_DIR`, or when it descends from such a process.
+
+  Guarantees:
+    - Every process that names the job directory or carries it in `LAZYCORTEX_JOB_DIR`, where the host discloses
+      the command line and the environment, or that descends from such a process is listed; a member of this
+      process's own group is listed only when its command line names the directory.
+    - This process is never listed.
+    - A process of a job whose id merely starts with this job's id is never listed for that naming.
+    - A process table that cannot be read is reported as None, never as an empty list.
+
+  Notes:
+    - This process is never listed. The other members of its process group are listed only when their own command
+      line names the job directory.
+    - The host does not disclose the environment of a macOS system binary, so such a process is found by its command
+      line or its descent alone. Another user's process discloses no command line on macOS either, so it is found by
+      its descent alone; this process may not stop it in any case.
+    - A process that exited and only waits to be reaped is not listed.
 
   Args:
-    jdir: Absolute job directory the spawn's command line carries.
+    jdir: Absolute job directory the job's processes carry.
 
   Returns:
     The process ids; None when the process table cannot be read.
   """
-  # guard: without `ps` no spawn can be found
-  try:
-    listing = subprocess.run(
-      [ "ps", "-ax", "-o", "pid=,command=" ],
-      capture_output = True, text = True, check = False, encoding = "utf-8",
-      # waiver: stdlib decode-error mode, not a domain constant
-      errors = "replace",
-    )
-  except OSError:
+
+  # Contract:
+  # Every process that names the job directory or carries it in `LAZYCORTEX_JOB_DIR`, where the host discloses the
+  # command line and the environment, or that descends from such a process MUST be listed. A member of this
+  # process's own group is listed only when its command line names the directory.
+
+  # Contract:
+  # This process is NEVER listed.
+
+  # Contract:
+  # A process of a job whose id merely starts with this job's id is NEVER listed for that naming.
+
+  # Contract:
+  # A process table that cannot be read MUST be reported as None and NEVER as an empty list: a caller takes
+  # None to mean the job may still be running.
+
+  # Domain(runtime.job-execution):
+  # # A job owns every process it started
+  # An expert session starts programs of its own, some in sessions apart from it, and the death of the session
+  # leaves them running. A process counts as the job's when it names the job's folder, when it was started with the
+  # job's mark in its environment, or when it descends from such a process. The mark is what identifies a process
+  # whose parent is already gone. When the runtime tears a job down, all of these are stopped, so that nothing
+  # keeps writing on the job's behalf. The reach ends where the host stops telling: a process that names no job
+  # folder, has lost its parent and does not disclose its environment cannot be recognised.
+
+  # guard: without a process table no spawn can be found
+  if (processes := process_table.read_processes()) is None:
     return None
 
-  # guard: a table `ps` could not print is no account of the processes
-  if listing.returncode != 0:
-    return None
+  # a longer id that merely starts with this job's id names another job
+  named = re.compile(re.escape(str(jdir)) + r"(?![\w-]|\.\w)")
+  own_group = os.getpgid(0)
+  mark = f"{EnvVar.JOB_DIR}={jdir}"
+  found = { row.pid for row in processes if named.search(" ".join(row.arguments)) and row.pid != os.getpid() }
+  found |= { row.pid for row in processes if mark in row.environment and row.group != own_group }
 
-  # every process naming the job dir on its command line is one of its spawns, never this process itself
-  needle = str(jdir)
-  pids: list[int] = []
-  for line in listing.stdout.splitlines():
-    pid_text, _, command = line.strip().partition(" ")
-    if pid_text.isdigit() and needle in command and int(pid_text) != os.getpid():
-      pids.append(int(pid_text))
-  return pids
+  # everything below a process of the job is the job's too, except this process and its own group
+  children: dict[int, list[int]] = {}
+  for row in processes:
+    if row.group != own_group:
+      children.setdefault(row.parent, []).append(row.pid)
+  pending = list(found)
+  while pending:
+    below = [ pid for pid in children.get(pending.pop(), []) if pid not in found ]
+    found.update(below)
+    pending.extend(below)
+  return sorted(found)
 
 
 def note_claim_overlaps(repo: Path, jdir: Path) -> None:
@@ -564,7 +628,7 @@ def _read_config(jdir: Path) -> dict | None:
   """
   try:
     cfg = json.loads((jdir / JobFile.CONFIG).read_text(encoding = "utf-8"))
-  except (OSError, json.JSONDecodeError):
+  except (OSError, ValueError):
     return None
   return cfg if isinstance(cfg, dict) else None
 
@@ -585,8 +649,8 @@ def _read_identity(jdir: Path, cfg: dict | None = None) -> tuple[str, str] | Non
   if (cfg := cfg if cfg is not None else _read_config(jdir)) is None:
     return None
 
-  # guard: a branch job with a payload branch runs in its own worktree, away from the shared checkout
-  if cfg.get(JobConfigKey.WORKSPACE) == WorkspaceMode.BRANCH and _has_payload_branch(jdir):
+  # guard: a job in its own worktree commits away from the shared checkout
+  if runs_in_own_worktree(jdir, cfg):
     return None
 
   # the identity the pump exports into the spawn's environment
@@ -909,7 +973,7 @@ def _has_payload_branch(jdir: Path) -> bool:
   """
   try:
     request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
-  except (OSError, json.JSONDecodeError):
+  except (OSError, ValueError):
     return False
   return isinstance(request, dict) and bool(request.get(JobRequestKey.BRANCH))
 

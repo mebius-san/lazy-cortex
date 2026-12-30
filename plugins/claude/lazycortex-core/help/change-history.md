@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Run-log housekeeping and change-history access — clean up orphaned log directories and ask "why was X changed?" across every source at once.
-last_regen: 2026-12-20
+summary: "Run-log housekeeping and change-history access — clean up orphaned log directories and ask \"why was X changed?\" across every source at once."
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How the members fit together"
   request: "Architecture diagram showing the groups of members in the change-history block: (1) lazy-log.clean prunes the .logs/claude/ tree; (2) lazy-log.recall, lazy-log.timeline, and lazy-log.summary read from run logs + git log to answer history queries, and recall and summary also read memory; (3) lazy-log.bullets reads git commits to draft a release block."
@@ -13,6 +13,7 @@ source_skills:
   - lazy-log.bullets
 source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
 surface_sha: 0eae7d3e56bbedb9e11624d6c2d171de27ee4eab61b6b5348d9c4007a8e5a4a3
+code_sha: e98c91320adac9d4ca3fefcef9f9386647f5a56576e0e0b3c99e6c5402d9fe64
 ---
 # Change history and run-log housekeeping
 
@@ -20,7 +21,7 @@ Every commit your project lands is recorded, and every skill or agent that opts 
 
 ## What's in this block
 
-**`lazy-log.clean`** is the interactive log-tree janitor. It resolves the live set of canonical skill, agent, and command names from your vault (and which of them still opt into logging), then classifies every subdirectory of `.logs/claude/` into buckets: canonical, unlogged (a live artifact that no longer opts into logging, so its folder is leftover residue), rename-candidate (fuzzy-matched against a known name), pattern-clustered orphan (anonymous `task-N` or `subagent-task-N` folders), and unknown. It walks the buckets one at a time and asks you what to do, one question per folder or cluster: canonical folders whose newest log is more than 30 days old can be kept or deleted; rename candidates can be merged into the canonical name, deleted, or left; pattern clusters can be deleted or left all at once, or decided folder by folder; unlogged folders can be deleted, left, or all deleted at once; unknown folders can be deleted or left. Each prompt shows how many logs the folder holds, the date range, and a preview of what the logs recorded. Every choice is applied in one final pass, merges first and deletions after, and the run ends with a per-step report and a summary table of how many folders each bucket had, kept, merged, and deleted.
+**`lazy-log.clean`** is the interactive log-tree janitor. It resolves the live set of skill, agent, and command names (from your project, your installed plugins, and your user-level `~/.claude/`) and which of them still opt into logging, then classifies every subdirectory of `.logs/claude/` into buckets: canonical, unlogged (a live artifact that no longer opts into logging, so its folder is leftover residue), rename-candidate (at least 80 percent similar to a known name), pattern-clustered orphan (leftovers of dispatched task and plan runs, such as `task-N`, `subagent-task-N`, or `plan-execute` folders), and unknown. It walks the buckets one at a time and asks you what to do, one question per folder or cluster: canonical folders whose newest log is more than 30 days old can be kept or deleted; rename candidates can be merged into the canonical name, deleted, or left; pattern clusters can be deleted or left all at once, or decided folder by folder; unlogged folders can be deleted, left, or all deleted at once; unknown folders can be deleted or left. Each prompt shows how many logs are at stake and their date range, and the rename, unlogged, and unknown prompts also preview what the logs recorded. Every choice is applied in one final pass, merges first and deletions after, and the run ends with a per-step report and a summary table of how many folders each bucket had, kept, merged, and deleted.
 
 **`lazy-log.recall`** answers point-in-time questions: "why was X changed?" or "when did we touch Y?". You give it a natural-language query; it decomposes the query into keywords (including plural and singular variants and obvious synonyms), searches run logs, git log (both message and diff-content search), and project memory, ranks matches by source quality (a keyword hit in a run log's actions or result outranks a commit message, which outranks a diff-only hit, which outranks a memory note), deduplicates by commit SHA so one change corroborated by several sources appears once, and returns roughly the top ten as a table you can jump from with `git show <sha>`. It is read-only, and when your query is ambiguous it shows both interpretations rather than guessing.
 
@@ -46,17 +47,17 @@ On the query side, the three search agents draw on run logs and git log — `laz
 
 All three return git SHAs so you can `git show <sha>` to inspect the exact change. `lazy-log.recall` broadens its search automatically by including plural and singular variants and obvious synonyms; narrow it by passing more specific keywords in a follow-up prompt.
 
-`lazy-log.recall`, `lazy-log.timeline`, and `lazy-log.summary` all write their whole answer in the project's configured language, resolved before the first line of output is produced. Only quoted source material stays as-is: commit subjects, file paths, SHAs, identifiers, and section names.
+`lazy-log.recall`, `lazy-log.timeline`, and `lazy-log.summary` all write their whole answer in the project's configured language (English when none is set), resolved before the first line of output is produced. Only quoted source material stays as-is: commit subjects, file paths, SHAs, identifiers, and section names.
 
-`lazy-log.bullets` sits outside the normal query flow. It is dispatched by the publish pipeline when drafting a release and needs the git commit range for one plugin translated into what a user installing the plugin would actually care about. Internal chore commits are filtered out automatically; what surfaces is a ready-to-paste release block. If every commit in the range is filtered out, it re-reads the per-plugin diffs once before declaring "no user-visible changes", since an empty block tells readers nothing changed for them. It never edits `CHANGELOG.public.md` or commits anything; prepending the block is the caller's job.
+`lazy-log.bullets` sits outside the normal query flow. You or a release-drafting flow dispatch it when preparing a release, and it takes the git commit range for one plugin and translates it into what a user installing the plugin would actually care about. Internal chore commits are filtered out automatically; what surfaces is a ready-to-paste release block, with breaking changes led by **Breaking:**. If every commit in the range is filtered out, it re-reads the per-plugin diffs once before declaring "no user-visible changes", since an empty block tells readers nothing changed for them. It never edits `CHANGELOG.public.md` or commits anything; prepending the block is the caller's job.
 
 ## Common adjustments
 
 - Run logs exist only for artifacts whose frontmatter declares `logging: true`; a skill you expect to see under `.logs/claude/` and do not has simply not opted in — see the `lazy-log.logging` rule.
-- `/lazy-log.clean` holds all merges and deletions until you have answered every prompt; if you change your mind mid-run, abort and re-run — no changes land until the final apply step. A merge or delete the final step cannot carry out (an invalid name, a folder that has vanished, a file already present in the merge target) is reported by name and left on disk.
+- `/lazy-log.clean` holds all merges and deletions until you have answered every prompt; if you change your mind mid-run, abort and re-run — no changes land until the final apply step. A merge or delete the final step cannot carry out (an invalid name, a folder that has vanished, a file already present in the merge target) is reported by name and left on disk. A merge moves only the `.md` log files, so a source folder that holds anything else stays in place.
 - If `.logs/claude/` does not exist yet, `/lazy-log.clean` reports every step as absent; run any logging skill once to create it.
 - If `/lazy-log.clean` stops at its first step with a "failed" reason, it could not resolve the live skill, agent, and command names (for example Python is missing or the plugin is not set up). It aborts rather than guess, because without that name set every folder would look orphaned; re-run `/lazy-core.install`, then retry.
-- `lazy-log.bullets` expects coordinate-style input (`plugin`, `plugin_dir`, `range`, `new_version`, `date`) and is typically dispatched by the publish pipeline rather than invoked directly. If a field is missing or malformed it stops with a one-line `invalid input` error naming the field, and if the range holds no commits for the plugin it renders a block saying so.
+- `lazy-log.bullets` expects coordinate-style input (`plugin`, `plugin_dir`, `range`, `new_version`, `date`) whether you dispatch it directly or a release-drafting flow does. If a field is missing or malformed it stops with a one-line `invalid input` error naming the field, and if the range holds no commits for the plugin it renders a block saying so.
 - The query agents answer in the project's language but do not guess intent: when a `lazy-log.recall` query is ambiguous, both readings are shown, and an empty result comes back with suggested alternate phrasings.
 
 ## Where this fits

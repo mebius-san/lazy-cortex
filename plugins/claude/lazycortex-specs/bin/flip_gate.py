@@ -50,6 +50,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -1250,14 +1253,14 @@ def _run_outcome_text(asset_dir: Path, gate: str, value: bool) -> tuple[Path, st
   # A release's test report states whether its last run passed. The tester states it when it records the run, so a
   # red run shows before anyone reviews the report. Whenever the tests-passing checkpoint is moved, forward or back,
   # the report is made to say what the checkpoint says, over the tester's word: the colour of the report then agrees
-  # with the checkpoint that decides whether the release may be published.
+  # with the checkpoint that decides whether the release may be closed.
 
   # guard: only the tests-passing gate speaks for a test run
   if gate != Gate.TESTS_PASSING:
     return None
 
   # guard: a release that was never tested has no report to mark
-  report = asset_dir / SiblingDoc.TEST_REPORT
+  report = doc_paths.locate(asset_dir, SiblingDoc.TEST_REPORT)
   if not report.is_file():
     return None
 
@@ -1552,7 +1555,7 @@ def _commit_halt(
 
 def halt_asset_text(
     fm_text: str, body: str, reason: str, *, lang: str,
-    today: str | None = None,
+    today: str | None = None, line: str | None = None,
 ) -> tuple[str, str, bool]:
   """
   Text transform for halting an asset: no file I/O of its own, no commit.
@@ -1561,9 +1564,8 @@ def halt_asset_text(
   <reason>` callout to `# Gates`, and appends one `# History` line recording the halt.
   Idempotent: an asset already halted with this exact failure callout present returns its
   inputs unchanged. Split out from `halt_asset` so a caller that already owns a single
-  write/commit for a larger mutation (e.g. `gate_tick`'s DEAD branch, which also appends its
-  own `# History` line in the same folder-note write) can fold the halt into it instead of
-  triggering a second, separate commit.
+  write/commit for a larger mutation (e.g. `gate_tick`'s DEAD branch) can fold the halt into it
+  instead of triggering a second, separate commit.
 
   Guarantees:
     - When the asset is already halted with this exact failure reason recorded, the call is a
@@ -1575,6 +1577,8 @@ def halt_asset_text(
     reason: Human-readable clause naming what went wrong (see `HaltReason` in `spec_keys.py`).
     lang: The note's authoring language for the callout and the History line.
     today: Optional ISO date pinned as the History line's day group.
+    line: The History line to record when the reason names what the operator's journal does not carry, such
+      as a job's id; the callout keeps the reason. Without it the line is worded from the reason.
 
   Returns:
     `(fm_text, body, changed)` — the updated frontmatter and body text, and whether anything
@@ -1609,7 +1613,7 @@ def halt_asset_text(
   body = append_under_heading(body, Section.GATES, callout)
 
   # the localized narrative line, in the note's authoring language, placed by the shared verb
-  halted_tail = note_explainers.history_line_for_lang(lang, HistoryEvent.HALTED, reason = reason)
+  halted_tail = line or note_explainers.history_line_for_lang(lang, HistoryEvent.HALTED, reason = reason)
   body = history_journal.append(body, halted_tail, effective_today(today))
   return fm_text, body, True
 

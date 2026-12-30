@@ -28,6 +28,9 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
 import attachment_folders  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
 import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -167,9 +170,10 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
 
   # Domain(spec.repair):
   # # Pictures that landed beside the documents move into their owner's folder
-  # An attachment an earlier version landed flat beside the asset's documents moves into the attachment folder of the
-  # document that shows it, a test report's into the folder of the build whose entry shows it. Every link to it
-  # follows, so each document keeps showing the same file. A file no document claims is left for the operator.
+  # An attachment an earlier version landed flat beside the asset's documents moves into the folder named after the
+  # document that shows it, which is that document's own folder once the document has moved in, a test report's into
+  # the folder of the build whose entry shows it. Every link to it follows, so each document keeps showing the same
+  # file. A file no document claims is left for the operator.
 
   # the settings root the result's paths are relative to, and the empty result
   settings_root = spec_paths.require_settings_root(repo)
@@ -181,8 +185,9 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
     folder = Path(dirpath)
     docs = { folder / name: _read(folder / name) for name in sorted(filenames) if name.endswith(_MD_SUFFIX) }
 
-    # guard: a folder with no document has no owner for anything in it
-    if not docs:
+    # guard: a folder with no document has no owner for anything in it, and a document's own folder is already the
+    # right place of everything it holds
+    if not docs or doc_paths.is_document_folder(folder):
       continue
 
     # each flat non-markdown file, placed by the document that claims it

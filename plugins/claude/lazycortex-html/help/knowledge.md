@@ -7,14 +7,15 @@ diagram_spec:
 source_skills:
   - lazycortex-html
   - html_blocks.py
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
 surface_sha: 75722c23877ff9d38619195405c2725e119203bbf28f1366e5e44b3ee8b1e07b
+code_sha: c5a13c9929f089ae86dd8f89fbd03481907eeb035e0fb9b9fba672d54ebbb256
 ---
 
 # Knowledge
 
-Some of what a page or stylesheet means cannot be seen in its tags: a rule of the product a screen implements, or a promise that a test or a script builds on. You record that knowledge in a comment above the markup it describes, as a `Domain(<group>):` block or a `Contract:` block. This block of the plugin is what lets the rest of LazyCortex find those comments. The plugin acts as the language provider for HTML and CSS: it reads your markup, collects the knowledge blocks, and ties each one to the element, template block or CSS rule it describes. The wiki's domain tooling then treats a template the same way it treats a Python file, without parsing markup itself.
+Some of what a page or stylesheet means cannot be seen in its tags: a rule of the product a screen implements, or a promise that a test or a script builds on. You record that knowledge in a comment above the markup it describes, as a `Domain(<group>):` block or a `Contract:` block. This block of the plugin is what lets the rest of LazyCortex find those comments. The plugin acts as the language provider for HTML and CSS: it reads your markup, collects the knowledge blocks, and ties each one to the element, template block, macro or CSS rule it describes. The wiki's domain tooling then treats a template the same way it treats a Python file, without parsing markup itself.
 
 You do not run this block by hand in everyday work. It runs when a consumer such as the wiki's domain tooling asks the plugin about a set of files.
 
@@ -34,13 +35,23 @@ A block starts at a comment line that matches one of the requested marker header
 - A blank line between two comments separates two runs. This matches the canon's rule that a knowledge block is set apart from other comments by a blank line.
 - Comment lines that no header opened belong to no block and are not reported.
 
-A line counts as a comment line only when it holds nothing but comment text and whitespace. A comment sharing a line with markup is not read as a block line.
+A line counts as a comment line only when it holds nothing but comment text and whitespace. A line that a comment shares with markup or CSS is therefore not read as a block line. In a comment that runs over several lines, the other lines are still read.
+
+### What a block describes
+
+Where you put the comment decides which markup the block is tied to:
+
+- Inside a named `{% block %}` or a `{% macro %}`, the block describes that whole construct, wherever in it the comment sits. When they nest, the innermost one counts.
+- Outside them, it describes the next construct at the same level of nesting, such as an element, a template statement, a CSS rule or a style declaration.
+- When nothing follows at that level, it describes the construct that holds it, and at the top level of the file, the whole file.
+
+A block that spans several comments is placed by its last one.
 
 ### What each block carries
 
 For every block the answer gives the marker it matched, the line of its header, the text of its lines, and two facts about the construct the block describes:
 
-- **The symbol.** For a template, this is the dotted name built from the named template blocks around the comment, so a block that sits inside a named `{% block %}` is tied to that block. The symbol is empty for a stylesheet, for a comment outside every named block, and for a file that cannot be parsed.
+- **The symbol.** For a template, this is the dotted name built from the named `{% block %}` blocks and `{% macro %}` macros around the comment, outermost first. A comment inside a macro therefore has a symbol even when no `{% block %}` surrounds it. The symbol is empty for a stylesheet, for a comment outside every named block and macro, and for a file that cannot be parsed.
 - **The owner digest.** A hash of the construct the block describes. The wiki's tooling uses it to notice when the described markup changed while the comment stayed as it was. The digest ignores re-indentation outside text that keeps its whitespace, comment edits, a change of line position, and edits outside the described construct. It changes when a tag, an attribute, a text, a template construct or a style declaration inside the construct changes. For a file that cannot be parsed, the digest covers the whole text.
 
 ### What happens to a file the reader cannot fully handle
@@ -58,11 +69,11 @@ Only a request that cannot be answered as a whole fails: input that is not JSON,
 
 You meet this block through its effects. After you write `Domain(…):` blocks next to your templates, with the `lazy-html.domain-writer` agent, the wiki's domain tooling can pick them up and publish them alongside the knowledge written in code. A `Contract:` block written with the `lazy-html.contract-writer` agent is read the same way. Both agents are described in the `agents` block, and the comment rules they follow are described in the `discipline` block.
 
-To make a block readable by this provider, follow the comment canon: put it in the comment syntax the file takes, set it apart with a blank line, and place it directly above the element, template block or CSS rule it describes. A block that breaks these rules can still be found by its header, but it may be tied to the wrong construct. The `hcf` phase of `chk-html` reports misplaced comments.
+To make a block readable by this provider, follow the comment canon: put it in the comment syntax the file takes, keep it on lines of its own, and set it apart with a blank line. Place it above the element, template block or CSS rule it describes, or inside the named block or macro it describes. A block in the wrong place is still found by its header, but it is tied to the wrong construct. The `hcf` phase of `chk-html` reports misplaced comments.
 
 ## Where this fits
 
-The `discipline` block defines the knowledge-block syntax and the group names that `Domain(…):` blocks use. The `agents` block writes the blocks. This block is the reader at the other end: it is what makes those comments usable outside the file they live in. If a block you wrote never shows up in the domain tooling, check first that its header line is spelled as the canon requires and that a blank line separates it from the comments around it.
+The `discipline` block defines the knowledge-block syntax and the group names that `Domain(…):` blocks use. The `agents` block writes the blocks. This block is the reader at the other end: it is what makes those comments usable outside the file they live in. If a block you wrote never shows up in the domain tooling, check first that its header line is spelled as the canon requires and that no markup or CSS shares that line.
 
 ## How a markup file is read
 

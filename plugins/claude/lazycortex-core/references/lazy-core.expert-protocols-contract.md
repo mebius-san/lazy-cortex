@@ -46,6 +46,7 @@ Every job under `.experts/.jobs/<expert-name>/<job-id>/` follows this structure:
 ├── READY            # consumer-written marker — pump picks up only after this exists
 ├── source/...       # dispatcher-written inline content (`source_inline`) and the pump-written output of computed `source` links only; may be absent
 ├── context/...      # dispatcher-written inline content (`context_inline`), the pump's `base-merge.json` and the pump-written output of computed `context` links only; may be absent
+├── guidelines/...   # dispatcher-written pieces of the payload's `guidelines` files and their list `index.md`; absent when the job has none
 ├── result/...       # expert-written output files; layout is protocol's choice; may be absent
 ├── PID              # pump-written while expert subprocess is running
 ├── response.json    # expert-written
@@ -64,6 +65,7 @@ File-role summary:
 | `READY` | dispatcher | signals job is ready for pickup |
 | `source/` | dispatcher, pump | inline input content only (`source_inline`), written at dispatch, plus the output of a computed `source` link, written at claim; declared files are never copied here — the expert reads them in place by the paths of the `source` links |
 | `context/` | dispatcher, pump | inline reference content only (`context_inline`), written at dispatch, plus the pump's own `base-merge.json` and the output of a computed `context` link, written at claim; declared files are never copied here — the expert reads them in place by the paths of the `context` links |
+| `guidelines/` | dispatcher | the pieces `dispatch-job` cuts the payload's `guidelines` files into, one directory per file, and `index.md`, the list that names the case and the path of each piece (`lazy-core.guidelines-contract.md` § 4) |
 | `result/` | expert | output files the expert writes |
 | `PID` | pump | process-id while expert is running; cleared on exit |
 | `response.json` | expert | outcome + optional result file-list |
@@ -74,13 +76,14 @@ File-role summary:
 
 **Inputs are read in place.** A `source` / `context` manifest entry is a repo-relative path the expert reads in place from its working directory; the pump checks it exists at claim and copies nothing. `source/` and `context/` hold inline content and the output of computed links only. The dispatcher declares repo-relative paths; nothing is copied while the job is being queued or when it is claimed. The pump checks every declared entry that carries no `command` when it **claims** the job, after any linked worktree for that job exists: an entry that is not a string, that resolves outside the work tree, or that does not exist and is not marked `optional` fails the job with an `outcome: error` of category `logical` — none of these can resolve itself on a retry. A missing path that a commit reachable from `HEAD` removed is no fault: a `source` path cancels the job, because the document it was dispatched over is gone, and a `context` path is left out and the job runs. The claim head the pump records is the commit the inputs were checked against; the expert reads each input delivered by name at that commit or after it, as it stands when the expert reads it. The prompt lists each entry delivered by name as `- source input:       <rel>` / `- context input:      <rel>`, relative to the expert's working directory. The `source_inline` / `context_inline` pair is dispatcher-written at dispatch time, for content that exists in no file.
 
-**Links.** The runtime records the job's protocols and its `source` / `context` manifests in `request.json` under the reserved key `_inputs`, one entry per link, in this order: protocols, source, context.
+**Links.** The runtime records the job's protocols and its `source` / `context` manifests in `request.json` under the reserved key `_inputs`, one entry per link, in this order: protocols, source, context, guidelines.
 
 | Entry | Keys |
 |---|---|
 | protocol | `kind: "protocol"`, `ref` — the protocol reference; `dispatch-job` writes no mark on it |
 | source / context file | `kind: "source"` or `"context"`, `path` — repo-relative; `embed: true` and `optional: true` only when the dispatcher marked the entry |
 | computed source / context | `kind`, `path` — `source/<filename>` or `context/<filename>` inside the job dir, `command` — a `[<plugin>, *args]` vector |
+| guidelines list | `kind: "guidelines"`, `path: "guidelines/index.md"` inside the job dir, `embed: true`, `inline: true` — written by `dispatch-job` when it cut at least one file of the payload's `guidelines` |
 
 - Entry without `embed` and without `command`: the pump names its path in the prompt, and the expert reads the file when its work needs it.
 - Entry with `embed: true`: the pump reads the file at claim and puts its text into the prompt as a block — a header line with the path, then the text inside a backtick fence longer than any fence in the file — and lists no path line for it.

@@ -18,13 +18,28 @@ from pathlib import Path, PurePosixPath
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Iterable
 
 
 _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import build_gaps  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_folder_commit  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_split  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -48,6 +63,12 @@ import job_rules  # noqa: E402  # pylint: disable=import-error,wrong-import-posi
 import release_delta  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import release_version  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import report_builds  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -58,6 +79,9 @@ import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import version_files  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -119,6 +143,8 @@ _TARGET_DOC = "target_doc"
 _GUIDELINES = "guidelines"
 _RULES = "rules"
 _DECISIONS = "decisions"
+_VERSION = "version"
+_VERSION_FILES = "version_files"
 
 # The keys of the verb's answer.
 _BUNDLE = "bundle"
@@ -136,6 +162,7 @@ _PATHS_KEY = "paths"
 _SCOPE_SEP = "@"
 
 # The keys of the design material answer.
+_MISSING_TASKS = "missing_tasks"
 _FILES_KEY = "files"
 _FOLDERS_KEY = "folders"
 
@@ -149,7 +176,6 @@ _EXPERT_KEY_SEP = "."
 _MD_SUFFIX = ".md"
 
 # The heading of a run's entry in a journal.
-_ENTRY_PREFIX = "#### build "
 
 # The warning of a build whose change list the coordinator computes itself.
 WARN_CHANGE_LIST_LEFT = ( "change list not computed: the build starts neither from the last implementation "
@@ -162,6 +188,9 @@ _WARN_MEMBER_NOT_FOUND = "included asset not found: "
 # How text is read and how a subprocess's undecodable bytes are read.
 _ENCODING = "utf-8"
 _DECODE_ERRORS = "replace"
+
+# The bots whose commits only lay a document out anew: its folder and its parts hold the text they found.
+_LAYOUT_AUTHORS = ( doc_folder_commit.AUTHOR_EMAIL, doc_split.AUTHOR_EMAIL )
 
 # The seconds the git call may run before it counts as failed.
 _GIT_TIMEOUT_S = 60
@@ -254,11 +283,14 @@ def _find_review_class(review: dict, kind: str, rel: PurePosixPath) -> dict:
   # document's kind, a class scoped to a product wins whenever its paths cover the document, and the shared class of
   # the kind is the fallback. Where several scoped classes cover the document, the one anchored deepest before its
   # first wildcard wins, and the order they are configured in settles a tie. A scoped class whose paths do not cover
-  # the document is never used.
+  # the document is never used. A document in a folder of its own name is covered by every path that would cover it
+  # as a lone file.
 
   # Decision: the routing rule of the review plugin is repeated here, not imported — a plugin never imports another
   # plugin's Python, and the review plugin offers no verb that answers for a document that does not exist yet.
 
+  # a document that is the note of its own folder is covered by a glob that names it as a lone file too
+  forms = ( rel, rel.parent.parent / rel.name ) if rel.stem == rel.parent.name else ( rel, )
   fallback: dict = {}
   scoped: list[tuple[int, int, dict]] = []
 
@@ -273,7 +305,7 @@ def _find_review_class(review: dict, kind: str, rel: PurePosixPath) -> dict:
     if type_part != kind:
       continue
     patterns = [ str(pattern) for pattern in entry.get(_PATHS_KEY) or [] ]
-    if scope and any(_is_glob_match(pattern, rel) for pattern in patterns):
+    if scope and any(_is_glob_match(pattern, form) for pattern in patterns for form in forms):
       depth = max(( _count_literal_prefix(pattern) for pattern in patterns ), default = 0)
       scoped.append(( -depth, index, entry ))
     if not scope and not fallback:
@@ -323,11 +355,29 @@ class JobInput:
     continuation: Whether the job continues a run that is already recorded on the note.
     build: The number of the build a new `Build` job opens, or None.
     plan_waived: Whether the owner's coordinator rules waive the code plan.
+    is_for_gaps: Whether the continuation carries out the tasks the build's report is silent about.
     warnings: The gaps met while assembling, in the order they were met.
   """
 
   def __init__(self, repo: Path, note: Path, *, label: str, continuation: bool = False, build: int | None = None,
-               plan_waived: bool = False) -> None:
+               plan_waived: bool = False, is_for_gaps: bool = False) -> None:
+    """
+    Read the release note and what the settings say about the product that owns it.
+
+    Args:
+      repo: The settings root of the repository.
+      note: The release note.
+      label: The job label, `Build` or `Test`.
+      continuation: Whether the job continues a run that is already recorded on the note.
+      build: The number of the build a new `Build` job opens, or None.
+      plan_waived: Whether the owner's coordinator rules waive the code plan.
+      is_for_gaps: Whether the continuation carries out the tasks the build's report is silent about.
+
+    Raises:
+      JobInputRefusedError: When no product owns the release.
+      OSError: When a file cannot be read.
+      ValueError: When the settings cannot be read or a file is not UTF-8 text.
+    """
     # what the caller asked for
     self.repo: Path = repo
     self.note: Path = note
@@ -335,6 +385,7 @@ class JobInput:
     self.continuation: bool = continuation
     self.build: int | None = build
     self.plan_waived: bool = plan_waived
+    self.is_for_gaps: bool = is_for_gaps
 
     # the gaps met while assembling
     self.warnings: list[str] = []
@@ -346,7 +397,8 @@ class JobInput:
 
     # the product that owns the release, with the settings the runtime dispatches from
     self._settings: dict = resolve_product.read_runtime_settings(repo)
-    key, record = resolve_product.effective_record_by_path(repo, self._rel(note))
+    key, record = resolve_product.effective_record_by_path(
+        repo, self._rel(note), products = resolve_product.read_runtime_products(repo))
 
     # guard: a release no product owns has no implementer, no specialists and no guidelines
     if key is None or record is None:
@@ -377,8 +429,8 @@ class JobInput:
     for note in self._members:
       record = resolve_product.effective_record_by_path(self.repo, self._rel(note))[1] or {}
       name = asset_types.start_doc(asset_types.type_of(note), record)[0]
-      if name and ( note.parent / name ).is_file():
-        starts.append(note.parent / name)
+      if name and ( start := doc_paths.locate(note.parent, name) ).is_file():
+        starts.append(start)
     return starts
 
   def _read_stage(self, doc: Path) -> str | None:
@@ -407,7 +459,7 @@ class JobInput:
 
   def _find_class(self) -> dict:
     # the class that will review the job's result document, which need not exist yet: a first run has no report
-    rel = PurePosixPath(self._rel(self._folder / _RESULT_DOCS[self.label]))
+    rel = PurePosixPath(self._rel(doc_paths.locate(self._folder, _RESULT_DOCS[self.label])))
     return _find_review_class(_read_review(self.repo), _RESULT_CLASSES[self.label], rel)
 
   def _review(self) -> dict:
@@ -428,7 +480,7 @@ class JobInput:
     # a test run reads the release's test plan, or the members' start documents and test cases without one
     if self.label == LABEL_TEST:
       return self._find_all_test_source()
-    plan = self._folder / SiblingDoc.CODE_PLAN
+    plan = doc_paths.locate(self._folder, SiblingDoc.CODE_PLAN)
     stage = self._read_stage(plan)
 
     # an approved plan is the whole source
@@ -441,12 +493,12 @@ class JobInput:
     return self._find_all_start_docs()
 
   def _find_all_test_source(self) -> list[Path]:
-    plan = self._folder / SiblingDoc.TEST_PLAN
+    plan = doc_paths.locate(self._folder, SiblingDoc.TEST_PLAN)
     stage = self._read_stage(plan)
 
     # without a plan, or with a cancelled one, the tester reads the members' start documents and their test cases
     if stage is None or stage == Stage.CANCELLED:
-      cases = [ note.parent / SiblingDoc.TEST_PLAN for note in self._members ]
+      cases = [ doc_paths.locate(note.parent, SiblingDoc.TEST_PLAN) for note in self._members ]
       return [ *self._find_all_start_docs(), *( case for case in cases if case.is_file() ) ]
 
     # guard: a plan that exists and is not approved yet holds the test run
@@ -462,10 +514,58 @@ class JobInput:
 
   def _find_all_journals(self) -> list[Path]:
     # the job's own journal, and for a build the tester's report after a red accepted run
-    journal = self._folder / _RESULT_DOCS[self.label]
-    red_run = self._folder / SiblingDoc.TEST_REPORT
+    journal = doc_paths.locate(self._folder, _RESULT_DOCS[self.label])
+    red_run = doc_paths.locate(self._folder, SiblingDoc.TEST_REPORT)
     is_red = self.label == LABEL_BUILD and self._has_red_accepted_run(red_run)
     return [ *( [ journal ] if journal.is_file() else [] ), *( [ red_run ] if is_red else [] ) ]
+
+  def _build_journal_entries(self, journals: list[str]) -> list[dict[str, str | bool]]:
+    """
+    Wrap the report journals into bundle entries.
+
+    Args:
+      journals: The repo-relative notes of the journals.
+
+    Returns:
+      The entries: each journal's note and its newest build as text, its earlier builds by path, newest first.
+
+    Raises:
+      OSError: When a file cannot be read.
+      ValueError: When a file is not UTF-8 text.
+    """
+
+    # Domain(spec.dispatch):
+    # # A job reads the latest report, and the earlier ones only when it needs them
+    # A build or a test run is handed the release's reports with the entry of the newest build as text. The entries
+    # of earlier builds are named by path, newest first, because the newest entry repeats everything that is still
+    # open.
+
+    # each journal's note and its newest build as text, its older builds by name
+    entries: list[dict[str, str | bool]] = []
+    for journal in journals:
+      note = self.repo / journal
+      builds = [ self._rel(path) for _build, path in report_builds.list_builds(note) if path != note ]
+      entries += gate_dispatch.build_embedded_entries([ journal, *builds[:1] ])
+      entries.extend({ **entry } for entry in gate_dispatch.build_path_entries(builds[1:]))
+    return entries
+
+  def _find_gaps(self) -> list[dict[str, str]]:
+    """
+    Find the tasks the report of the current build is silent about.
+
+    Returns:
+      The missed tasks in the plan's order.
+
+    Raises:
+      JobInputRefusedError: When no task is missing.
+      OSError: When a file cannot be read.
+      ValueError: When a file is not UTF-8 text.
+    """
+    # the tasks the build's report is silent about, for the one continuation that carries them out
+    answer = build_gaps.find_gaps(self.repo, self.note)
+    if not answer[build_gaps.MISSING]:
+      raise JobInputRefusedError("the report of the build names every task of the plan")
+    return answer[build_gaps.MISSING]
 
   def _read_number(self, key: str) -> int:
     # a build key that is absent or not a number counts as no build
@@ -473,6 +573,19 @@ class JobInput:
     return int(raw) if raw.isascii() and raw.isdecimal() else 0
 
   def _has_red_accepted_run(self, report: Path) -> bool:
+    """
+    Tell whether a red test run the operator accepted stands behind the build.
+
+    Args:
+      report: The tester's report.
+
+    Returns:
+      True when the report records such a run of the build this one follows.
+
+    Raises:
+      OSError: When a file cannot be read.
+      ValueError: When a file is not UTF-8 text.
+    """
 
     # Domain(spec.dispatch):
     # # A build after a red accepted test run
@@ -498,12 +611,26 @@ class JobInput:
       return False
 
     # the latest run of the report, its first entry, must have tested the build this one follows
-    entries = [ line[len(_ENTRY_PREFIX):].strip() for line in text.splitlines() if line.startswith(_ENTRY_PREFIX) ]
+    entries = report_builds.list_builds(report)
     key = ReleaseKey.IMPL_BUILD if self.continuation else ReleaseKey.BUILD
     tested = self._read_number(key) - ( 1 if self.continuation else 0 )
-    return bool(entries) and entries[0] == str(tested)
+    return bool(entries) and entries[0][0] == tested
 
   def _build_change_list(self, record: dict | None) -> dict | None:
+    """
+    Build the list of catalog documents that changed since the previous build.
+
+    Args:
+      record: The registry record of the build, or None.
+
+    Returns:
+      The moment the list runs from, the previous build's number and the changed paths; None when the job gets no
+      list.
+
+    Raises:
+      JobInputRefusedError: When git cannot tell what changed.
+      OSError: When a file cannot be read.
+    """
 
     # Domain(spec.dispatch):
     # # The change list of a build
@@ -512,8 +639,10 @@ class JobInput:
     # build starts from the previous build's branch, whatever that build ended with, or it starts from the base
     # branch after the previous build was accepted. From any other start point the moment is not on record, so the
     # list is not computed here: the coordinator works it out and adds it to the job's input. A continuation and a
-    # first build get no list, because a continuation is no new build and its task is the remarks on the report,
-    # and a first build has nothing to redo selectively.
+    # first build get no list, because a continuation is no new build and its task is the remarks on the report, and
+    # a first build has nothing to redo selectively. A document divided into parts counts with all its parts. A
+    # commit that only lays a document out anew, moving it into its folder or dividing it into parts, changes no
+    # document and puts nothing on the list.
 
     previous = self._read_number(ReleaseKey.IMPL_BUILD)
     since = str(self._values.get(ReleaseKey.IMPL_BUILD_AT, "")).strip()
@@ -536,7 +665,8 @@ class JobInput:
       return None
 
     # the catalog documents the build reads, as git saw them change since that moment
-    paths = [ self._rel(path) for path in ( *self._find_all_source(), *self._find_all_context() )
+    sources = [ part for path in self._find_all_source() for part in ( path, *doc_parts.list_parts(path) ) ]
+    paths = [ self._rel(path) for path in ( *sources, *self._find_all_context() )
               if path.name not in ( SiblingDoc.CODE_REPORT, SiblingDoc.TEST_REPORT ) ]
     return { _SINCE: since, _FROM_BUILD: previous, _CHANGED_PATHS: self._read_all_changed(since, paths) }
 
@@ -548,6 +678,21 @@ class JobInput:
       return None
 
   def _read_all_changed(self, since: str, paths: list[str]) -> list[str]:
+    """
+    List the files among the given ones that a commit changed since a moment.
+
+    A commit that only lays a document out anew does not count.
+
+    Args:
+      since: The moment, as git reads it.
+      paths: The repo-relative files.
+
+    Returns:
+      The changed paths, sorted and without repeats.
+
+    Raises:
+      JobInputRefusedError: When git cannot be run, times out or fails.
+    """
     # guard: with nothing to look at, nothing changed
     if not paths:
       return []
@@ -555,7 +700,10 @@ class JobInput:
     # a git call that cannot run or fails leaves the list unknown, so the job is not dispatched
     try:
       res = subprocess.run(
-          [ "git", "log", f"--since={since}", "--relative", "--name-only", "--pretty=format:", "--", *paths ],
+          [
+              "git", "log", f"--since={since}", "--relative", "-z", "--name-only", "--format=%x01%ae%x02", "--",
+              *paths,
+          ],
           cwd = str(self.repo), capture_output = True, text = True, check = False, encoding = _ENCODING,
           errors = _DECODE_ERRORS, timeout = _GIT_TIMEOUT_S,
       )
@@ -565,7 +713,14 @@ class JobInput:
     # guard: a failed git call is a refusal, never an empty list
     if res.returncode != 0:
       raise JobInputRefusedError(f"change list could not be read: {res.stderr.strip()[:240]}")
-    return sorted({ line.strip() for line in res.stdout.splitlines() if line.strip() })
+
+    # each commit is its author's address and the names of its files; git puts a line break before the first name
+    changed: set[str] = set()
+    for record in res.stdout.split("\x01")[1:]:
+      email, _mark, names = record.partition("\x02")
+      if email not in _LAYOUT_AUTHORS:
+        changed.update(name for entry in names.split("\0") if ( name := entry.lstrip("\n") ))
+    return sorted(changed)
 
   def _read_record(self) -> dict | None:
     # a test run has no branch
@@ -640,6 +795,20 @@ class JobInput:
     return { _TEXT: json.dumps(value, ensure_ascii = False), gate_dispatch.WireKey.EMBED: True }
 
   def _build_payload(self, expert: str, record: dict | None) -> dict:
+    """
+    Build the payload of the job.
+
+    Args:
+      expert: The expert key the job goes to.
+      record: The build registry record the job runs under, or None for a test run.
+
+    Returns:
+      The payload; a build's also names its branch, its version and the version files, and the branch it starts from
+      unless it is a continuation.
+
+    Raises:
+      JobInputRefusedError: If a build's version cannot be formed or its version files cannot be named.
+    """
     # the guidelines of the expert's role and the operator's rules for this kind of job
     role = expert.partition(_EXPERT_KEY_SEP)[2] or expert
     guidelines, guideline_warnings = gate_dispatch.collect_guideline_paths(
@@ -650,7 +819,7 @@ class JobInput:
 
     # the destination, then the material named beside the two buckets
     payload: dict = {
-        _TARGET_DOC: self._rel(self._folder / _RESULT_DOCS[self.label]),
+        _TARGET_DOC: self._rel(doc_paths.locate(self._folder, _RESULT_DOCS[self.label])),
         _GUIDELINES: guidelines,
         _RULES: rules,
         _DECISIONS: gate_dispatch.collect_decisions_paths(self.repo, self._folder, self._record),
@@ -661,7 +830,48 @@ class JobInput:
       payload[BuildRegistryKey.BRANCH] = record.get(BuildRegistryKey.BRANCH)
       if not self.continuation:
         payload[BuildRegistryKey.BRANCH_FROM] = record.get(BuildRegistryKey.BRANCH_FROM)
+      payload.update(self._build_version(int(record[BuildRegistryKey.BUILD])))
     return payload
+
+  def _build_version(self, build: int) -> dict[str, str | list[str]]:
+    """
+    Name the version a build carries and the files that state it.
+
+    A continuation gets the version the release note already carries, and the version of its own build when the note
+    carries none. Nothing is written.
+
+    Args:
+      build: The number of the build the job runs under.
+
+    Returns:
+      `version`, and `version_files` as paths relative to the top of the checkout.
+
+    Raises:
+      JobInputRefusedError: If the version cannot be formed or would be below the product's previous one, or the
+        version settings are refused.
+    """
+
+    # Domain(spec.dispatch):
+    # # A build is told its version
+    # A build is handed the version it carries and the files that state it, so it chooses neither. In a product
+    # numbered by release and build, a new build gets the version of its own number. A version the operator set as a
+    # whole, and the version of a product judged by content, stand for every build. A continuation gets the version
+    # the release already carries, because it is no new build, and the version of its own build when the release
+    # carries none. Where a version has to be formed and cannot be, or would fall below the product's previous one,
+    # the build is stopped before it starts.
+
+    # a version that cannot be formed refuses the job, naming the reason for the operator
+    try:
+      version = release_version.read_current(self._values) if self.continuation else ""
+      if not version:
+        version = release_version.read_build_version(self.repo, self._record, self.note, build)
+      paths = version_files.read_paths(self._record)
+    except (ValueError, OSError) as error:
+      raise JobInputRefusedError(str(error)) from error
+
+    # the job writes the files in its own worktree, so they are named from the top of the checkout
+    prefix = self.repo.resolve().relative_to(spec_locator.query_repo_root(self.repo).resolve())
+    return { _VERSION: version, _VERSION_FILES: [ ( prefix / path ).as_posix() for path in paths ] }
 
   def build_bundle(self, *, source: list[str] | None = None, context: list[str] | None = None) -> dict:
     """
@@ -672,9 +882,11 @@ class JobInput:
       - A path is listed once in its bucket, at its first position.
       - The answer is a `dispatch-job` bundle without `job_id` and `dedup_key`, which the caller adds.
       - The job never inherits the dispatching coordinator's protocols; its own protocol, the source the verb
-        assembles and the job's report journal (for a build, the tester's red report too) reach the job as text
-        of its first message, while the other protocols, the paths the caller adds and the design material are
-        named.
+        assembles and the job's report journal with the entry of its newest build (for a build, the tester's red
+        report too) reach the job as text of its first message, while the other protocols, the entries of earlier
+        builds, the paths the caller adds and the design material are named.
+      - The note of a document split into parts travels as text and its parts by name, except the parts of the plan
+        that hold missed tasks, which travel as text to the continuation that carries them out.
 
     Args:
       source: Paths the caller adds to `source`, relative to the settings root.
@@ -686,8 +898,9 @@ class JobInput:
 
     Raises:
       JobInputRefusedError: Where the job must not be dispatched: no expert, a plan that is not settled, a build
-        registry that refuses, specialists, type guidelines or checkers that cannot be computed, or a change list
-        that cannot be read.
+        registry that refuses, specialists, type guidelines or checkers that cannot be computed, a change list
+        that cannot be read, a build's version that cannot be formed, or a continuation for missed tasks when the
+        report names every task.
       ValueError: If the settings cannot be read.
     """
 
@@ -699,6 +912,15 @@ class JobInput:
     expert = self._find_expert()
     record = self._read_record()
 
+    # Domain(spec.dispatch):
+    # # A continuation for missed tasks reads their part of the plan
+    # A build that is continued because its report is silent about some tasks is told which tasks those are. Beside
+    # the note of the plan, it is handed as text the parts of the plan that hold them. The other parts are named by
+    # path. Such a continuation is refused when no task is missing.
+
+    # the one continuation a silent report causes is told the missed tasks
+    missing = self._find_gaps() if self.is_for_gaps else []
+
     # the assembled source travels as text of the first message, the caller's own source after it by name
     assembled = list(dict.fromkeys(self._rel(path) for path in self._find_all_source()))
     added = [ path for path in dict.fromkeys(source or []) if path not in assembled ]
@@ -708,16 +930,27 @@ class JobInput:
     journals = [ path for path in dict.fromkeys(self._rel(path) for path in self._find_all_journals())
                  if path not in material ]
     extra = [ path for path in dict.fromkeys(context or []) if path not in ( *material, *journals ) ]
-    contexts = [ *gate_dispatch.build_path_entries(material), *gate_dispatch.build_embedded_entries(journals),
-                 *gate_dispatch.build_path_entries(extra) ]
+    named = gate_dispatch.build_document_entries(self.repo, material)
+    contexts = _merge_entries(named, self._build_journal_entries(journals),
+                              gate_dispatch.build_document_entries(self.repo, extra))
+
+    # the parts of the plan that hold the missed tasks travel as text too
+    sources = gate_dispatch.build_document_entries(self.repo, assembled, is_text = True)
+    owed = { task[build_gaps.FILE] for task in missing }
+    for entry in sources:
+      if entry[gate_dispatch.WireKey.PATH] in owed:
+        entry[gate_dispatch.WireKey.EMBED] = True
+    payload = self._build_payload(expert, record)
+    if missing:
+      payload[_MISSING_TASKS] = missing
 
     # the job's own list of protocols is complete, so it does not inherit the coordinator's
     return {
         _EXPERT: expert,
-        _PAYLOAD: self._build_payload(expert, record),
+        _PAYLOAD: payload,
         _PROTOCOLS: self._build_protocols(),
         gate_dispatch.WireKey.INHERIT_PROTOCOLS: False,
-        _SOURCE: [ *gate_dispatch.build_embedded_entries(assembled), *gate_dispatch.build_path_entries(added) ],
+        _SOURCE: _merge_entries(sources, gate_dispatch.build_document_entries(self.repo, added)),
         _CONTEXT: contexts,
         _CONTEXT_INLINE: self._build_inline(record),
         _RESULT: gate_dispatch.build_result_entries([ _RESULT_DOCS[self.label] ]),
@@ -774,15 +1007,15 @@ class CascadeJobInput:
     self._target_dir: Path = target_dir
 
     # guard: every cascade job reads the change's own design, so without it nothing is dispatched
-    self._source: Path = self._folder / SiblingDoc.DESIGN
+    self._source: Path = doc_paths.locate(self._folder, SiblingDoc.DESIGN)
     if not self._source.is_file():
       raise JobInputRefusedError(f"{self._rel(self._source)} does not exist")
 
     # guard: a fold returns the target document whole, so a document that does not exist cannot be folded into
     self._written: Path = {
-        CascadeLabel.DESIGN: target_dir / SiblingDoc.DESIGN,
+        CascadeLabel.DESIGN: doc_paths.locate(target_dir, SiblingDoc.DESIGN),
         CascadeLabel.CHECK: self._source,
-        CascadeLabel.TEST_PLAN: target_dir / SiblingDoc.TEST_PLAN,
+        CascadeLabel.TEST_PLAN: doc_paths.locate(target_dir, SiblingDoc.TEST_PLAN),
     }[label]
     if not self._written.is_file():
       raise JobInputRefusedError(f"{self._rel(self._written)} does not exist")
@@ -796,11 +1029,11 @@ class CascadeJobInput:
     # Domain(spec.dispatch):
     # # The input of a change's cascade job
     # Every job that carries a change into one of its targets reads the change's own design as its source, and is
-    # handed the whole change folder, the whole target folder and the files lying directly in the folder of each
-    # product from the change's own down to the target's. A folder travels whole, so the change's interface design
-    # and its mockups reach the job with everything else. A fold into the target's design or test plan reads the
-    # change folder first; the change writer's check of its own design against the target's approved one reads the
-    # target folder first.
+    # handed the whole change folder, the whole target folder and the own files of each product from the change's own
+    # down to the target's, everything in its documents' folders included. A folder travels whole, so the change's
+    # interface design and its mockups reach the job with everything else. A fold into the target's design or test
+    # plan reads the change folder first; the change writer's check of its own design against the target's approved
+    # one reads the target folder first.
 
     change, target = self._rel(self._folder), self._rel(self._target_dir)
     folders = [ target, change ] if self.label == CascadeLabel.CHECK else [ change, target ]
@@ -825,7 +1058,7 @@ class CascadeJobInput:
       - Every path the job's rule obliges is present; the paths the caller adds follow them and replace none.
       - A path is listed once in its bucket, at its first position.
       - The answer is a `dispatch-job` bundle without `job_id` and `dedup_key`, which the caller adds.
-      - Every path reaches the job by name; nothing travels as text of the first message.
+      - Every path reaches the job by name; only the note of a document split into parts travels as text.
 
     Args:
       source: Paths the caller adds to `source`, relative to the settings root.
@@ -858,7 +1091,8 @@ class CascadeJobInput:
 
     # the guidelines of the expert's role, read for the product and the asset that own the written document
     owner_record = resolve_product.effective_record_by_path(self.repo, written)[1] or {}
-    asset_note = self._written.parent / f"{self._written.parent.name}{_MD_SUFFIX}"
+    asset_dir = doc_paths.home(self._written)
+    asset_note = asset_dir / f"{asset_dir.name}{_MD_SUFFIX}"
     guidelines, guideline_warnings = gate_dispatch.collect_guideline_paths(
         self.repo, owner_record, expert.partition(_EXPERT_KEY_SEP)[2] or expert,
         asset_type = asset_types.type_of(asset_note),
@@ -875,11 +1109,28 @@ class CascadeJobInput:
         _PAYLOAD: { _TARGET_DOC: written, _GUIDELINES: guidelines, _DECISIONS: self._find_all_decisions() },
         _PROTOCOLS: protocols,
         gate_dispatch.WireKey.INHERIT_PROTOCOLS: False,
-        _SOURCE: gate_dispatch.build_path_entries([ *assembled, *added ]),
-        _CONTEXT: gate_dispatch.build_path_entries([ *material, *extra ]),
+        _SOURCE: gate_dispatch.build_document_entries(self.repo, [ *assembled, *added ]),
+        _CONTEXT: gate_dispatch.build_document_entries(self.repo, [ *material, *extra ]),
         _CONTEXT_INLINE: {},
         _RESULT: gate_dispatch.build_result_entries([ self._written.name ]),
     }
+
+
+def _merge_entries(*groups: Iterable[dict]) -> list[dict]:
+  """
+  Join groups of bucket entries into one bucket.
+
+  Args:
+    groups: The groups of entries in the order they travel.
+
+  Returns:
+    The entries of every group, each path once, as its first entry stands.
+  """
+  merged: dict[str, dict] = {}
+  for group in groups:
+    for entry in group:
+      merged.setdefault(entry[gate_dispatch.WireKey.PATH], entry)
+  return list(merged.values())
 
 
 def _print_refusal(error: str) -> int:
@@ -904,7 +1155,8 @@ def main(argv: list[str]) -> int:
     argv: Command-line arguments, excluding the program name: the release or change note, relative to the
       settings root; `--label` with `Build`, `Test` or a cascade label; `--target TOKEN`, the `spec_targets` entry
       a cascade job concerns, required for a cascade label and refused for a release one; `--continuation` for a
-      continuation of the run on record; `--build N` for the build a new `Build` opens; `--plan-waived` when the
+      continuation of the run on record; `--gaps` for the continuation that carries out the tasks the build's
+      report is silent about; `--build N` for the build a new `Build` opens; `--plan-waived` when the
       owner's coordinator rules waive the code plan; `--source PATH` and `--context PATH`, each repeatable, for
       paths the caller adds.
 
@@ -920,7 +1172,7 @@ def main(argv: list[str]) -> int:
   # For a command line that parses, stdout carries exactly one JSON line. Exit 0 answers `{"bundle", "warnings"}`;
   # exit 1 answers `{"bundle": null, "warnings": [], "error"}` wherever the job must not be dispatched, never a
   # partial bundle. A usage error exits 2 through argparse with nothing on stdout. The coordinator agent passes the
-  # bundle to `dispatch-job` and journals each warning.
+  # bundle to `dispatch-job` and reports each warning.
 
   # the note, the job and the caller's own additions from the command line
   # waiver: argparse CLI signature -- program name shown in --help / usage
@@ -933,6 +1185,8 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--target", default = None)
   # waiver: argparse CLI signature -- option name
   parser.add_argument("--continuation", action = "store_true")
+  # waiver: argparse CLI signature -- option name
+  parser.add_argument("--gaps", action = "store_true")
   # waiver: argparse CLI signature -- option name
   parser.add_argument("--build", type = int, default = None)
   # waiver: argparse CLI signature -- option name
@@ -967,7 +1221,7 @@ def main(argv: list[str]) -> int:
     job: JobInput | CascadeJobInput = (
         CascadeJobInput(repo, note, label = args.label, target = args.target) if is_cascade
         else JobInput(repo, note, label = args.label, continuation = args.continuation, build = args.build,
-                      plan_waived = args.plan_waived) )
+                      plan_waived = args.plan_waived, is_for_gaps = args.gaps) )
     bundle = job.build_bundle(source = args.source, context = args.context)
   # waiver: `VaultRootError` derives from `BaseException`; it is caught here so that a content root the settings
   # reject is a refusal with its reason, as every other unreadable setting is

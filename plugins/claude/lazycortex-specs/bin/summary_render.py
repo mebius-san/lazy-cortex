@@ -22,6 +22,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -72,7 +75,6 @@ _STATS_LABEL_KEY = "stats.{label}.{form}"
 _STATS_ASSET = "asset"
 _STATS_PRODUCT = "product"
 _STATS_RELEASE = "release"
-_STATS_REQUEST = "request"
 _STATS_RELEASED = "released"
 _STATS_READY = "ready"
 _STATS_IN_PROGRESS = "in-progress"
@@ -87,7 +89,7 @@ _FORM_MANY = "many"
 # to its text, so a label missing here fails loudly instead of reading a key no locale carries
 _STATS_LABEL_KEYS = {
     (label, form): _STATS_LABEL_KEY.format(label = label, form = form)
-    for label in ( _STATS_ASSET, _STATS_PRODUCT, _STATS_RELEASE, _STATS_REQUEST, _STATS_RELEASED, _STATS_READY,
+    for label in ( _STATS_ASSET, _STATS_PRODUCT, _STATS_RELEASE, _STATS_RELEASED, _STATS_READY,
                    _STATS_IN_PROGRESS, _STATS_NOT_STARTED, _STATS_CANCELLED, _STATS_OPEN )
     for form in ( _FORM_ONE, _FORM_FEW, _FORM_MANY )
 }
@@ -109,11 +111,6 @@ _SIGNAL_RANK = {
     _NO_SIGNAL: 0, ContainerSignal.READY: 1, ContainerSignal.IN_PROGRESS: 2, ContainerSignal.WAITS_OPERATOR: 3,
     ContainerSignal.STOPPED: 4,
 }
-# Request statuses the requests-inbox stats block counts, in the order their items appear.
-_REQUEST_STATUSES = ("draft", "accepted", "rejected")
-# The lockit key of each request status's localised label in the requests-inbox stats block, by status — the only
-# route from a status to its text, so a status missing here fails loudly instead of reading a key no locale carries.
-_REQUEST_STATUS_KEYS = { status: f"stats.request-status.{status}" for status in _REQUEST_STATUSES }
 # waiver: one-off CLI usage string -- argparse-style usage printed to stderr by main()
 _USAGE = "usage: lazycortex-specs render-container-stats <note_path>\n"
 
@@ -373,17 +370,17 @@ def _release_bucket(fm: str) -> str | None:
   # the assets. It falls into exactly one of three states: cancelled, released or open.
   # Cancellation wins over everything, as it does for an asset, because a cancelled release
   # stopped counting toward shipping the moment it was cancelled, whether or not it was ever
-  # published. A published release is released, and any other one is still open.
+  # closed. A closed release is released, and any other one is still open.
 
   # any note other than a status note of the release asset type is no release
   if not _has_role(fm, SpecValue.ROLE_STATUS) or not _is_release(fm):
     return None
 
-  # cancellation wins over publication, exactly as it does for an asset
+  # cancellation wins over closing, exactly as it does for an asset
   if _read_gate(fm, Gate.SPEC_CANCELLED):
     return _BUCKET_RELEASE_CANCELLED
 
-  # a published release is closed; any other one is still open
+  # a closed release is released; any other one is still open
   if _read_gate(fm, Gate.RELEASED):
     return _BUCKET_RELEASE_RELEASED
   return _BUCKET_RELEASE_OPEN
@@ -406,7 +403,7 @@ def _child_signal(fm: str) -> str | None:
   # Each asset and release a collection counts raises one signal of how urgently it needs a look. A cancelled one
   # takes no part. A halted one is stopped, whatever its state. One waiting on the operator says so. One whose
   # design is being written or reviewed, or which is being built, tested or carried by a release, is under way, and
-  # so is a release not yet published. One approved and waiting for a release, or shipped, is ready. A parked
+  # so is a release not yet closed. One approved and waiting for a release, or shipped, is ready. A parked
   # backlog raises nothing, and neither does an asset whose work has not started, yet both keep the collection
   # from reading as ready. An asset that reports no known state is read from its ladder: any opened step means work
   # under way.
@@ -432,7 +429,7 @@ def _child_signal(fm: str) -> str | None:
   if state == AssetState.DEFERRED:
     return _NO_SIGNAL
 
-  # an unpublished release is still being put together
+  # a release not yet closed is still being put together
   if _is_release(fm):
     return ContainerSignal.IN_PROGRESS
 
@@ -466,126 +463,6 @@ def _collection_signal(signals: list[str]) -> str:
   if top == ContainerSignal.READY and _NO_SIGNAL in signals:
     return _NO_SIGNAL
   return top
-
-
-def _read_request_status(text: str) -> str | None:
-  """
-  Read the `request_status` value from a frontmatter string.
-
-  Args:
-    text: Full file text.
-
-  Returns:
-    The status string when present, else `None`.
-  """
-  # waiver: magic literal 3 -- length of the leading '---\n' fence start consumed by find()
-  end = text.find("\n---", 3)
-  fm = text[: end if end > 0 else len(text)]
-  m = re.search(r"^request_status:\s*(\S+)(?:[ \t]+#.*)?\s*$", fm, re.MULTILINE)
-  return m.group(1) if m is not None else None
-
-
-def _is_requests_inbox(container_dir: Path) -> bool:
-  """
-  Tell whether a folder is counted as a requests inbox rather than as an asset container.
-
-  The catalog's own requests folder is always an inbox, whatever it holds, folder requests included. Any other
-  folder is an inbox when it has no subfolder and either is named `requests` or carries at least one `*.md` file,
-  other than its own folder-note, with a `request_status` frontmatter key.
-
-  Args:
-    container_dir: Directory to inspect.
-
-  Returns:
-    True when the requests-inbox heuristic matches.
-  """
-
-  # Domain(spec.requests):
-  # # A requests container is told apart from an asset category by place or shape, not by count
-  # The catalog's own requests folder is always a requests inbox, whatever it holds. None of its subfolders is an
-  # asset: each one belongs to a request, as a request that came as a folder or as the files beside one, or is the
-  # archive of applied requests.
-  # Any other folder is read as a requests inbox — counted by intake status rather than by the asset
-  # ladder — the moment it holds no subfolders of its own, because any subfolder is taken for an
-  # asset, and a container that holds assets is always a category and never an inbox, no matter
-  # what loose files sit beside them.
-  # Within such a folder, the canonical inbox name settles the reading even while still empty,
-  # and any other folder qualifies the moment one file inside it has already opted into intake.
-
-  # the catalog's own requests folder is an inbox whatever it holds, folder requests included
-  if container_dir.resolve() == request_paths.requests_dir(container_dir).resolve():
-    return True
-
-  # any other folder is judged by its shape
-  dir_name = container_dir.name
-  has_request_file = False
-  for entry in container_dir.iterdir():
-    # asset subfolders disqualify requests-inbox mode
-    if entry.is_dir():
-      return False
-
-    # guard: not a regular file — nothing to read as a request
-    if not entry.is_file():
-      continue
-
-    # only markdown files are request candidates
-    # waiver: magic literal '.md' -- markdown extension is a fixed protocol token
-    if not entry.name.endswith(".md"):
-      continue
-
-    # the folder-note itself is no request
-    if entry.name == f"{dir_name}.md":
-      continue
-    if _read_request_status(entry.read_text(encoding = "utf-8")) is not None:
-      has_request_file = True
-
-  # a 'requests'-named container with no asset subfolders is an inbox even when empty
-  # waiver: magic literal 'requests' -- the inbox folder name is a fixed protocol token
-  return has_request_file or dir_name == "requests"
-
-
-def _render_requests_stats(container_dir: Path, lang: str) -> str:
-  """
-  Compute the stats block for a requests inbox.
-
-  A request is a markdown file or a folder with its note; attachments are not counted, archived requests are.
-
-  Args:
-    container_dir: The requests inbox folder.
-    lang: The language the request total's label and each status's label are written in.
-
-  Returns:
-    A multi-line markdown list headed by a request total item, with one nested item per non-zero
-    request status beneath it. An empty inbox yields the request total item alone, with a zero count.
-  """
-
-  # Domain(spec.requests):
-  # # Archived requests stay in the inbox counts
-  # The summary of the requests inbox counts the archived requests together with the open ones. Archiving changes
-  # where an applied request lies and not what became of it, so it never changes the total or the count of any
-  # status.
-
-  counts: dict[str, int] = dict.fromkeys(_REQUEST_STATUSES, 0)
-  requests = [
-      *request_paths.list_requests(container_dir),
-      *request_paths.list_requests(container_dir / request_paths.ARCHIVE_DIR),
-  ]
-  for request in requests:
-    # guard: a folder read as an inbox by its shape has a note of its own name, which is no request
-    if request.name == f"{container_dir.name}.md":
-      continue
-    status = _read_request_status(request.read_text(encoding = "utf-8"))
-    if status in counts:
-      counts[status] += 1
-
-  # the request total heads the block, each non-zero status nests under it in the fixed status order
-  total = sum(counts.values())
-  lines = [ _STATS_ITEM.format(count = total, label = _format_label(_STATS_REQUEST, total, lang)) ]
-  lines.extend(
-      _STATS_SUB_ITEM.format(count = count, label = Lockit.text(_REQUEST_STATUS_KEYS[status], lang))
-      for status, count in counts.items() if count
-  )
-  return _STATS_LINE_SEPARATOR.join(lines)
 
 
 def is_shelf_note(note: Path) -> bool:
@@ -660,8 +537,8 @@ def _tally_children(container_dir: Path, buckets: dict[str, int], *,
       continue
     note = entry / f"{entry.name}.md"
 
-    # guard: the expected same-named folder-note is missing — nothing to read
-    if not note.is_file():
+    # guard: without a same-named folder-note there is nothing to read, and a document's own folder is no child
+    if not note.is_file() or doc_paths.is_document(note):
       continue
     resolved = entry.resolve()
 
@@ -723,19 +600,15 @@ def render_container_stats(container_dir: Path, *, lang: str = LangId.EN, signal
   """
   Compute the stats block for a group container from the assets below it.
 
-  A requests inbox is counted by request status, where a request is a file or a folder with its
-  note and attachments are not counted. Any other container is counted by the asset ladder. A
-  nested product or a release among the children is counted in an item of its own rather than as
-  an asset, and a group folder is transparent — its own children count here, the folder itself
-  never does. Neither the reserved `releases` folder nor the catalog's requests folder is entered
+  A container is counted by the asset ladder. A nested product or a release among the children is counted in an
+  item of its own rather than as an asset, and a group folder is transparent — its own children count here, the
+  folder itself never does. Neither the reserved `releases` folder nor the catalog's requests folder is entered
   from above it.
 
   Args:
-    container_dir: The group folder (e.g. `bugs/`) or requests inbox.
-    lang: The language the total and state labels are written in, request statuses included; a language with no
-      text falls back to English.
-    signals: Collects the signal of every asset and release the block counts, when given; a requests inbox adds
-      none.
+    container_dir: The group folder (e.g. `bugs/`).
+    lang: The language the total and state labels are written in; a language with no text falls back to English.
+    signals: Collects the signal of every asset and release the block counts, when given.
 
   Returns:
     A multi-line markdown list. Total items sit at the top level and their breakdown items nest one
@@ -755,14 +628,9 @@ def render_container_stats(container_dir: Path, *, lang: str = LangId.EN, signal
   # lifecycle state beneath it, even when only one state is present, so the reader always sees
   # which state the assets are in. An asset total of zero is left out beside products or
   # releases, where it would only repeat that they hold everything, but an empty container
-  # still shows a zero asset count so the counts are never blank. A requests inbox lists its
-  # request total, with one nested count for every non-zero request status beneath it.
+  # still shows a zero asset count so the counts are never blank.
 
-  # delegate to requests mode when the inbox heuristic matches
-  if _is_requests_inbox(container_dir):
-    return _render_requests_stats(container_dir, lang)
-
-  # every other container is tallied into asset, product and release buckets
+  # the container is tallied into asset, product and release buckets
   buckets = _empty_buckets()
   _tally_children(container_dir, buckets, signals = signals)
 

@@ -257,6 +257,41 @@ def rewrite_frontmatter(text: str, *, icon: str | None, color: str | None) -> st
   return new if new != text else text
 
 
+def strip_icon_keys(text: str) -> str:
+  """
+  Return `text` as it reads without anything a repaint may have put there.
+
+  Guarantees:
+    - Texts that differ only in the managed keys, and in a frontmatter fence that holds nothing else, give the
+      same result.
+    - Everything else in `text` is preserved byte for byte, so any other difference between two texts survives.
+
+  Args:
+    text: Document content, with or without a frontmatter fence.
+
+  Returns:
+    The document with both managed keys removed, and with a frontmatter fence that holds nothing else removed too.
+  """
+
+  # Contract:
+  # Two texts that differ only in the managed keys, and in a frontmatter fence that holds nothing
+  # else, MUST give the same result, whether that fence was emptied or was empty from the start.
+
+  # Contract:
+  # Everything else in `text` MUST be preserved byte for byte, so any other difference between
+  # two texts survives and a caller comparing results never mistakes foreign work for a repaint.
+
+  # the managed keys go first, through the same surgery a repaint uses
+  bare = rewrite_frontmatter(text, icon = None, color = None)
+
+  # a fence that was empty from the start is dropped as well, so it compares equal to one a repaint emptied
+  mark = _BOM if bare.startswith(_BOM) else ""
+  fence = _FENCE_RE.match(bare[len(mark):])
+  if fence and not fence.group(2).strip():
+    return mark + bare[len(mark) + fence.end():]
+  return bare
+
+
 def _write_in_place(target: Path, data: bytes) -> None:
   """
   Overwrite an existing note's content in place, restoring its original bytes if the write fails.
@@ -283,6 +318,64 @@ def _write_in_place(target: Path, data: bytes) -> None:
       handle.truncate()
       handle.flush()
       os.fsync(handle.fileno())
+    raise
+
+
+def _write_note(path: Path, payload: bytes) -> None:
+  """
+  Replace a note's content, atomically wherever its directory lets a sibling file be created.
+
+  Args:
+    path: Path to the existing note; a symlink is written through to its target.
+    payload: The complete new content.
+
+  Raises:
+    OSError: If the content cannot be written; the note keeps its previous bytes.
+  """
+
+  # Domain(obsidian.icon-repaint):
+  # # Atomic repaint write
+  # A repainted note is never edited in place when its folder allows a sibling file to be
+  # created. The new content goes to a freshly created sibling file with a name no existing
+  # file could already hold, and is then swapped into the note's place with a single rename, so
+  # a reader that opens the note mid-write always sees either the old content or the new content
+  # in full, never a partially written file. If anything goes wrong before that swap, the
+  # sibling is discarded and the note on disk stays exactly as it was. Only when the note's
+  # folder refuses to let a sibling file be created, and the note itself can still be written,
+  # is the note rewritten in place instead — the one path on which a reader may briefly observe
+  # a partial file. The rewrite carries the note's permission mode and line-ending convention
+  # forward unchanged. When a write is made to a note that is a link, it goes to the file the link
+  # points at, and the link itself stays in place. A note whose content would not change after
+  # repaint is left untouched on disk entirely.
+  # An earlier text can be put back the same way when a repaint is taken back, but only while the
+  # note still holds exactly what the repaint wrote. A text someone changed since is never
+  # overwritten.
+
+  # atomic replace so concurrent readers never see a partial write; a symlink is written through
+  # to its target, and the target keeps its permission bits
+  target = path.resolve()
+
+  # Decision: rewrite in place, not fail — a directory that refuses a sibling file still lets the
+  # writable note be repainted; atomicity is lost only on that path
+
+  # a uniquely named hidden sibling, created exclusively, so no existing file is ever reused
+  try:
+    # waiver: filesystem path idiom (.tmp)
+    fd, tmp = tempfile.mkstemp(dir = target.parent, prefix = f".{target.name}.", suffix = ".tmp")
+  except PermissionError:
+    _write_in_place(target, payload)
+    return
+
+  # the unique temp file is filled, given the note's mode, and swapped in; any failure removes it
+  try:
+    with open(fd, "wb") as handle:
+      handle.write(payload)
+      handle.flush()
+      os.fsync(handle.fileno())
+    os.chmod(tmp, stat.S_IMODE(target.stat().st_mode))
+    os.replace(tmp, target)
+  except BaseException:
+    os.unlink(tmp)
     raise
 
 
@@ -353,57 +446,72 @@ def rewrite_file(path: Path, *, icon: str | None, color: str | None) -> bool:
   # exception, can still leave partial content.
 
   # Contract:
+  # If anything fails after the temporary file is created but before it replaces the note, the
+  # temporary file MUST be removed and the note on disk MUST be left unchanged.
+
+  # Contract:
   # When `path` is a symlink, the write MUST go through to the file it resolves to, and the
   # symlink itself MUST remain in place afterward.
 
   # Contract:
   # The file's permission bits MUST be unchanged by a rewrite.
 
-  # Domain(obsidian.icon-repaint):
-  # # Atomic repaint write
-  # A repainted note is never edited in place when its folder allows a sibling file to be
-  # created. The new content goes to a freshly created sibling file with a name no existing
-  # file could already hold, and is then swapped into the note's place with a single rename, so
-  # a reader that opens the note mid-write always sees either the old content or the new content
-  # in full, never a partially written file. If anything goes wrong before that swap, the
-  # sibling is discarded and the note on disk stays exactly as it was. Only when the note's
-  # folder refuses to let a sibling file be created, and the note itself can still be written,
-  # is the note rewritten in place instead — the one path on which a reader may briefly observe
-  # a partial file. The rewrite carries the note's permission mode and line-ending convention
-  # forward unchanged. A note that is a symlink is repainted by writing through the link to the
-  # file it points at, leaving the link itself in place. A note whose content would not change
-  # after repaint is left untouched on disk entirely.
-
-  # atomic replace so concurrent readers never see a partial write; a symlink is written through
-  # to its target, and the target keeps its permission bits
-  target = path.resolve()
+  # the new text goes through a sibling file and a rename wherever the note's directory allows it
   # waiver: stdlib encoding-mode idiom
-  payload = out.encode("utf-8")
+  _write_note(path, out.encode("utf-8"))
+  return True
 
-  # Decision: rewrite in place, not fail — a directory that refuses a sibling file still lets the
-  # writable note be repainted; atomicity is lost only on that path
+
+def remove_stray_temps(path: Path) -> None:
+  """
+  Remove the temp siblings a killed rewrite of a note left beside it.
+
+  Notes:
+    - For a symlinked note, the files beside its target are removed.
+    - A directory or file the file system refuses raises nothing, and leftovers may stay.
+
+  Args:
+    path: Path to the note.
+  """
+  # a symlink is written through to its target, and the temp file stands beside that
+  target = path.resolve()
+  stray = re.compile(rf"\.{re.escape(target.name)}\.[a-z0-9_]{{8}}\.tmp")
+  try:
+    for name in os.listdir(target.parent):
+      if stray.fullmatch(name):
+        (target.parent / name).unlink(missing_ok = True)
+  # waiver: a leftover that cannot be removed is no reason to fail the repaint
+  except OSError:
+    pass
+
+
+def restore_file(path: Path, *, written: bytes, original: bytes) -> bool:
+  """
+  Put a note's earlier bytes back, unless someone changed the note since it was written.
+
+  Guarantees:
+    - A note found to hold anything other than `written` is never overwritten.
+
+  Args:
+    path: Path to the note.
+    written: The bytes the note is expected to hold now.
+    original: The bytes to put back.
+
+  Returns:
+    `True` if the earlier bytes are back on disk, `False` if the note no longer holds `written` and was left alone.
+
+  Raises:
+    OSError: If the note cannot be read or written.
+  """
 
   # Contract:
-  # If anything fails after the temporary file is created but before it replaces the note, the
-  # temporary file MUST be removed and the note on disk MUST be left unchanged.
+  # A note found to hold anything other than `written` MUST NEVER be overwritten; it is left
+  # exactly as it is, so another writer's text survives the take-back.
 
-  # a uniquely named hidden sibling, created exclusively, so no existing file is ever reused
-  try:
-    # waiver: filesystem path idiom (.tmp)
-    fd, tmp = tempfile.mkstemp(dir = target.parent, prefix = f".{target.name}.", suffix = ".tmp")
-  except PermissionError:
-    _write_in_place(target, payload)
-    return True
+  # guard: another writer reached the note since, and its text must not be overwritten
+  if path.read_bytes() != written:
+    return False
 
-  # the unique temp file is filled, given the note's mode, and swapped in; any failure removes it
-  try:
-    with open(fd, "wb") as handle:
-      handle.write(payload)
-      handle.flush()
-      os.fsync(handle.fileno())
-    os.chmod(tmp, stat.S_IMODE(target.stat().st_mode))
-    os.replace(tmp, target)
-  except BaseException:
-    os.unlink(tmp)
-    raise
+  # the note still holds exactly what was written, so the earlier bytes replace it
+  _write_note(path, original)
   return True

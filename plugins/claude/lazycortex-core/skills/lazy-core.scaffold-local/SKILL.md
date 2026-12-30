@@ -46,23 +46,23 @@ State outcome `resolved`.
 
 ## Step 2 — Resolve core CLI
 
-When this repo authors the plugin itself (`<repo-root>/plugins/claude/lazycortex-core/.claude-plugin/plugin.json` exists), `<core-cli>` is `<repo-root>/plugins/claude/lazycortex-core/bin/lazycortex-core` — the sources in the tree, never the cached copy, which lags them until the next publish. Otherwise ask the plugin locator for the install the registry records for this repo or for the user:
+Ask the plugin locator for the core plugin's root:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/plugin_locator.py" installed lazycortex-core --start <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/plugin_locator.py" root lazycortex-core --start <repo-root> --sibling-base "${CLAUDE_PLUGIN_ROOT}/..")
 ```
 
-It prints the `installPath` of the highest-version `lazycortex-core` record made for the whole user or for this repo's main checkout, never another project's. If it exits non-zero → FAIL with:
+It prints that root — the `$LAZYCORTEX_PLUGIN_DIRS` entry, the dev-vault sibling, or last the install recorded for this repo or for the whole user (never another project's, never a walk of `~/.claude/plugins/cache/`). If it exits non-zero → FAIL with:
 
 > `scaffold-local: cannot resolve core CLI — lazycortex-core not installed; run /lazy-core.install first`
 
-`<core-cli>` is `<installPath>/bin/lazycortex-core`; every verb below runs it through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb>`, because the file carries no exec bit.
+and the `error: …` line the locator printed, which names every stage searched.
+
+`<core-cli>` is `<printed root>/bin/lazycortex-core`; every verb below runs it through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb>`, because the file carries no exec bit.
 
 Verify the file exists with `Bash(ls -d <core-cli>)`: it is present when the command lists it, absent when it fails with "No such file or directory". If absent → FAIL with:
 
 > `scaffold-local: core CLI not found at <core-cli>; run /plugin update lazycortex-core@lazycortex to restore`
-
-Note: `$LAZYCORTEX_PLUGIN_DIRS` may be unset at install time — outside an authoring repo, always resolve via `installed_plugins.json`.
 
 State outcome `resolved`.
 
@@ -249,8 +249,8 @@ Template file state is one of: `created`, `kept`, `overwritten`, `deleted`, `abs
 ## Failure modes
 
 - **`scaffold-local: registry not found at <path>`** — `.claude/scaffold.registry.json` does not exist → run `/lazy-core.install` to initialise the scaffold registry, then re-run.
-- **`scaffold-local: cannot resolve core CLI — lazycortex-core not installed`** — `installed_plugins.json` has no `lazycortex-core@lazycortex` entry → install the plugin first (`/lazy-core.install`), then re-run.
-- **`scaffold-local: core CLI not found at <path>`** — the `installPath` in `installed_plugins.json` points to a missing path → run `/plugin update lazycortex-core@lazycortex` to refresh, then re-run.
+- **`scaffold-local: cannot resolve core CLI — lazycortex-core not installed`** — neither `$LAZYCORTEX_PLUGIN_DIRS`, nor the dev-vault sibling, nor `installed_plugins.json` names `lazycortex-core` for this repo or the user → install the plugin first (`/lazy-core.install`), then re-run.
+- **`scaffold-local: core CLI not found at <path>`** — the resolved core root holds no `bin/lazycortex-core` file → run `/plugin update lazycortex-core@lazycortex` to refresh, then re-run.
 - **`scaffold-local: group \`<group>\` is supplied by installed plugin \`<plugin>\``** — the named group is one an installed plugin re-syncs on every install, so a `_local` template there would collide with a shipped namesake → re-invoke `add` with a group name of your own. Removing an entry already filed in such a group is not blocked.
 - **`scaffold-local: entry … not found in the _local registry map`** — attempting to remove an entry that is not registered → check the entry name with `scaffold list --scope project --cwd <repo-root>`.
 - **`scaffold set-entry` / `scaffold drop-entry` returns `error`** — the core CLI rejected the operation → inspect the full error output, fix the input, then re-run.

@@ -1,9 +1,9 @@
 ---
-description: Authoritative source for clause-8 inversion checking — surfaces, source-hex requirements, and how the active scheme's `blocks.init.<kind>` resolves to render-correct colours under Obsidian's dark-theme `invert + hue-rotate` filter.
+description: Reference for authors of templates and style files on colours under dark-mode inversion — surfaces, source-hex requirements, and how the active scheme's `blocks.init.<kind>` resolves to render-correct colours under Obsidian's dark-theme `invert + hue-rotate` filter.
 ---
 # Inversion rule (Obsidian dark theme)
 
-Authoritative source for clause-8 inversion checking. Templates' `## Color binding` mappings + the rendered fence's `themeVariables` (resolved from the active scheme's `blocks.init.<kind>`) must agree with this rule.
+Reference for the author of a template or a style file. No check of the plugin verifies it: the author does. Templates' `## Color binding` mappings + the rendered fence's `themeVariables` (resolved from the active scheme's `blocks.init.<kind>`) must agree with this rule.
 
 ## The rule
 
@@ -13,7 +13,7 @@ In light mode there is no filter at all — source colours render literally. In 
 
 ## Surfaces
 
-A "surface" is the visual layer a colour will be drawn on. Each binding in a template's `## Color binding` mapping has exactly one surface implied by the mermaid key it sets. The clause-8 validator resolves each binding through the active scheme's `roles{}` / `textConstants{}` (default scheme = `styles-default.json`) and asserts the rendered hex (as embedded in the scheme's `blocks.init.<kind>`) matches the surface's expected value.
+A "surface" is the visual layer a colour will be drawn on. Each binding in a template's `## Color binding` mapping has exactly one surface implied by the mermaid key it sets. Each binding resolves through the active scheme's `roles{}` / `textConstants{}` (default scheme = `styles-default.json`), and the rendered hex (as embedded in the scheme's `blocks.init.<kind>`) must match the surface's expected value.
 
 | surface tag         | source hex (must be) | renders as              | role-field that satisfies it           |
 |---------------------|----------------------|-------------------------|----------------------------------------|
@@ -25,9 +25,9 @@ A "surface" is the visual layer a colour will be drawn on. Each binding in a tem
 | `plate-stroke`      | scheme `<role>.stroke`| inverted stroke colour  | `entry.stroke`, `action.stroke`, etc. |
 | `accent-on-plate`   | scheme accent        | inverted accent         | e.g. `loopText`                        |
 
-`plate-fill` / `plate-stroke` / `accent-on-plate` are *value-class* checks — the rendered hex must be one of the scheme-defined values, not an arbitrary literal. They do not have a single fixed expected hex.
+`plate-fill` / `plate-stroke` / `accent-on-plate` are *value-class* surfaces — the rendered hex must be one of the scheme-defined values, not an arbitrary literal. They do not have a single fixed expected hex.
 
-`text-on-canvas`, `line-on-canvas`, `text-on-plate`, and `edge-label-bg` are *fixed-hex* checks — the rendered value must equal the scheme constant.
+`text-on-canvas`, `line-on-canvas`, `text-on-plate`, and `edge-label-bg` are *fixed-hex* surfaces — the rendered value must equal the scheme constant.
 
 ## Why both surfaces and the scheme?
 
@@ -40,7 +40,7 @@ A bug at any of those three layers is a surface violation:
 - Drawer agent emits a literal hex that doesn't match the resolved binding → drawer-level bug.
 - Scheme constant changed without updating templates → scheme drift.
 
-Clause-8 catches all three.
+Compare all three layers by hand when a colour reads wrong.
 
 ## Surface assignment per mermaid key (canonical)
 

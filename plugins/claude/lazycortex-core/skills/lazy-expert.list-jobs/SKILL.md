@@ -51,7 +51,7 @@ Run the core `list-jobs` verb, passing each filter as a flag and omitting a flag
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" list-jobs --expert '<expert>' --status '<status>')
 ```
 
-It prints a JSON list of `{expert, job_id, path, status, age_sec}`; `age_sec` is seconds since the oldest of the job's `DONE` / `DEAD` / `READY` markers.
+It prints a JSON list of `{expert, job_id, path, status, age_sec}`; `age_sec` is seconds since the oldest of the job's `DONE` / `DEAD` / `READY` markers. A `queued` entry also carries `blocked_by` when the pump is not serving it: the reason of the standing halt, or `uncommitted_changes` when the working tree is dirty with no halt. An entry whose job was dispatched with a `parallel` object carries that object.
 
 Sort the result list by `age_sec` descending (oldest first).
 
@@ -70,6 +70,10 @@ expert                  job_id          status   age_sec
 ---------               --------        ------   -------
 <expert>                <job_id>        <status> <age_sec>
 ```
+
+When any entry carries `parallel`, print one line per such entry under the table: "`<job_id>` may run in parallel; changes paths: `<paths>`; keys: `<keys>`", with `none` for an empty or absent list. The mark does not affect the launch yet, so never say that the job runs ahead of the queue.
+
+When any entry carries `blocked_by`, print under the table: "The queue is not being served: `<blocked_by>`. Run `/lazy-runtime.recover`." Never describe such a queue as working.
 
 ## Failure modes
 

@@ -25,8 +25,10 @@
 #
 # Exit status: the status of the phase run, or of the first phase of `all` that exits non-zero;
 # findings never change the status of `dcf` (its summary line is the signal), `yml` exits 1 when
-# findings are left; 1 on a usage error of this script; 2 when a phase could not start. `review` exits 0 when the review is decided with no FAIL finding (or has
-# nothing in scope), 1 on a FAIL finding or a run it refuses, 2 while the review is pending.
+# findings are left or when there is a file to lint and the pinned yamllint is not available;
+# 1 on a usage error of this script; 2 when a phase cannot read its command line or settings, or
+# when yamllint itself fails. `review` exits 0 when the review is decided with no FAIL finding
+# (or has nothing in scope), 1 on a FAIL finding or a run it refuses, 2 while the review is pending.
 #
 # Inside a daemon expert job (LAZYCORTEX_JOB_CACHE_DIR set and non-empty) the caches of the phases and
 # of yamllint go below that directory (_job_cache.sh); unset, nothing changes.

@@ -42,9 +42,12 @@ from job_response import classify_response, is_job_bundle, read_response  # pyli
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Callable
+  from collections.abc import Callable, Iterable
   from pathlib import Path
   from wsgiref.simple_server import WSGIServer
+
+  # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+  from provider_usage import UsageRow  # pylint: disable=import-error
 
 
 _LABEL_VALUE_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
@@ -54,7 +57,7 @@ _SOURCE = "source"
 _OPEN_INCIDENT_LABELS = ( "repo", "kind", "cause", _SOURCE, "state", "severity" )
 # The labels of one open critical incident, in render order
 _CRITICAL_INCIDENT_LABELS = ( "repo", "kind", "cause", _SOURCE, "incident" )
-# A character an incident key may hold and a label value may not
+# A character an incident key or a provider name may hold and a label value may not
 _LABEL_FOREIGN_RE = re.compile(r"[^A-Za-z0-9._-]")
 # The character an incident key carries in a label in place of a foreign one
 _LABEL_FILLER = "."
@@ -546,8 +549,22 @@ def init(repo_label: str, version: str, daemon_name: str) -> None:
     # waiver: external Prometheus metric name, not a domain constant
     "lazycortex_runtime_rate_limit_deferred",
     # waiver: external Prometheus HELP text, not a domain constant
-    "1 while the expert pump defers the queue until a closed rate-limit window reopens, 0 otherwise.",
+    "1 while every waiting job's provider is stopped and the expert queue is deferred, 0 otherwise.",
     ("repo",),
+  )
+  _state[MetricStateKey.PROVIDER_SPENT] = _Gauge(
+    # waiver: external Prometheus metric name, not a domain constant
+    "lazycortex_runtime_provider_spent_percent",
+    # waiver: external Prometheus HELP text, not a domain constant
+    "Spent percent of each usage window of a provider; absent while it is unknown.",
+    ("repo", "provider", "window"),
+  )
+  _state[MetricStateKey.PROVIDER_STOPPED] = _Gauge(
+    # waiver: external Prometheus metric name, not a domain constant
+    "lazycortex_runtime_provider_stopped",
+    # waiver: external Prometheus HELP text, not a domain constant
+    "1 while the provider's jobs wait for its window, its limit or an outage to pass, 0 otherwise.",
+    ("repo", "provider"),
   )
   _state[MetricStateKey.EXPERT_JOBS] = _Counter(
     # waiver: external Prometheus metric name, not a domain constant
@@ -861,12 +878,10 @@ def set_dirty_tree_gauge(dirty: bool) -> None:
 
 def set_rate_limit_deferred_from_marker(repo_root: Path) -> None:
   """
-  Reflect whether the expert pump is deferring the queue until a closed rate-limit window reopens.
+  Reflect whether the expert pump is deferring the queue under the rate-limit guard.
 
-  The pump checks the host's rate-limit records before it spawns a job; while a window is closed
-  it spawns nothing and writes the window's reopening time to its deferral marker. Only the daemon
-  whose own job hit the limit records a rate-limit halt, so the marker is the one trace of the
-  other daemons of the same account waiting on that window.
+  The gauge tells an operator that every queued job of this repository waits for its provider to let go. Such a wait
+  records no halt, so the halt state does not show it.
 
   Guarantees:
     - The gauge reads 1 only while the marker exists and names a reopening time still in the future.
@@ -896,6 +911,37 @@ def set_rate_limit_deferred_from_marker(repo_root: Path) -> None:
   with _state[MetricStateKey.LOCK]:
     repo = _state[MetricStateKey.REPO]
     _state[MetricStateKey.RATE_LIMIT_DEFERRED].set({ MetricLabel.REPO: repo }, 1 if deferred else 0)
+
+
+def set_provider_usage(rows: Iterable[UsageRow]) -> None:
+  """
+  Publish the spent percent and the stopped state of every provider of this repository.
+
+  A window or a provider missing from the rows leaves no sample behind.
+
+  Notes:
+    - No-op when the metrics module has not been initialized.
+    - A provider name is published with every character a label cannot carry replaced by `_`.
+
+  Args:
+    rows: One row per provider, the whole set of them.
+  """
+  # guard: metrics are off
+  if not is_enabled():
+    return
+
+  # both gauges are rebuilt whole, so a window that reset and a provider that is gone leave no stale sample
+  with _state[MetricStateKey.LOCK]:
+    repo = _state[MetricStateKey.REPO]
+    spent, stopped = _state[MetricStateKey.PROVIDER_SPENT], _state[MetricStateKey.PROVIDER_STOPPED]
+    spent.clear()
+    stopped.clear()
+    for row in rows:
+      # an operator may name a provider with characters a label cannot carry
+      labels = { MetricLabel.REPO: repo, MetricLabel.PROVIDER: _LABEL_FOREIGN_RE.sub("_", row.provider) }
+      stopped.set(labels, 1 if row.stopped else 0)
+      for window, percent in row.spent.items():
+        spent.set({ **labels, MetricLabel.WINDOW: window }, percent)
 
 
 # --- Render + HTTP -----------------------------------------------------------
@@ -929,6 +975,7 @@ def render() -> bytes:
       MetricStateKey.INCIDENTS, MetricStateKey.OPEN_INCIDENTS, MetricStateKey.OPEN_INCIDENTS_LAST,
       MetricStateKey.CRITICAL_INCIDENTS, MetricStateKey.DAEMON_HALTED, MetricStateKey.DAEMON_PAUSED,
       MetricStateKey.HALT_COUNT, MetricStateKey.DIRTY_TREE, MetricStateKey.RATE_LIMIT_DEFERRED,
+      MetricStateKey.PROVIDER_SPENT, MetricStateKey.PROVIDER_STOPPED,
     ):
       metric = _state.get(key)
 

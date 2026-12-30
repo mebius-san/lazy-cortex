@@ -24,7 +24,7 @@ sidecar records the last item sha dispatched on per note, bounding the bot-burie
 lookback so an already-handled operator commit never re-dispatches. Because all of that lives
 outside the note, neither stamping nor clearing it costs a commit, and no hand-edit of the
 note can break the mutex; a wake itself writes and commits the note only when a frontmatter
-stamp or a warning line actually changed it.
+stamp actually changed it.
 
 The routine's `filter.any_of` also matches every authored doc carrying a non-null
 `spec_doc_type` — an item naming one of those is resolved to its OWNING asset's status
@@ -59,6 +59,7 @@ item, a deleted sibling of an asset still on disk joins that asset's one dispatc
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -69,13 +70,22 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Callable, Mapping
+  from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 
 
 _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_settle  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -93,7 +103,7 @@ import gate_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-
 import gate_tick  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import history_journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+import job_warnings  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -103,6 +113,9 @@ import note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-posit
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import release_delta  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import release_plan  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import requires_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -133,6 +146,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     LEVEL_ROLES,
     AnsweredQuestionKey,
     AssetTypeKey,
+    AttachmentKey,
     CoordinatorPlaybook,
     CoordinatorTrigger,
     Gate,
@@ -140,7 +154,6 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     LevelDoc,
     PluginErrorCause, PluginIncident,
     ReleaseKey,
-    ReleasePlanKey,
     ReviewResultValue,
     Section,
     SpecCascadeKey,
@@ -176,7 +189,7 @@ _CATALOG_EXPERT = "spec.catalog-coordinator"
 _COORDINATOR_ROLE = "coordinator"
 _GUIDELINES_KEY = "guidelines"
 
-# Bot identity for this worker's own commit (frontmatter stamps, warning lines) — the `@bot.`
+# Bot identity for this worker's own commit (frontmatter stamps) — the `@bot.`
 # substring is what the coordinator's own self-suppression check (playbook § 1) relies on to
 # never re-wake itself on this worker's writes.
 _DISPATCH_AUTHOR_NAME = "lazy-spec.asset-coordinator-watch"
@@ -193,7 +206,6 @@ _DISPATCH_AUTHOR_EMAIL = "lazy-spec.asset-coordinator-watch@bot.invalid"
 # commit protected; the cost accepted is one possible duplicate dispatch on a checkout whose
 # store is fresh, which the dedup key and the active-job guard absorb.
 
-_CURSOR_SIDECAR = "lazy-specs.dispatch-cursors.json"
 _CURSOR_TMP_SUFFIX = ".tmp"
 
 # Frontmatter key listing the requests a document was attributed to — a small literal kept local
@@ -215,7 +227,7 @@ _TRIGGER_SLICES: dict[str, tuple[str, ...]] = {
     CoordinatorTrigger.DOC_TRANSITION: ( CoordinatorPlaybook.COHERENCE_PLAYBOOK, ),
     CoordinatorTrigger.ASSET_APPROVED: (),
     CoordinatorTrigger.RELEASE_START: (),
-    CoordinatorTrigger.RELEASE_PUBLISHED: (),
+    CoordinatorTrigger.RELEASE_CLOSED: (),
     CoordinatorTrigger.DOC_LANDED: (),
     CoordinatorTrigger.RELEASE_MEMBER: (),
     CoordinatorTrigger.TICK_PENDING: (),
@@ -252,10 +264,12 @@ _RECHECK_EXIT_FAILED = 2
 # The dispatch answers the `recheck-state` verb exits 0 on: a queued recheck, or one the note has no use for.
 _RECHECK_ACCEPTED = frozenset({ TickAction.DISPATCHED, TickAction.NOOP })
 # The raised wakes a tick with no trigger of its own redeems against the asset's current state
-_REDEEMED_WAKES = frozenset({ JobMarker.JOB_DONE, JobMarker.DECLINED, JobMarker.TICK_PENDING })
+_REDEEMED_WAKES = frozenset({
+    JobMarker.JOB_DONE, JobMarker.DECLINED, JobMarker.TICK_PENDING, JobMarker.EDIT_MOVED,
+})
 # The raised wakes any dispatch of the asset consumes, whichever trigger won, since none waits for a trigger of its
 # own
-_ANY_DISPATCH_WAKES = frozenset({ JobMarker.DECLINED, JobMarker.TICK_PENDING })
+_ANY_DISPATCH_WAKES = frozenset({ JobMarker.DECLINED, JobMarker.TICK_PENDING, JobMarker.EDIT_MOVED })
 
 # Settings-section keys for the vault-wide coordination-rules doc (`lazy-spec.config-protocol.md`).
 _SPEC_SECTION = "spec"
@@ -456,22 +470,20 @@ def _is_attributed_ticked_block(ticked: bool, block_lines: list[str]) -> bool:
   return False
 
 
-def _is_answered(ticked: list[str], roots: Mapping[str, str] | None) -> bool:
+def _is_answered(ticked: list[str]) -> bool:
   """
   Judge whether a question's ticked options make an answer.
 
   Args:
     ticked: The texts of the question's ticked options.
-    roots: Product key to the product's repo-relative spec path, the routing question's targets are resolved
-      against; `None` resolves no product.
 
   Returns:
     True when at least one option is ticked and the ticks do not contradict each other.
   """
-  return bool(ticked) and not note_ops.ticks_contradict(ticked, roots)
+  return bool(ticked) and not note_ops.ticks_contradict(ticked)
 
 
-def _find_ticked_question_block(body: str, roots: Mapping[str, str] | None = None) -> str | None:
+def _find_ticked_question_block(body: str) -> str | None:
   """
   Locate the first coordinator-attributed `[!question]` callout in `body` answered by its ticked `- [x]` options.
 
@@ -483,8 +495,6 @@ def _find_ticked_question_block(body: str, roots: Mapping[str, str] | None = Non
 
   Args:
     body: The folder-note section text to search.
-    roots: Product key to the product's repo-relative spec path, the routing question's targets are resolved
-      against; `None` resolves no product.
 
   Returns:
     The matching block's raw text (from its `[!question]` head line through its attribution
@@ -501,7 +511,7 @@ def _find_ticked_question_block(body: str, roots: Mapping[str, str] | None = Non
 
     # entering a [!question] callout — flush a prior attributed-ticked block first
     if _QUESTION_HEAD_RE.match(stripped):
-      if in_block and _is_attributed_ticked_block(_is_answered(ticked, roots), block_lines):
+      if in_block and _is_attributed_ticked_block(_is_answered(ticked), block_lines):
         return "\n".join(block_lines)
       in_block, ticked, block_lines = True, [], [line]
       continue
@@ -512,7 +522,7 @@ def _find_ticked_question_block(body: str, roots: Mapping[str, str] | None = Non
 
     # a different callout starts, or the quote-block ends — this question block is over
     if _CALLOUT_HEAD_RE.match(stripped) or not stripped.startswith(">"):
-      if _is_attributed_ticked_block(_is_answered(ticked, roots), block_lines):
+      if _is_attributed_ticked_block(_is_answered(ticked), block_lines):
         return "\n".join(block_lines)
       in_block = False
       continue
@@ -521,7 +531,7 @@ def _find_ticked_question_block(body: str, roots: Mapping[str, str] | None = Non
       ticked.append(option.group(1))
 
   # the body ended while still inside an attributed-ticked block (no trailing heading)
-  if in_block and _is_attributed_ticked_block(_is_answered(ticked, roots), block_lines):
+  if in_block and _is_attributed_ticked_block(_is_answered(ticked), block_lines):
     return "\n".join(block_lines)
   return None
 
@@ -850,7 +860,7 @@ def cursor_store_path(repo_root: Path) -> Path:
     Absolute path of `<repo>/.runtime/lazy-specs.dispatch-cursors.json`, whether or not it
     exists.
   """
-  return spec_job_markers.sidecar_path(repo_root).parent / _CURSOR_SIDECAR
+  return spec_job_markers.cursor_path(repo_root)
 
 
 def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
@@ -1074,6 +1084,38 @@ def _resolve_doc_transition(sibling_doc: Path, frontmatter: dict, *,
   return basename, current
 
 
+def _find_whole(member: Path) -> list[Path]:
+  """
+  Find the document a file is a part of, with every file on the way to it.
+
+  Args:
+    member: A file of an asset.
+
+  Returns:
+    The file itself, then its owner, the owner's owner and so on; the last one is the whole document. A name of an
+    owner that is not on disk still ends the list.
+
+  Raises:
+    OSError: If a file cannot be read.
+    ValueError: If a file is not UTF-8 text.
+  """
+  # the climb ends at a file that names no owner
+  chain = [ member ]
+  while chain[-1].is_file():
+    path = chain[-1]
+    frontmatter, _ = flip_gate.parse_frontmatter(path.read_text(encoding = "utf-8"))
+    owner = str(frontmatter.get(AttachmentKey.OWNER_DOC) or "").strip()
+
+    # guard: a file nobody owns is no part, and files that own each other have no whole
+    if not owner or Path(owner).name != owner:
+      break
+    above = (path.parent.parent if path.stem == path.parent.name else path.parent) / owner
+    if above in chain:
+      break
+    chain.append(above)
+  return chain
+
+
 def _is_member_signal_eligible(member: Path) -> bool:
   """
   Check whether one changed sibling is a path whose commits are judged as operator edits.
@@ -1087,14 +1129,17 @@ def _is_member_signal_eligible(member: Path) -> bool:
     member: One changed sibling-doc path.
 
   Returns:
-    True when `member` is missing on disk, or is a file whose frontmatter does NOT carry
+    True when `member` is missing on disk, or when neither it nor any document it is a part of carries
     `review_active: true`; False when the member is under active review.
   """
   # guard: a deleted member is an edit no review owns — eligible, the author check still decides
   if not member.is_file():
     return True
-  frontmatter, _ = flip_gate.parse_frontmatter(member.read_text(encoding = "utf-8"))
-  return not flip_gate.is_true(frontmatter, SpecKey.REVIEW_ACTIVE)
+
+  # a part of a document is under review when the document is
+  return not any(
+      flip_gate.is_true(flip_gate.parse_frontmatter(path.read_text(encoding = "utf-8"))[0], SpecKey.REVIEW_ACTIVE)
+      for path in _find_whole(member) if path.is_file())
 
 
 def _has_group_note_changed(item: dict, asset_note: Path, repo_root: Path) -> bool:
@@ -1172,7 +1217,7 @@ def resolve_wake_trigger(repo_root: Path,
   # a ticked question re-fires only when its content differs from the fingerprint stamped the
   # last time this worker dispatched on it (I1/I-D: retires the trigger so a destroyed removal
   # commit — the coordinator's own — can't resurrect an infinite re-dispatch loop)
-  if (ticked_block := _find_ticked_question_block(body, note_ops.product_roots(repo_root))) is not None:
+  if (ticked_block := _find_ticked_question_block(body)) is not None:
     if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return CoordinatorTrigger.ANSWER
 
@@ -1244,7 +1289,7 @@ def _resolve_group_trigger(repo_root: Path,
 
   # a ticked question re-fires only when its content differs from the fingerprint stamped the
   # last time this worker dispatched on it
-  if (ticked_block := _find_ticked_question_block(body, note_ops.product_roots(repo_root))) is not None:
+  if (ticked_block := _find_ticked_question_block(body)) is not None:
     if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return CoordinatorTrigger.ANSWER, {}
 
@@ -1444,9 +1489,9 @@ def _is_text_only_change(repo_root: Path,
     verdicts: Frontmatter verdicts already reached in this window, by name; a new verdict is recorded in it.
 
   Returns:
-    True when the file belongs to another asset, is a member under active review, or is a modified markdown
-    document of this asset, other than its status note and its report files, whose frontmatter is the same at
-    `cursor` and at `HEAD`; False otherwise, including when either version cannot be read.
+    True when the file belongs to another asset, is a member under active review, is a document's separate history
+    file, or is a modified markdown document of this asset, other than its status note and its reports, whose
+    frontmatter is the same at `cursor` and at `HEAD`; False otherwise, including when either version cannot be read.
   """
   path = repo_root.resolve() / name
   note = asset_note.resolve()
@@ -1455,9 +1500,13 @@ def _is_text_only_change(repo_root: Path,
   if _find_owner_status_note(path.parent, note.parent) != note:
     return True
 
-  # the status note, a report, a non-markdown file and any change of the file set wake
+  # a document's separate history file records what a review turned down and asks nobody for anything
+  if doc_paths.is_history_file(path):
+    return True
+
+  # the status note, a report with the files of its builds, a non-markdown file and any change of the file set wake
   if path == note or status != _GIT_STATUS_MODIFIED or path.suffix != _MARKDOWN_SUFFIX \
-      or path.name in _WAKING_REPORT_NAMES:
+      or _find_whole(path)[-1].name in _WAKING_REPORT_NAMES:
     return False
 
   # a member under active review belongs to the review loop, never an operator signal
@@ -1591,7 +1640,7 @@ def _resolve_level_trigger(repo_root: Path,
     return None, {}
 
   # a ticked question re-fires only when its content differs from the stamped fingerprint
-  if (ticked_block := _find_ticked_question_block(body, note_ops.product_roots(repo_root))) is not None:
+  if (ticked_block := _find_ticked_question_block(body)) is not None:
     if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return CoordinatorTrigger.ANSWER, {}
 
@@ -1690,8 +1739,8 @@ def _resolve_group_members(group_dir: Path,
   from a member's own folder up to `group_dir` (inclusive): the nearest folder whose folder-note
   carries the asset status role owns it, and a member with no such folder over it is nobody's —
   a level document of a nested product, a bare group folder's own note, or a file of an asset
-  folder deleted whole. A member whose path or owner cannot be resolved is traced on stderr and never
-  stops the other members.
+  folder deleted whole. A file whose asset has moved on or off a shelf since is taken where it lies now. A member
+  whose path or owner cannot be resolved is traced on stderr and never stops the other members.
 
   Args:
     group_dir: The group's matched directory, resolved.
@@ -1713,7 +1762,7 @@ def _resolve_group_members(group_dir: Path,
     # a member whose path or owner cannot be resolved is neither owned nor an orphan — it is traced and
     # set aside in the same pass, so it never stops the other members and is never lost
     try:
-      member = member.resolve()
+      member = _follow_moved(member.resolve())
       owner = _find_owner_status_note(member.parent, group_dir)
     # waiver: the per-member boundary catches every failure type on purpose — the climb reads
     # folder-notes, and an unreadable one is that member's failure alone
@@ -1776,9 +1825,10 @@ def _resolve_owner_note(repo_root: Path, changed: Path) -> Path:
   """
   Resolve the folder-note that owns one changed document, by where the document lies.
 
-  A file directly in the spec content root belongs to the catalog root's level note. A file directly in a registered
-  product's `spec_path` belongs to that product's level note, and so does the product's release plan,
-  `releases/plan.md`. Everything else follows the Obsidian folder-note convention of its own directory.
+  A document of the spec content root belongs to the catalog root's level note. A document of a registered product's
+  `spec_path` belongs to that product's level note, and so does the product's release plan, `releases/plan.md`.
+  Everything else follows the Obsidian folder-note convention of the directory that holds the document, whichever
+  form the document has.
 
   Args:
     repo_root: The repository root the content root and the product records resolve under.
@@ -1787,14 +1837,14 @@ def _resolve_owner_note(repo_root: Path, changed: Path) -> Path:
   Returns:
     The owning folder-note's path, whether or not it exists.
   """
-  changed_dir = changed.parent.resolve()
+  changed_dir = doc_paths.home(changed.resolve())
 
-  # a system document lying beside the catalog root's note belongs to that note
+  # a system document of the catalog root, in either form, belongs to the root's note
   if changed_dir == spec_paths.spec_content_root(repo_root).resolve():
     return _resolve_catalog_note_path(repo_root)
 
-  # a system document lying directly in a product's spec path belongs to that product's note —
-  # a document deeper down (an asset's own sibling) resolves past this arm to the convention below
+  # a system document of a product's spec path, in either form, belongs to that product's note —
+  # an asset's own document resolves past this arm to the convention below
   key, record = resolve_product.resolve_product_by_path(repo_root, _to_rel_path(repo_root, changed))
   if key is not None and isinstance(record, dict):
     level_note = _resolve_product_note_path(repo_root, record)
@@ -1802,24 +1852,11 @@ def _resolve_owner_note(repo_root: Path, changed: Path) -> Path:
       return level_note
 
   # the release plan is the product's own text, though it lies in the releases folder
-  if _is_release_plan(changed):
+  if release_plan.is_plan_file(changed):
     return _resolve_owner_note(repo_root, changed_dir)
 
-  # every other document is owned by its own folder's note
+  # every other document is owned by the note of the folder that holds it
   return changed_dir / f"{changed_dir.name}.md"
-
-
-def _is_release_plan(changed: Path) -> bool:
-  """
-  Tell whether a changed path is a product's release plan.
-
-  Args:
-    changed: The changed file's path, existing or deleted.
-
-  Returns:
-    True for `plan.md` directly in a releases folder.
-  """
-  return changed.name == ReleasePlanKey.FILE and changed.parent.name == ReleaseKey.FOLDER
 
 
 def _has_snapshot_changed(cur_ready: dict, prev_ready: dict) -> bool:
@@ -1882,31 +1919,30 @@ def _is_change_asset(repo_root: Path, asset_dir: Path, asset_type: str) -> bool:
     return False
 
 
-def wake_release_owner_on_publish(repo_root: Path, release_dir: Path, *, today: str | None) -> None:
+def wake_release_owner_on_close(repo_root: Path, release_dir: Path) -> None:
   """
-  Wake the release owner of a release that was just published.
+  Wake the release owner of a release that was just closed.
 
   The owner is the outermost product in the release's chain with a `source` of its own. A release in a chain with
   no owner, or an owner whose level note was never created, wakes nothing.
 
   Notes:
-    - The caller invokes this only after the publish commit has landed, never before.
+    - The caller invokes this only after the closing commit has landed, never before.
     - A failed dispatch does not propagate; it is reported as a warning to the core error ledger, one incident per
       level note, and a later successful dispatch on the same level note closes that incident.
 
   Args:
     repo_root: The repository root the product records resolve under.
-    release_dir: The folder of the release that was just published; it only locates the owner.
-    today: Optional ISO date forwarded into the level note's own `# History` line.
+    release_dir: The folder of the release that was just closed; it only locates the owner.
 
   Raises:
     Exception: Any error the owner lookup raises; it runs outside the best-effort dispatch.
   """
-  _wake_release_owner(repo_root, release_dir, trigger = CoordinatorTrigger.RELEASE_PUBLISHED,
-                      dispatch = _dispatch_release_published, today = today)
+  _wake_release_owner(repo_root, release_dir, trigger = CoordinatorTrigger.RELEASE_CLOSED,
+                      dispatch = _dispatch_release_closed)
 
 
-def wake_release_members(repo_root: Path, members: list[Path], *, today: str | None) -> None:
+def wake_release_members(repo_root: Path, members: list[Path]) -> None:
   """
   Wake the coordinator of every asset a release just painted, so each one brings its own summary up to date.
 
@@ -1919,12 +1955,11 @@ def wake_release_members(repo_root: Path, members: list[Path], *, today: str | N
   Args:
     repo_root: The repository root the member notes live under.
     members: The status notes of the assets the release carries, in the order they are woken.
-    today: Optional ISO date forwarded into each member note's own `# History` line.
   """
 
   # Domain(spec.lifecycle):
   # # A release tells every asset it carries
-  # When a release takes assets in, and again when it is published, it repaints each of them: in the release,
+  # When a release takes assets in, and again when it is closed, it repaints each of them: in the release,
   # then done. Those repaints are made by the release machinery, not by the operator, so on their own they wake
   # nobody, and each asset's own summary of where it stands would keep describing the state before. The release
   # therefore tells every asset it carries, once per change and only after the change has landed, so each one
@@ -1935,7 +1970,7 @@ def wake_release_members(repo_root: Path, members: list[Path], *, today: str | N
   for member in members:
     incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, member)}"
     try:
-      coordinator_dispatch(member, {}, today = today, release_member = True)
+      coordinator_dispatch(member, {}, release_member = True)
     # waiver: best-effort boundary — the release's own commit has landed, so a failed wake is reported, not raised
     except Exception as error:
       error_report.report_marked_warning(
@@ -1948,7 +1983,7 @@ def wake_release_members(repo_root: Path, members: list[Path], *, today: str | N
     error_report.resolve_marked(repo_root, incident)
 
 
-def wake_materialized_assets(repo_root: Path, notes: list[Path], *, today: str | None) -> None:
+def wake_materialized_assets(repo_root: Path, notes: list[Path]) -> None:
   """
   Wake the coordinator of every asset just materialized from an expert's proposal, or just linked to its proposal.
 
@@ -1961,7 +1996,6 @@ def wake_materialized_assets(repo_root: Path, notes: list[Path], *, today: str |
   Args:
     repo_root: The repository root the notes live under.
     notes: The status notes of the materialized assets, in the order they are woken.
-    today: Optional ISO date forwarded into each note's own `# History` line.
   """
 
   # Domain(spec.lifecycle):
@@ -1977,7 +2011,7 @@ def wake_materialized_assets(repo_root: Path, notes: list[Path], *, today: str |
   for note in notes:
     incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, note)}"
     try:
-      coordinator_dispatch(note, {}, today = today, asset_materialized = True)
+      coordinator_dispatch(note, {}, asset_materialized = True)
     # waiver: best-effort boundary — the materializing commit has landed, so a failed wake is reported, not raised
     except Exception as error:
       error_report.report_marked_warning(
@@ -1990,7 +2024,7 @@ def wake_materialized_assets(repo_root: Path, notes: list[Path], *, today: str |
     error_report.resolve_marked(repo_root, incident)
 
 
-def _dispatch_asset_approved(level_note: Path, asset_dir: Path, today: str | None) -> None:
+def _dispatch_asset_approved(level_note: Path, asset_dir: Path) -> None:
   """
   Dispatch the `ASSET_APPROVED` job on the level note, naming the asset folder relative to the owner's root.
 
@@ -1998,31 +2032,28 @@ def _dispatch_asset_approved(level_note: Path, asset_dir: Path, today: str | Non
     level_note: The release owner's level note.
     asset_dir: The asset folder whose approval or cancellation just crossed, or whose search for needed assets
       landed.
-    today: Optional ISO date forwarded into the level note's own `# History` line.
   """
-  coordinator_dispatch(level_note, {}, today = today,
+  coordinator_dispatch(level_note, {},
                        asset_approved = asset_dir.resolve().relative_to(level_note.resolve().parent).as_posix())
 
 
-def _dispatch_release_published(level_note: Path, _release_dir: Path, today: str | None) -> None:
+def _dispatch_release_closed(level_note: Path, _release_dir: Path) -> None:
   """
-  Dispatch the `RELEASE_PUBLISHED` job; the job names no asset.
+  Dispatch the `RELEASE_CLOSED` job; the job names no asset.
 
   Args:
     level_note: The release owner's level note.
-    _release_dir: The folder of the published release, or of the asset no longer awaited; unused, the job carries no
+    _release_dir: The folder of the closed release, or of the asset no longer awaited; unused, the job carries no
       token.
-    today: Optional ISO date forwarded into the level note's own `# History` line.
   """
-  coordinator_dispatch(level_note, {}, today = today, release_published = True)
+  coordinator_dispatch(level_note, {}, release_closed = True)
 
 
 def _wake_release_owner(repo_root: Path,
                         target_dir: Path,
                         *,
                         trigger: str,
-                        dispatch: Callable[[Path, Path, str | None], None],
-                        today: str | None) -> None:
+                        dispatch: Callable[[Path, Path], None]) -> None:
   """
   Resolve the release owner of a folder and run the given dispatch on its level note.
 
@@ -2030,18 +2061,17 @@ def _wake_release_owner(repo_root: Path,
   owner, or an owner whose level note was never created, wakes nothing.
 
   Notes:
-    - The caller invokes this only after the change itself has landed: a publish after the publish commit.
+    - The caller invokes this only after the change itself has landed: a close after the closing commit.
     - Only the dispatch itself is best-effort: a failure does not propagate; it is reported as a warning to the core
       error ledger under the `RELEASE_OWNER_WAKE_FAILED` cause, one incident per level note, with the trigger in
       the detail. A dispatch that succeeds closes that incident if it is open.
 
   Args:
     repo_root: The repository root the product records resolve under.
-    target_dir: The folder that locates the owner, such as the published release's folder for a `RELEASE_PUBLISHED`
+    target_dir: The folder that locates the owner, such as the closed release's folder for a `RELEASE_CLOSED`
       job.
     trigger: The `CoordinatorTrigger` token the dispatch raises, named in the reported detail.
-    dispatch: The dispatch of the job itself, called with the level note, `target_dir` and `today`.
-    today: Optional ISO date forwarded into the level note's own `# History` line.
+    dispatch: The dispatch of the job itself, called with the level note and `target_dir`.
 
   Raises:
     Exception: Any error the owner lookup raises; it runs outside the best-effort dispatch.
@@ -2051,7 +2081,7 @@ def _wake_release_owner(repo_root: Path,
   # # Upward wake to the release owner
   # The product that owns releases is told, one hop upward, in two cases. An asset's design crossing approval in
   # either direction, or the asset being cancelled or reinstated, changes what the next release would carry. A
-  # release being published successfully changes it too, because what shipped no longer waits. The product is
+  # release being closed successfully changes it too, because what shipped no longer waits. The product is
   # told once, so its level view stays current without polling every asset inside it. A release's own note,
   # the owner's unit of shipping, never tells the product about its own design gate, which is closed from the
   # release's creation; it tells the product only when the release itself is cancelled or reinstated.
@@ -2059,7 +2089,7 @@ def _wake_release_owner(repo_root: Path,
   # product, under a chain that builds no releases, or under an owner whose level note was never created
   # wakes nobody. The notification travels exactly one hop outward from the change and is never chased further.
   # The wake fires only after the change itself has safely landed, and it is best-effort: a failure telling the
-  # owner never undoes the approval record or the publish.
+  # owner never undoes the approval record or the close.
 
   # the owning product, then the level note of the outermost product in its chain that builds releases, both looked
   # up in the one registry the runtime dispatches from, the local overlay merged on
@@ -2071,7 +2101,7 @@ def _wake_release_owner(repo_root: Path,
   # guard: no owner, or an owner without a level note, wakes nothing
   if level_note is None:
     return
-  _dispatch_owner_wake(repo_root, level_note, target_dir, trigger = trigger, dispatch = dispatch, today = today)
+  _dispatch_owner_wake(repo_root, level_note, target_dir, trigger = trigger, dispatch = dispatch)
 
 
 def _find_owner_level_note(repo_root: Path, key: str | None, *, products: dict) -> Path | None:
@@ -2140,8 +2170,7 @@ def _dispatch_owner_wake(repo_root: Path,
                          target_dir: Path,
                          *,
                          trigger: str,
-                         dispatch: Callable[[Path, Path, str | None], None],
-                         today: str | None) -> None:
+                         dispatch: Callable[[Path, Path], None]) -> None:
   """
   Run a release-owner dispatch on an already resolved level note, best-effort.
 
@@ -2155,14 +2184,13 @@ def _dispatch_owner_wake(repo_root: Path,
     level_note: The release owner's level note.
     target_dir: The folder the dispatch is about, handed to `dispatch` as is.
     trigger: The `CoordinatorTrigger` token the dispatch raises, named in the reported detail.
-    dispatch: The dispatch of the job itself, called with the level note, `target_dir` and `today`.
-    today: Optional ISO date forwarded into the level note's own `# History` line.
+    dispatch: The dispatch of the job itself, called with the level note and `target_dir`.
   """
-  # the upward hop itself: a published release names no asset, an approval carries the asset's folder relative to
+  # the upward hop itself: a closed release names no asset, an approval carries the asset's folder relative to
   # the owner's root; one incident per level note folds every failed wake of that owner
   incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, level_note)}"
   try:
-    dispatch(level_note, target_dir, today)
+    dispatch(level_note, target_dir)
   # waiver: best-effort boundary — the change that raised the wake has landed, so a failed wake is reported, not
   # raised
   except Exception as error:
@@ -2174,7 +2202,7 @@ def _dispatch_owner_wake(repo_root: Path,
   error_report.resolve_marked(repo_root, incident)
 
 
-def _wake_resolved_owner(repo_root: Path, owner_note: Path | None, asset_dir: Path, *, today: str | None) -> None:
+def _wake_resolved_owner(repo_root: Path, owner_note: Path | None, asset_dir: Path) -> None:
   """
   Tell an already resolved release owner that an asset's approval, or cancellation, changed, best-effort.
 
@@ -2186,7 +2214,6 @@ def _wake_resolved_owner(repo_root: Path, owner_note: Path | None, asset_dir: Pa
     owner_note: The release owner's level note, resolved before the asset's own record was written; None when
       the asset has no owner to tell.
     asset_dir: The asset folder whose approval, or whose cancellation, changed.
-    today: Optional ISO date forwarded into the level note's own `# History` line.
   """
   # guard: no owner, or an owner without a level note, wakes nothing
   if owner_note is None:
@@ -2195,10 +2222,10 @@ def _wake_resolved_owner(repo_root: Path, owner_note: Path | None, asset_dir: Pa
   # the search for what the asset needs is queued first, so the owner already sees it running
   _queue_requires_search(repo_root, asset_dir / f"{asset_dir.name}.md")
   _dispatch_owner_wake(repo_root, owner_note, asset_dir, trigger = CoordinatorTrigger.ASSET_APPROVED,
-                       dispatch = _dispatch_asset_approved, today = today)
+                       dispatch = _dispatch_asset_approved)
 
   # a cancelled asset is awaited no more, so the products whose features needed it are told as well
-  _wake_waiting_owners(repo_root, [ asset_dir / f"{asset_dir.name}.md" ], today = today)
+  _wake_waiting_owners(repo_root, [ asset_dir / f"{asset_dir.name}.md" ])
 
 
 def _queue_requires_search(repo_root: Path, note: Path) -> None:
@@ -2225,7 +2252,7 @@ def _queue_requires_search(repo_root: Path, note: Path) -> None:
   error_report.resolve_marked(repo_root, incident)
 
 
-def _wake_waiting_owners(repo_root: Path, notes: list[Path], *, today: str | None) -> None:
+def _wake_waiting_owners(repo_root: Path, notes: list[Path]) -> None:
   """
   Wake the release owners whose features need assets that stopped being awaited, best-effort.
 
@@ -2237,7 +2264,6 @@ def _wake_waiting_owners(repo_root: Path, notes: list[Path], *, today: str | Non
     repo_root: The repository root the product records resolve under.
     notes: The status notes of assets just released, or whose approval or cancellation just changed; only the
       released and the cancelled ones among them wake anyone.
-    today: Optional ISO date forwarded into the level notes' own `# History` lines.
   """
 
   # Domain(spec.lifecycle):
@@ -2271,11 +2297,11 @@ def _wake_waiting_owners(repo_root: Path, notes: list[Path], *, today: str | Non
   # one wake per waiting product, each with its own incident
   for owner_note in owners:
     if owner_note is not None and owner_note.is_file():
-      _dispatch_owner_wake(repo_root, owner_note, settled[0].parent, trigger = CoordinatorTrigger.RELEASE_PUBLISHED,
-                           dispatch = _dispatch_release_published, today = today)
+      _dispatch_owner_wake(repo_root, owner_note, settled[0].parent, trigger = CoordinatorTrigger.RELEASE_CLOSED,
+                           dispatch = _dispatch_release_closed)
 
 
-def wake_waiting_owners(repo_root: Path, released: list[Path], *, today: str | None) -> None:
+def wake_waiting_owners(repo_root: Path, released: list[Path]) -> None:
   """
   Wake the release owners whose features need assets that were just released.
 
@@ -2286,9 +2312,8 @@ def wake_waiting_owners(repo_root: Path, released: list[Path], *, today: str | N
   Args:
     repo_root: The repository root the product records resolve under.
     released: The status notes of the released assets.
-    today: Optional ISO date forwarded into the level notes' own `# History` lines.
   """
-  _wake_waiting_owners(repo_root, released, today = today)
+  _wake_waiting_owners(repo_root, released)
 
 
 def report_failed_wakes(repo_root: Path, notes: list[Path], *, cause: str, detail: str) -> None:
@@ -2329,7 +2354,7 @@ def retry_failed_wake(repo_root: Path, incident: str) -> None:
 
   Args:
     repo_root: The repository root.
-    incident: An open incident of the `WAKE`, `PUBLISH_OWNER_WAKE`, `RELEASE_LOOKUP`, `WAITING_OWNERS` or
+    incident: An open incident of the `WAKE`, `CLOSE_OWNER_WAKE`, `RELEASE_LOOKUP`, `WAITING_OWNERS` or
       `CASCADE_LOOKUP` family; a `WAKE` of an asset still in play is left to the asset's own next wake.
 
   Raises:
@@ -2348,29 +2373,29 @@ def retry_failed_wake(repo_root: Path, incident: str) -> None:
   # release raises it; the call closes the incident itself, a release's own note included, which is owed none
   if f"{family}:" == PluginIncident.WAKE:
     if is_closed(place):
-      wake_release_members(repo_root, [ place ], today = None)
+      wake_release_members(repo_root, [ place ])
     return
 
   # a target's waiting changes are looked up by its folder; the call closes the incident itself
   if f"{family}:" == PluginIncident.CASCADE_LOOKUP:
-    _wake_waiting_changes(repo_root, place, today = None)
+    _wake_waiting_changes(repo_root, place)
     return
 
   # the same holds for the open release an asset's change concerns, told whether or not it still lists the asset,
   # since the change may be the very one that took the asset out
   if f"{family}:" == PluginIncident.RELEASE_LOOKUP:
     key, _owner_note = _resolve_release_hops(repo_root, place.parent)
-    _wake_open_release(repo_root, place, key = key, members_only = False, today = None)
+    _wake_open_release(repo_root, place, key = key, members_only = False)
     return
 
   # and for the products waiting for a released or cancelled asset
   if f"{family}:" == PluginIncident.WAITING_OWNERS:
-    _wake_waiting_owners(repo_root, [ place ], today = None)
+    _wake_waiting_owners(repo_root, [ place ])
     return
 
-  # the owner of a published release
+  # the owner of a closed release
   try:
-    wake_release_owner_on_publish(repo_root, place, today = None)
+    wake_release_owner_on_close(repo_root, place)
   # waiver: best-effort boundary — a lookup that still fails keeps its incident open, which is the report
   except Exception as error:
     sys.stderr.write(f"coordinator-dispatch: {incident}: still failing: {error}\n")
@@ -2395,7 +2420,7 @@ def is_closed(note: Path) -> bool:
   return any(flip_gate.is_true(values, gate) for gate in ( Gate.RELEASED, Gate.SPEC_CANCELLED ))
 
 
-def wake_asset_owner(repo_root: Path, asset_dir: Path, *, today: str | None) -> None:
+def wake_asset_owner(repo_root: Path, asset_dir: Path) -> None:
   """
   Wake the release owner of an asset, so it judges its next release again.
 
@@ -2405,7 +2430,6 @@ def wake_asset_owner(repo_root: Path, asset_dir: Path, *, today: str | None) -> 
   Args:
     repo_root: The repository root the product records resolve under.
     asset_dir: The asset folder.
-    today: Optional ISO date forwarded into the level note's own `# History` line.
 
   Raises:
     ValueError: If the merged settings cannot be read.
@@ -2414,7 +2438,7 @@ def wake_asset_owner(repo_root: Path, asset_dir: Path, *, today: str | None) -> 
   _key, owner_note = _resolve_release_hops(repo_root, asset_dir)
   if owner_note is not None:
     _dispatch_owner_wake(repo_root, owner_note, asset_dir, trigger = CoordinatorTrigger.ASSET_APPROVED,
-                         dispatch = _dispatch_asset_approved, today = today)
+                         dispatch = _dispatch_asset_approved)
 
 
 def _read_accepted_verdicts(repo_root: Path,
@@ -2450,7 +2474,7 @@ def _read_accepted_verdicts(repo_root: Path,
   accepted: list[Path] = []
   start_reapproved = False
   for name, value in sorted(transitions.items()):
-    doc = asset_dir / name
+    doc = doc_paths.find_named(asset_dir, name)
 
     # guard: only a fresh accepted verdict counts — a re-fire of the recorded one over a lagging stage is no news
     if value not in ReviewResultValue.ACCEPTED or recorded.get(name) == value or not doc.is_file():
@@ -2497,8 +2521,7 @@ def _wake_open_release(repo_root: Path,
                        asset_note: Path,
                        *,
                        key: str | None,
-                       members_only: bool = True,
-                       today: str | None) -> None:
+                       members_only: bool = True) -> None:
   """
   Wake the open release of an asset's release owner with the `release-start` hop, best-effort.
 
@@ -2513,7 +2536,6 @@ def _wake_open_release(repo_root: Path,
       for an asset outside any registered product, which no release carries.
     members_only: True to wake the release only when its `spec_includes` lists the asset; False to wake it whether
       or not it does, for a change that moves the asset into or out of the release's delta.
-    today: Optional ISO date forwarded into the release note's own `# History` line.
   """
   # the open release of the asset's release owner, when it carries the asset or when the asset's change reaches the
   # delta; a lookup that fails is one incident per asset, closed by the asset's next lookup that goes through
@@ -2538,7 +2560,7 @@ def _wake_open_release(repo_root: Path,
   # the wake itself is one incident per release note
   incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, release_note)}"
   try:
-    coordinator_dispatch(release_note, {}, today = today, release_start = True)
+    coordinator_dispatch(release_note, {}, release_start = True)
   # waiver: best-effort boundary — the asset's own change has landed, so a failed wake is reported, not raised
   except Exception as error:
     error_report.report_marked_warning(
@@ -2602,7 +2624,7 @@ def _find_all_waiting_changes(repo_root: Path, target_dir: Path) -> list[tuple[P
   return waiting
 
 
-def _wake_waiting_changes(repo_root: Path, target_dir: Path, *, today: str | None) -> None:
+def _wake_waiting_changes(repo_root: Path, target_dir: Path) -> None:
   """
   Wake every change whose cascade waits for the approval of a document of one target asset, best-effort.
 
@@ -2613,7 +2635,6 @@ def _wake_waiting_changes(repo_root: Path, target_dir: Path, *, today: str | Non
   Args:
     repo_root: The repository root the spec catalog lives under.
     target_dir: The folder of the target asset whose document was approved.
-    today: Optional ISO date forwarded into each change note's own `# History` line.
   """
 
   # Domain(spec.lifecycle):
@@ -2646,7 +2667,7 @@ def _wake_waiting_changes(repo_root: Path, target_dir: Path, *, today: str | Non
   for change_note, token in waiting:
     incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, change_note)}"
     try:
-      coordinator_dispatch(change_note, {}, today = today, cascade_target = token)
+      coordinator_dispatch(change_note, {}, cascade_target = token)
     # waiver: best-effort boundary — the target's own change has landed, so a failed wake is reported, not raised
     except Exception as error:
       error_report.report_marked_warning(
@@ -2667,8 +2688,7 @@ def _wake_on_accepted_verdict(repo_root: Path,
                               owner_note: Path | None,
                               start_reapproved: bool,
                               owner_woken: bool,
-                              release_woken: bool,
-                              today: str | None) -> None:
+                              release_woken: bool) -> None:
   """
   Wake the open release that carries an asset, and its release owner, after a document of the asset was approved.
 
@@ -2689,7 +2709,6 @@ def _wake_on_accepted_verdict(repo_root: Path,
     start_reapproved: Whether the approved document is the asset's start document, approved once already.
     owner_woken: Whether a gate crossing this tick already woke the release owner.
     release_woken: Whether a crossing this tick already woke the open release.
-    today: Optional ISO date forwarded into the woken notes' own `# History` lines.
   """
 
   # Domain(spec.lifecycle):
@@ -2703,11 +2722,11 @@ def _wake_on_accepted_verdict(repo_root: Path,
 
   # the open release of the asset's release owner, woken when it carries the asset and no crossing told it already
   if not release_woken:
-    _wake_open_release(repo_root, asset_note, key = key, today = today)
+    _wake_open_release(repo_root, asset_note, key = key)
 
   # a re-approved start document crosses no gate, so the owner hears of it here unless a crossing already told it
   if start_reapproved and not owner_woken:
-    _wake_resolved_owner(repo_root, owner_note, asset_dir, today = today)
+    _wake_resolved_owner(repo_root, owner_note, asset_dir)
 
 
 def _to_rel_path(repo_root: Path, target: Path) -> str:
@@ -2767,8 +2786,8 @@ def _build_level_bundle(repo_root: Path,
 
   Source names the level note itself; context names the level documents, the rules layers the note's role
   needs and, on an asset-approved wake, the asset's folder, all as repo-relative paths. The playbook rides the
-  bundle as a protocol reference and guidelines ride in the payload as paths the expert reads in place, never
-  as copied files. A declared guideline path that does not resolve is reported among the bundle's warnings.
+  bundle as a protocol reference, and the guidelines are named in the payload for core to cut into pieces when
+  it queues the job. A declared guideline path that does not resolve is reported among the bundle's warnings.
 
   Args:
     repo_root: The repository root the CLI resolves settings and its own binary against.
@@ -2795,7 +2814,7 @@ def _build_level_bundle(repo_root: Path,
   # the level ladder's own documents, in writing order — only the ones written so far
   level_dir = level_note.parent
   for basename, _doc_type, _gate in LevelDoc.CHAIN:
-    doc = level_dir / basename
+    doc = doc_paths.locate(level_dir, basename)
     if doc.is_file():
       context.append(_to_rel_path(repo_root, doc))
 
@@ -2868,7 +2887,7 @@ def _build_level_bundle(repo_root: Path,
     # waiver: payload wire-key literal, same wire-schema dict as the literals above
     payload["product"] = product_record
 
-  # guidelines are named, never copied — the expert reads the real files in the tree
+  # guidelines are named by path; core cuts the files into pieces when it queues the job
   if guideline_paths:
     payload[gate_dispatch.PayloadKey.GUIDELINES] = guideline_paths
 
@@ -2888,7 +2907,7 @@ def _build_level_bundle(repo_root: Path,
     payload["warnings"] = warnings
 
   # the assembled manifests, the payload, and the per-note dedup key the guard is scoped by
-  return source, context, warnings, payload, f"{relative}:coordinator", protocols
+  return source, context, warnings, payload, gate_dispatch.coordinator_dedup_key(relative), protocols
 
 
 def _build_bundle(repo_root: Path,
@@ -2903,10 +2922,11 @@ def _build_bundle(repo_root: Path,
 
   Source names the note itself; context names the documents and folders the coordinator needs to read, all as
   repo-relative paths the pump checks for existence when it claims the job and the expert reads in place from
-  its working directory. Guidelines and the `decisions.md` registries ride in the payload as paths the expert
-  reads in place the same way. A declared path that does not
-  resolve to a file becomes a warning string for the caller's `# History` line, never a silent drop; a
-  container folder with no folder-note and a missing `decisions.md` are the exceptions and never warn.
+  its working directory. The `decisions.md` registries ride in the payload as paths the expert reads in place the
+  same way, while the guidelines are named in the payload for core to cut into pieces when it queues the job. A
+  declared path that does not resolve to a file becomes a warning string the caller reports, never
+  a silent drop; a container folder with no folder-note and a missing `decisions.md` are the exceptions and never
+  warn.
 
   Args:
     repo_root: The repository root the CLI resolves settings and its own binary against.
@@ -2924,11 +2944,11 @@ def _build_bundle(repo_root: Path,
     carries the asset's owning product's effective record (`{}` when the asset has none) —
     every undeclared inheritable key already resolved from its ancestors, so the coordinator
     persona reads product-level config straight off the wire instead of re-resolving it.
-    `payload["guidelines"]` and `payload["decisions"]` name the files the
-    expert reads in place, each omitted when nothing resolved.
+    `payload["guidelines"]` names the guideline files core cuts into pieces and `payload["decisions"]`
+    the files the expert reads in place, each omitted when nothing resolved.
     `warnings` is also folded into `payload["warnings"]` when non-empty, so an
     unresolved context path (e.g. an unresolvable `spec_targets` token) is visible to the
-    dispatched job itself, not only the caller's own `# History` line (I11).
+    dispatched job itself, not only to the caller's own report (I11).
   """
   relative = _to_rel_path(repo_root, asset_note)
 
@@ -3017,7 +3037,8 @@ def _build_bundle(repo_root: Path,
       "kind": "coordinator", "trigger": trigger, "asset": relative, "product": product_record,
   }
 
-  # guidelines and decisions are named, never copied — the expert reads the real files in the tree
+  # guidelines and decisions are named by path: core cuts the guideline files into pieces when it queues the job, and
+  # the expert reads the decisions registries in the tree
   if guideline_paths:
     payload[gate_dispatch.PayloadKey.GUIDELINES] = guideline_paths
   if decisions_paths:
@@ -3028,13 +3049,12 @@ def _build_bundle(repo_root: Path,
     # waiver: payload wire-key literal, same wire-schema dict as the literals above
     payload["doc"] = doc_transition
 
-  # an unresolved context path (e.g. an unresolvable spec_targets token) was previously
-  # visible only in the caller's `# History` line, never to the dispatched job itself — folded
-  # into the payload too so the coordinator persona can see what it's missing (I11)
+  # the job itself is told which of its context paths did not resolve, so the coordinator persona can see what it
+  # is missing
   if warnings:
     # waiver: payload wire-key literal, same wire-schema dict as the "kind"/"trigger"/"asset"/"doc" literals above
     payload["warnings"] = warnings
-  return source, context, warnings, payload, f"{relative}:coordinator"
+  return source, context, warnings, payload, gate_dispatch.coordinator_dedup_key(relative)
 
 
 def _commit(asset_dir: Path, asset_note: Path, subject: str) -> None:
@@ -3142,8 +3162,7 @@ def _has_group_wake(frontmatter: dict,
                     *,
                     raised_lags: Mapping[str, str],
                     operator_signal: bool,
-                    basenames: frozenset[str] | None = None,
-                    roots: Mapping[str, str] | None = None) -> bool:
+                    basenames: frozenset[str] | None = None) -> bool:
   """
   Check whether a tick carries a signal that a coordinator still has to act on.
 
@@ -3163,8 +3182,6 @@ def _has_group_wake(frontmatter: dict,
       a member is scanned for a transition when it carries a `spec_doc_type`
       (`spec_doc_types.is_ladder_document`).
     raised_lags: The note's stage-lag record, from `spec_job_markers.read_stage_lag`.
-    roots: Product key to the product's repo-relative spec path, the routing question's targets are resolved
-      against; `None` resolves no product.
 
   Returns:
     True when a `# Coordinator commands` section is non-empty, a coordinator-attributed ticked
@@ -3183,7 +3200,7 @@ def _has_group_wake(frontmatter: dict,
 
   # a ticked coordinator question counts only when its answer differs from the recorded fingerprint,
   # so an answer the coordinator already consumed never wakes it again
-  if (ticked_block := _find_ticked_question_block(body, roots)) is not None:
+  if (ticked_block := _find_ticked_question_block(body)) is not None:
     if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return True
 
@@ -3221,13 +3238,12 @@ def _strip_legacy_pending(fm_text: str) -> str:
 def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
                          item: dict,
                          *,
-                         today: str | None = None,
                          sibling_doc: Path | None = None,
                          group_members: list[Path] | None = None,
                          level_doc: Path | None = None,
                          asset_approved: str | None = None,
                          release_start: bool = False,
-                         release_published: bool = False,
+                         release_closed: bool = False,
                          release_member: bool = False,
                          swept_wake: bool = False,
                          state_recheck: bool = False,
@@ -3250,17 +3266,16 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   commit stamps the asset's job marker in the sidecar and records the item on the dispatch cursor.
 
   A finished job that left an approved document at the draft stage wakes the coordinator once more
-  over that document; a finish of another job over the same lag is recorded as one warning in the note's history
-  and wakes nobody. A retry over the same finished job, after a failed clear of its marker, neither wakes again nor
-  warns. A wake dispatched over a lagging document counts its lag as already woken.
-  A finished job found on arrival is retired first: a dead job's warning line is committed on its own, unless
-  the note's `# History` section already carries that line for that job in any language the plugin writes in, and
-  then nothing is written and only the marker is cleared. The job stays tracked until that commit and, for a job
-  that completed, the stage-lag commit have landed. A retired job whose note still holds a ticked launch row raises
-  the `tick-pending` wake flag in the write that clears its marker, replacing a raised `declined` wake flag, and the
-  same call redeems it, unless a `job-done` wake is already raised, a launch job is in flight, the note is halted
-  or cancelled, or the retired job was itself woken by `tick-pending`. Any dispatch consumes a raised
-  `tick-pending` flag.
+  over that document; a finish of another job over the same lag opens one incident and wakes nobody. A retry over
+  the same finished job, after a failed clear of its marker, neither wakes again nor reports. A wake dispatched over
+  a lagging document counts its lag as already woken. A finished job found on arrival is retired first; a dead one
+  leaves no mark on the note, since the core error ledger already holds its death. The job stays tracked until the
+  stage-lag commit of a job that completed has landed. What a fresh dispatch could not hand its job, such as a
+  guideline that does not resolve, opens an incident of the note, and a dispatch that lacked nothing closes it. A
+  retired job whose note still holds a ticked launch row raises the `tick-pending` wake flag in the write that clears
+  its marker, replacing a raised `declined` wake flag, and the same call redeems it, unless a `job-done` wake is
+  already raised, a launch job is in flight, the note is halted or cancelled, or the retired job was itself woken by
+  `tick-pending`. Any dispatch consumes a raised `tick-pending` flag.
 
   When `sibling_doc` is given, this is a sibling-item tick: the wake is decided by the sibling's
   own `review_result` changing rather than by `item`'s commit against `asset_note`, honoring the
@@ -3274,7 +3289,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       differs from the note's bytes as the call last read them, at its start or after the commit
       that retired a finished coordinator job; a wake that changes nothing leaves the note
       byte-identical and creates no commit. The write covers a retired (stale) trigger too, under
-      the same condition, and then carries the stamps without the warning lines. A call that
+      the same condition. A call that
       resolves no trigger writes the note only to record a gate-state stamp, and writes nothing
       when none is owed.
     - On the wake of an asset's status note, the context handed to a dispatched job lists the
@@ -3286,16 +3301,14 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       before the tick records a gate crossing, stamps the note or queues a job; when that lookup raises, the call
       raises with the gate crossing unrecorded (no ready-state or doc-state stamp, no commit of it) and the
       tick's job unqueued, so a retry observes the same crossing. What the call already did to retire a finished
-      coordinator job (the commit of its dead-job warning line or stage-lag note, its cleared tracking marker, its
+      coordinator job (the commit of its stage-lag note, its cleared tracking marker, its
       retired bundle, a wake flag or stage-lag record the stage-lag step wrote, the `tick-pending` wake flag raised
       as the job was let go) may stand.
-    - A finished coordinator job's tracking marker is cleared only after every commit of its retirement (the
-      dead-job warning line, or the stage-lag note of a finished job) has succeeded; when such a commit fails the
-      call raises and the job stays tracked, so the next tick finds it again. The note is back to the text it had;
-      when putting it back fails too, the commit's own error still propagates and the note keeps the uncommitted
-      text. A dead job's WARNING line is recorded at most once: when the note's history already carries that job's
-      line, written in any language the plugin writes in and never another job's, because an earlier tick wrote
-      it and then failed to clear the marker, the retry writes and commits nothing more and only clears the marker.
+    - A finished coordinator job's tracking marker is cleared only after the stage-lag note its ending owes is
+      committed; when that commit fails the call raises and the job stays tracked, so the next tick finds it again.
+      The note is back to the text it had; when putting it back fails too, the commit's own error still propagates
+      and the note keeps the uncommitted text.
+    - No `# History` line is written.
     - Nothing durable outlives a failed note commit. When the commit of any note write of the call fails, the call
       raises with the note back to the text it had. When putting the note back fails too, the commit's own error
       still propagates, with the restore failure attached to it as a note and named on stderr, and the note keeps
@@ -3377,7 +3390,6 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       on a sibling-item tick, never `asset_note`) or, when `group_members` is given, the grouped
       shape (`dir`, `paths`, `sha`, `author_name`, `author_email`) naming the asset directory and
       the last commit that touched it.
-    today: Optional ISO date forwarded into the `# History` line.
     sibling_doc: The sibling doc's own path, when this tick's item is one of the asset's typed
       documents rather than the status folder-note itself. None for the ordinary status-note tick;
       mutually exclusive with `group_members`.
@@ -3401,18 +3413,19 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       while a release is open. Accepted only by a status note of type `release` — any other note
       refuses it; trigger resolution short-circuits to `CoordinatorTrigger.RELEASE_START` (honoring
       the halt override); `item` is `{}` on this path.
-    release_published: True when this call is the one-hop upward dispatch raised on the level note of the
-      product owning releases after a release was published. Accepted only by a level note — any other note
-      refuses it; trigger resolution short-circuits to `CoordinatorTrigger.RELEASE_PUBLISHED` (honoring the
+    release_closed: True when this call is the one-hop upward dispatch raised on the level note of the
+      product owning releases after a release was closed. Accepted only by a level note — any other note
+      refuses it; trigger resolution short-circuits to `CoordinatorTrigger.RELEASE_CLOSED` (honoring the
       halt override); `item` is `{}` on this path.
     release_member: True when this call is the wake a release raises on one asset it carries, after its scaffold
-      or publish commit painted the asset. Accepted only by the status note of an asset that is neither a release
+      or closing commit painted the asset. Accepted only by the status note of an asset that is neither a release
       nor a level note — any other note refuses it; trigger resolution short-circuits to the `release-member`
       trigger (honoring the halt override), and a member busy with a job keeps the wake as a declined one; `item`
       is `{}` on this path.
     swept_wake: True when this call is the postman sweep's direct wake after a launch-checkbox job finished, or
-      after a retired coordinator job left a ticked launch row standing, with no commit behind it. The trigger is
-      resolved from the note's current state and its raised `job-done` or `tick-pending` flag alone, the way a
+      after a retired coordinator job left a ticked launch row standing, or the wake of an operator's edit whose
+      asset has moved, with no commit behind it. The trigger is resolved from the note's current state and its
+      raised `job-done`, `tick-pending` or `edit-moved` flag alone, the way a
       remembered wake is redeemed; with no flag raised the call does nothing. `item` is `{}` on this path.
     state_recheck: True when this call asks the coordinator to judge the asset's state afresh. Accepted only by an
       asset's status note, a release's included — any other note refuses it; trigger resolution short-circuits to the
@@ -3432,7 +3445,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
 
   Returns:
     `{"action": "refused", "reason"}` when `release_start` names a note that is not a release, or
-    `release_published` names a note that is not a level note, or `release_member` names a release or a level
+    `release_closed` names a note that is not a level note, or `release_member` names a release or a level
     note, or `state_recheck` names a note that is not an asset's status note, or `cascade_target` names a note
     that is not a change, or `asset_materialized` names a release or a level note;
     `{"action": "noop"}`; `{"action": "dispatch-stale", "trigger", "job_id"}` when the dispatch
@@ -3442,22 +3455,22 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
 
   Raises:
     RuntimeError: When the `lazycortex-core` CLI can't be resolved, exits non-zero, or answers naming no job.
-    subprocess.CalledProcessError: When a commit of the note fails — the dead-job warning line, the stage-lag
-      note of a finished job, the gate-crossing stamp or the rewritten note. The note is put back when that
+    subprocess.CalledProcessError: When a commit of the note fails — the stage-lag note of a finished job,
+      the gate-crossing stamp or the rewritten note. The note is put back when that
       succeeds; otherwise the note keeps the uncommitted text and this commit error still propagates. A failed
-      dead-job warning line or stage-lag note leaves the finished job tracked. When it is the rewritten note's
+      stage-lag note leaves the finished job tracked. When it is the rewritten note's
       commit, a job this call queued is also cancelled on a best-effort basis: a failed cancel is named on stderr
       and reported to the error ledger, and the job then stays queued for the retry to join or retire.
     OSError: When the note cannot be read, or the busy guard's sidecar write for a still-running job (its
       dispatch cursor or declined-wake flag) fails; nothing is written. When the note cannot be written or its
-      commit cannot be run, for the dead-job warning line, the stage-lag note, the gate-crossing stamp or the
+      commit cannot be run, for the stage-lag note, the gate-crossing stamp or the
       rewritten note; the note is put back when that succeeds and otherwise keeps the uncommitted text, and a
-      finished job whose warning line or stage-lag note failed stays tracked. On the rewritten note, whose job
+      finished job whose stage-lag note failed stays tracked. On the rewritten note, whose job
       was already queued, the cancel is attempted as for a failed commit and the error is re-raised. After a
       commit that landed: when the busy guard's clearing of the job marker, the sidecar or note read that decides
       its `tick-pending` wake flag, or the stage-lag
-      step's own sidecar writes after its commit, fails, the committed dead-job warning line or stage-lag note
-      stands and the job stays tracked, and the retry does not write the dead-job warning line again; when the
+      step's own sidecar writes after its commit, fails, the committed stage-lag note
+      stands and the job stays tracked; when the
       note cannot be re-read once the job is let go, the marker is already cleared. The runtime record that follows
       the rewritten note's commit fails with the note committed and the hops already run: when the marker
       update for the tracked job and the consumed wake fails, the job is not tracked, the wake is not consumed,
@@ -3499,7 +3512,6 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
                _ITEM_AUTHOR_EMAIL: item.get(_ITEM_AUTHOR_EMAIL) or email }
 
   # snapshot the note once — every branch below decides off this one read
-  today_str = flip_gate.effective_today(today)
   text = spec_paths.read_text(asset_note)
   original_text = text
   frontmatter, fm_end = flip_gate.parse_frontmatter(text)
@@ -3522,11 +3534,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
         TickAction.REASON: f"release-start on a note that is not a release: {asset_note.name}",
     }
 
-  # guard: a release-published wake belongs to the level note of the product that owns releases and to nothing else
-  if release_published and not is_level:
+  # guard: a release-closed wake belongs to the level note of the product that owns releases and to nothing else
+  if release_closed and not is_level:
     return {
         TickAction.ACTION: TickAction.REFUSED,
-        TickAction.REASON: f"release-published on a note that is not a level note: {asset_note.name}",
+        TickAction.REASON: f"release-closed on a note that is not a level note: {asset_note.name}",
     }
 
   # guard: a state recheck judges an asset's state, which only an asset's status note carries
@@ -3685,7 +3697,6 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
           and (release_member or asset_materialized or cascade_target is not None or doc_landed or _has_group_wake(
               frontmatter, body, wake_members, raised_lags = raised_lags,
               operator_signal = operator_signal, basenames = doc_basenames,
-              roots = note_ops.product_roots(repo_root),
           ))
       ):
         spec_job_markers.update(repo_root, asset_note, { JobMarker.PENDING_WAKE: JobMarker.DECLINED })
@@ -3693,29 +3704,20 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       return { TickAction.ACTION: TickAction.NOOP }
 
     # Contract:
-    # A finished coordinator job's tracking marker is cleared only after every commit of its retirement has
-    # succeeded: the dead-job WARNING line, or the stage-lag note of a finished job. When such a commit fails the
-    # call raises and the job stays tracked, so the next tick finds it again. The note is back to the text it had;
-    # when putting it back fails too, the commit's own error still propagates and the note keeps the uncommitted
-    # text.
-    # A dead job's WARNING line is recorded at most once: when the note's history already carries that job's line,
-    # written in any language the plugin writes in and never another job's, because an earlier tick wrote it and
-    # then failed to clear the marker, the retry writes and commits nothing more and only clears the marker.
+    # A finished coordinator job's tracking marker is cleared only after the stage-lag note its ending owes is
+    # committed. When that commit fails the call raises and the job stays tracked, so the next tick finds it again.
+    # The note is back to the text it had; when putting it back fails too, the commit's own error still propagates
+    # and the note keeps the uncommitted text.
 
     # Domain(spec.lifecycle):
     # # A finished coordinator job is let go only after its ending is recorded
     # When a new reason to act meets a coordinator job that has already ended, the job is let go only
-    # after everything its ending owes the asset is recorded. For a job that died, that is the warning
-    # about it in the asset's history, recorded as a step of its own before the job is let go; for a job
-    # that completed, it is the stage-lag step. If recording fails, the job stays tracked, so the next pass
-    # meets the same finished job and tries again; a warning is never lost to a job already forgotten. The
+    # after everything its ending owes the asset is recorded. For a job that completed, that is the stage-lag
+    # step; a job that died owes the asset nothing, since its death is reported as a failure of the tooling. If
+    # recording fails, the job stays tracked, so the next pass meets the same finished job and tries again. The
     # failed record is taken back by putting the note back as it was, but putting it back can fail too: then the
     # note keeps the unrecorded text, the failure is reported, and the next pass reads that text as the note's
-    # own. Yet the warning appears once: when the asset's history already carries that very job's warning,
-    # written in any language the plugin writes in, because an earlier pass recorded it and then failed to let
-    # the job go, or because the failed record could not be taken back, the next pass does not record it again
-    # and only lets the job go. Only the history itself is looked at: another job's warning never counts, and
-    # neither do the same words standing anywhere else in the note.
+    # own.
     # A launch row the asset still holds ticked when the job is let go is an order that job left undone: it
     # wakes the coordinator once more, at once, even when the new reason alone would wake nobody. It takes the
     # place of a wake turned away while the job ran. No such wake is owed while the wake of a finished launch step
@@ -3724,46 +3726,24 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
 
     # the bundle finished since the last tick — retire it now so a trigger firing this
     # same tick dispatches immediately instead of first colliding with the old dedup key (M1)
-    if marker == gate_tick.JOB_MARKER_DEAD:
-      # DEAD is not eligible for dedup matching in the first place (expert_runtime's own scan
-      # excludes it), so this guard owes only the WARNING line and never consumes the job the way
-      # DONE/CANCELLED are consumed, which would drop the line whenever this guard wins the race
-      # against gate_tick's periodic sweep of this key; the line's text is that sweep's own.
-      # The line is written and committed here, before the marker is cleared: a commit that fails
-      # puts the note back and leaves the job tracked, so the next tick retries
-      dead_line = gate_tick.coordinator_job_dead_line(
-          coordinator_job[JobMarker.TRIGGER], coordinator_job[JobMarker.JOB_ID],
-          lang = note_explainers.lang_for_note(asset_note),
-      )
-
-      # a note that already carries this job's line had it committed by a tick that then failed to
-      # clear the marker; that tick's retry writes nothing more and only clears the marker below
-      if not gate_tick.is_dead_job_recorded(
-          body, coordinator_job[JobMarker.TRIGGER], coordinator_job[JobMarker.JOB_ID],
-      ):
-        gate_tick.write_and_commit_note(
-            asset_dir, asset_note,
-            note_explainers.heal_note_text(
-                asset_note, text[:fm_end] + history_journal.append(body, dead_line, today_str, repo = repo_root),
-            ),
-            original_text = original_text,
-            subject = f"{_DISPATCH_AUTHOR_NAME}: coordinator job died on {asset_dir.name}",
-            commit = _commit,
-        )
-    else:
+    # a dead bundle holds no dedup key, and it stays for diagnostics
+    if marker != gate_tick.JOB_MARKER_DEAD:
       gate_dispatch.consume_stale_job(
           repo_root, coordinator_job[JobMarker.EXPERT], coordinator_job[JobMarker.JOB_ID])
 
-    # a finished job that left an approved document at `draft` wakes the coordinator once, then
-    # warns — the same check the gate tick runs when it sweeps the job first; that check commits
-    # the note itself
-    lagged = marker == gate_tick.JOB_MARKER_DONE and bool(
-        gate_tick.update_stage_lag(
-            asset_note, asset_dir, repo_root, today_str, job_id = coordinator_job[JobMarker.JOB_ID],
-        ),
-    )
+    # a finished job ends the matter of the dead ones before it; one that left an approved document at `draft` wakes
+    # the coordinator once, and the second time the lag is reported — the same steps the gate tick takes when it
+    # sweeps the job first; the lag check commits the note itself
+    lagged = False
+    if marker == gate_tick.JOB_MARKER_DONE:
+      gate_dispatch.retire_dead_jobs(
+          repo_root, coordinator_job[JobMarker.EXPERT],
+          gate_dispatch.coordinator_dedup_key(_to_rel_path(repo_root, asset_note)),
+      )
+      lagged = bool(gate_tick.update_stage_lag(asset_note, asset_dir, repo_root,
+                                               job_id = coordinator_job[JobMarker.JOB_ID]))
 
-    # the marker is cleared last, once every commit of the job's retirement is in: a commit that
+    # the marker is cleared last, once the commit of the job's retirement is in: a commit that
     # failed above raised with the job still tracked. A ticked launch row the job left standing raises
     # its wake in the same write, for the redemption below to carry out
     retire: dict[str, str | None] = { JobMarker.COORDINATOR_JOB: None }
@@ -3771,8 +3751,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       retire[JobMarker.PENDING_WAKE] = JobMarker.TICK_PENDING
     markers = spec_job_markers.update(repo_root, asset_note, retire)
 
-    # the retirement committed the note itself, so every branch below decides off the state it left
-    if marker == gate_tick.JOB_MARKER_DEAD or lagged:
+    # the stage-lag step may have committed the note itself, so every branch below decides off the state it left
+    if lagged:
       text = spec_paths.read_text(asset_note)
       original_text = text
       frontmatter, fm_end = flip_gate.parse_frontmatter(text)
@@ -3808,9 +3788,9 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   elif release_start:
     # halt silences the downward release-start wake the same way; `item` is empty on this synthetic path
     trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.RELEASE_START
-  elif release_published:
-    # halt silences the upward release-published wake the same way; `item` is empty on this synthetic path
-    trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.RELEASE_PUBLISHED
+  elif release_closed:
+    # halt silences the upward release-closed wake the same way; `item` is empty on this synthetic path
+    trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.RELEASE_CLOSED
   elif release_member:
     # halt silences the release's member wake the same way; `item` is empty on this synthetic path
     trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.RELEASE_MEMBER
@@ -3853,7 +3833,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   else:
     trigger = resolve_wake_trigger(repo_root, frontmatter, body, item, markers, cursor)
 
-  # nothing else claimed this tick — a raised `job-done`, `declined` or `tick-pending` wake (or a
+  # nothing else claimed this tick — a raised `job-done`, `declined`, `tick-pending` or `edit-moved` wake (or a
   # legacy install's pending-note key) redeems by re-resolving triggers against the asset's CURRENT
   # on-disk state, since the flag alone doesn't say what specifically changed meanwhile;
   # unlike the shape-specific branches above, this always scans every sibling doc in the asset
@@ -3861,11 +3841,12 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # snapshotted once, up front, and never reset below — the ORIGINAL flag value must survive
   # even when a normal-ladder trigger (COMMAND/ANSWER/DOC_TRANSITION/OPERATOR_EDIT)
   # resolves before this block ever runs, so the consumption check further down can still tell a
-  # `declined` or `tick-pending` wake was riding along on whichever trigger actually won
+  # `declined`, `tick-pending` or `edit-moved` wake was riding along on whichever trigger actually won
   redeemed_wake = markers.get(JobMarker.PENDING_WAKE)
   if trigger is None and (redeemed_wake in _REDEEMED_WAKES or legacy_pending):
     redeem_members = sorted(
-        entry for entry in asset_dir.iterdir() if spec_doc_types.is_ladder_document(entry, doc_basenames)
+        entry for entry in doc_paths.list_documents(asset_dir)
+        if spec_doc_types.is_ladder_document(entry, doc_basenames)
     )
     if is_level:
       trigger, group_transitions = _resolve_level_trigger(
@@ -3926,7 +3907,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # # A cancellation is a change everyone concerned has to see
     # Cancelling an asset, or lifting the cancellation, changes what the product's next release carries, so the
     # product that owns releases is told, exactly as it is told when a design is approved. A release is told the
-    # same way when it is cancelled itself: a cancelled release is closed and no longer stands in the way of a
+    # same way when it is cancelled itself: a cancelled release is finished and no longer stands in the way of a
     # new one. The approval of a release's own design is never such a change, since a release is created with
     # that gate already closed. A cancellation also changes the cancelled note's own state, so the note's own
     # coordinator is woken to put it in order, whoever made the change, when nothing else has woken it —
@@ -3990,7 +3971,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # before the tick records a gate crossing, stamps the note or queues a job. When that lookup raises, the call
   # raises with the gate crossing unrecorded (no ready-state or doc-state stamp, no commit of it) and the tick's
   # job unqueued, so a retry observes the same crossing. What the call already did to retire a finished
-  # coordinator job (the commit of its dead-job warning line or stage-lag note, its cleared tracking marker, its
+  # coordinator job (the commit of its stage-lag note, its cleared tracking marker, its
   # retired bundle, a wake flag or stage-lag record the stage-lag step wrote, the `tick-pending` wake flag raised as
   # the job was let go) may stand.
 
@@ -4040,13 +4021,12 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
 
     # the hop runs after the record lands, so a failing release owner can't lose the stamp
     if owner_edge_crossed:
-      _wake_resolved_owner(repo_root, owner_note, asset_dir, today = today)
+      _wake_resolved_owner(repo_root, owner_note, asset_dir)
 
     # a member's cancellation, or a crossing that moves the asset into or out of the delta, changes what the open
     # release builds, so that release is told too
     if member_cancel_crossed or delta_crossed:
-      _wake_open_release(repo_root, asset_note, key = hop_key, members_only = not delta_crossed,
-                         today = today)
+      _wake_open_release(repo_root, asset_note, key = hop_key, members_only = not delta_crossed)
     return { TickAction.ACTION: TickAction.NOOP }
 
   # an accepted verdict on one of the asset's documents, read before the dispatch while every stage still stands as
@@ -4156,6 +4136,9 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   response = gate_dispatch.core_dispatch_job(repo_root, bundle)
   job_id: str = response[gate_dispatch.WireKey.JOB_ID]
 
+  # core tells what it could not do for the job it queued, such as a guideline it could not cut into pieces
+  warnings.extend(gate_dispatch.read_answer_warnings(response))
+
   # whether the answer names a job that was queued before this call, and whether that job has
   # already finished. A dedup hit matching a finished-but-unconsumed bundle is retired rather than
   # tracked — left unconsumed, the same terminal bundle would keep matching this dedup key on
@@ -4190,7 +4173,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # stamp the answered-question fingerprint so an identical ticked block never re-fires ANSWER
   # once this worker has already reacted to it (I1/I-D)
   answered_block = (
-      _find_ticked_question_block(body, note_ops.product_roots(repo_root))
+      _find_ticked_question_block(body)
       if trigger == CoordinatorTrigger.ANSWER else None
   )
   if answered_block is not None:
@@ -4212,24 +4195,14 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     fm_text = gate_tick.set_fm_json(fm_text, SpecCoordinatorDocStateKey.STATE, state)
 
     # a lagging document this wake fired over spends its one wake once the note is committed below
-    lag_docs = [ asset_dir / name for name in group_transitions or { basename: new_value } ]
-
-  # the wake itself leaves no `# History` line — `# History` records the asset's own
-  # transitions, not this worker's mechanics; a dispatch warning (an unresolved context path)
-  # is still landed, one line each, never a silent skip — on a fresh dispatch only, a retired
-  # trigger lands the stamps alone
-  new_body = body
-  if not stale:
-    for warning in warnings:
-      new_body = history_journal.append(new_body, warning, today_str, repo = repo_root)
+    lag_docs = [ doc_paths.locate(asset_dir, name) for name in group_transitions or { basename: new_value } ]
 
   # Contract:
   # The status folder-note MUST be written and committed in this final write only when the produced
   # text differs from the note's bytes as the call last read them, at its start or after the commit
-  # that retired a finished coordinator job — a frontmatter stamp, a legacy-key strip, or a warning
-  # line. The write covers a retired (stale) trigger under the same condition, and then carries the
-  # stamps without the warning lines. A dead-job WARNING line, or the stage-lag note of a finished
-  # job, is committed on its own before that, and the text the retirement left is then the starting
+  # that retired a finished coordinator job — a frontmatter stamp or a legacy-key strip. The write covers a
+  # retired (stale) trigger under the same condition. The stage-lag note of a finished job is committed on its own
+  # before that, and the text the retirement left is then the starting
   # bytes. A wake that changes nothing MUST leave the note byte-identical and MUST NOT create a
   # commit. A call that resolves no trigger writes the note only to record a gate-state stamp, and
   # writes nothing when none is owed.
@@ -4275,9 +4248,9 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # Once the record is in, the parties the change concerns are told whatever becomes of the rest.
 
   # write and commit only when something above actually changed the note — an I6 stamp, a
-  # legacy-key strip, a warning line; a plain wake leaves the note
+  # legacy-key strip; a plain wake leaves the note
   # byte-identical and costs no commit at all, so explainer healing rides real writes only
-  new_text = fm_text + new_body
+  new_text = fm_text + body
   if new_text != original_text:
     # the note is committed before anything else is recorded about this wake: a commit that fails
     # puts the note back and raises with no job tracked, no wake consumed, no cursor moved and no
@@ -4324,10 +4297,10 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # that carried this tick is consumed so it cannot fire a second coordinator. The flag values
     # consume on two terms: `job-done` only when it actually won resolution (`trigger == JOB_DONE`)
     # — a wake this tick preempted (a command, an answer) keeps its flag and fires on a later tick.
-    # `declined` and `tick-pending` are consumed on ANY dispatch of this asset, whichever trigger
-    # won: `declined` carries no trigger identity of its own to wait for, and every coordinator job
-    # is owed every ticked launch row, so leaving either set past a dispatch that already covers it
-    # would just re-redeem it next tick
+    # `declined`, `tick-pending` and `edit-moved` are consumed on ANY dispatch of this asset, whichever
+    # trigger won: `declined` and `edit-moved` carry no trigger identity of their own to wait for, and
+    # every coordinator job is owed every ticked launch row, so leaving any of them set past a dispatch
+    # that already covers it would just re-redeem it next tick
     changes: dict[str, dict | list | str | None] = {}
     if not stale:
       changes[JobMarker.COORDINATOR_JOB] = {
@@ -4347,34 +4320,40 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # the job reads the note as it now stands, so a wake an earlier change could not deliver is owed no more
     error_report.resolve_marked(repo_root, f"{PluginIncident.WAKE}{_to_rel_path(repo_root, asset_note)}")
 
+    # Decision: what the job lacks is reported, not written into the note — the operator's journal carries what the
+    # operator did and what became of it, and a missing file is a fault of the setup.
+
+    # what the queued job lacks is reported as an incident of the note, and a dispatch that lacked nothing closes it
+    if not stale:
+      job_warnings.report(repo_root, asset_note, job_warnings.COORDINATOR_STEP, warnings)
+
     # the cursor moves so the handled item's commit never re-fires a later lookback — a retired
     # trigger counts as handled too
     _stamp_dispatch_cursor(repo_root, asset_note, item.get(_ITEM_SHA))
 
-    # a lagging document this wake fired over has spent its one wake; the next finish only warns
+    # a lagging document this wake fired over has spent its one wake; the next finish only reports
     if lag_docs:
       gate_tick.record_stage_lag_wake(repo_root, asset_note, lag_docs)
   finally:
     # an approval crossing wakes the release owner's level coordinator only after this asset's own
     # dispatch has landed, one hop, best-effort, so a broken release owner can't strand it (N2)
     if owner_edge_crossed:
-      _wake_resolved_owner(repo_root, owner_note, asset_dir, today = today)
+      _wake_resolved_owner(repo_root, owner_note, asset_dir)
 
     # a member's cancellation, or a crossing that moves the asset into or out of the delta, changes what the open
     # release builds, so that release is told too
     if member_cancel_crossed or delta_crossed:
-      _wake_open_release(repo_root, asset_note, key = hop_key, members_only = not delta_crossed,
-                         today = today)
+      _wake_open_release(repo_root, asset_note, key = hop_key, members_only = not delta_crossed)
 
     # an accepted verdict wakes the open release carrying the asset, and the owner on a re-approved start
     # document; a release a crossing already told is not told twice
     if accepted_docs:
       _wake_on_accepted_verdict(repo_root, asset_dir, asset_note, key = hop_key, owner_note = owner_note,
                                 start_reapproved = start_reapproved, owner_woken = owner_edge_crossed,
-                                release_woken = member_cancel_crossed or delta_crossed, today = today)
+                                release_woken = member_cancel_crossed or delta_crossed)
 
       # a change whose cascade waits for this asset is told its document was approved
-      _wake_waiting_changes(repo_root, asset_dir, today = today)
+      _wake_waiting_changes(repo_root, asset_dir)
 
   # this tick's own trigger was retired, not dispatched
   if stale:
@@ -4388,6 +4367,201 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       TickAction.JOB_ID: job_id,
       TickAction.WARNINGS: warnings,
   }
+
+
+def _follow_moved(path: Path) -> Path:
+  """
+  Name where a changed file lies now, when the asset around it moved on or off a shelf after the change.
+
+  Args:
+    path: The changed file's absolute, resolved path.
+
+  Returns:
+    The file's present path; the path as given when the file lies there, or is found nowhere.
+  """
+  return asset_shelves.locate(Path.cwd().resolve(), path) or path
+
+
+def _find_all_owners(changed: list[Path]) -> list[Path]:
+  """
+  Find the status notes of the assets that hold some changed files.
+
+  Args:
+    changed: The changed files' absolute, resolved paths.
+
+  Returns:
+    The notes, each once.
+  """
+  top = Path.cwd().resolve()
+  owners = ( _find_owner_status_note(path.parent, top) for path in changed )
+  return list(dict.fromkeys(note for note in owners if note is not None))
+
+
+def has_unseen_operator_edit(repo_root: Path, asset_note: Path) -> bool:
+  """
+  Tell whether the operator changed an asset in a way that wakes its coordinator after it was last dispatched on.
+
+  Args:
+    repo_root: The repository root.
+    asset_note: The asset's status note.
+
+  Returns:
+    True when such a commit is there; False when every commit since only reworded the asset's documents or touched
+    an asset inside it, without a recorded dispatch to compare with, and when git cannot read the commits since it.
+
+  Raises:
+    OSError: When git cannot be run or the asset's files cannot be read.
+  """
+  # guard: without a recorded dispatch there is nothing to compare with
+  if ( cursor := _read_dispatch_cursor(repo_root, asset_note) ) is None:
+    return False
+
+  # the same judgement a tick makes: an operator's commit that only rewords the documents wakes nobody
+  scope = [ _to_rel_path(repo_root, asset_note.parent) ]
+  return bool(_query_operator_commits(repo_root, f"{cursor}..{_GIT_HEAD}", scope)) and \
+      not _is_text_only_window(repo_root, asset_note, cursor)
+
+
+def find_all_unseen_edits(repo_root: Path, assets: Iterable[Path]) -> list[Path]:
+  """
+  Find the assets, those inside the given ones included, that an operator's commit still waits to wake.
+
+  Args:
+    repo_root: The repository root.
+    assets: The asset folders.
+
+  Returns:
+    The folders with such a commit, each once.
+
+  Raises:
+    OSError: When git cannot be run or a note cannot be read.
+  """
+  folders = dict.fromkeys(Path(folder) for asset in assets for folder, _dirs, _files in os.walk(asset))
+  return [
+      folder for folder in folders
+      if asset_settle.is_asset(folder) and has_unseen_operator_edit(repo_root, folder / f"{folder.name}.md")
+  ]
+
+
+def wake_moved(repo_root: Path, edited: Iterable[Path]) -> None:
+  """
+  Wake the coordinators of assets that moved before an operator's commit on them was dispatched.
+
+  Notes:
+    - Queues a job and commits as any dispatch does; a halted asset, or one busy with a job, gets none.
+    - A wake that fails is named on stderr, left for the next collect sweep and not raised, and the assets after it
+      are still woken.
+
+  Args:
+    repo_root: The repository root.
+    edited: The asset folders as they were before the move; one still there is left to the watch, and one found
+      nowhere is passed over.
+  """
+
+  # Domain(spec.lifecycle):
+  # # An edit made just before a move is not lost
+  # The watch finds an edit by the folder it was made in, and passes over a file that is no longer there. When an
+  # asset leaves for its place before the watch has come to the edit, nothing would tell the coordinator about it.
+  # So the coordinator is woken at the new place and reads the asset as it stands, the edit included. A wake that
+  # does not get through is made again until it does.
+
+  for asset in edited:
+    # guard: an asset that stayed is still found by the watch
+    if asset.exists() or ( place := asset_shelves.locate(repo_root, asset) ) is None:
+      continue
+    note = place / f"{place.name}.md"
+
+    # the wake is recorded before it is made, because no commit under the new path carries the edit: one that fails
+    # is delivered by the next collect sweep; a finished job's own wake is delivered there already
+    try:
+      if spec_job_markers.read(repo_root, note).get(JobMarker.PENDING_WAKE) != JobMarker.JOB_DONE:
+        spec_job_markers.update(repo_root, note, { JobMarker.PENDING_WAKE: JobMarker.EDIT_MOVED })
+      coordinator_dispatch(note, {}, swept_wake = True)
+    # waiver: the move has landed, so a failed wake stops neither the caller nor the next wake; the collect sweep
+    # that makes it again fails, and so reaches the error ledger, for as long as the cause lasts
+    except Exception as error:  # pylint: disable=broad-exception-caught
+      sys.stderr.write(f"asset-place: wake after the move failed: {error!r}\n")
+
+
+@contextlib.contextmanager
+def keep_edits(assets: Collection[Path]) -> Iterator[None]:
+  """
+  Hold a block that may move assets, and wake each moved one an operator's commit still waited on before it.
+
+  Notes:
+    - The wakes run when the block ends, by an exception too; each queues a job and commits as any dispatch does.
+    - A failure to read the history or to wake is reported and not raised; after a failed read no wake follows.
+
+  Args:
+    assets: The asset folders as they are before the block, resolved, all of one catalog.
+
+  Returns:
+    A context manager that yields nothing.
+  """
+  repo_root: Path | None = None
+  edited: list[Path] = []
+
+  # the commits are read before the move, because none is found by the new path
+  try:
+    if ( first := next(iter(assets), None) ) is not None:
+      repo_root = flip_gate.repo_root(first)
+      edited = find_all_unseen_edits(repo_root, assets)
+  # waiver: the marks are already committed, so a failed look at the history never keeps the asset from its place
+  except Exception as error:  # pylint: disable=broad-exception-caught
+    sys.stderr.write(f"asset-place: {error!r}\n")
+
+  # the wakes follow whatever the block did
+  try:
+    yield
+  finally:
+    if repo_root is not None:
+      wake_moved(repo_root, edited)
+
+
+def settle_and_wake(assets: Collection[Path]) -> dict[Path, Path]:
+  """
+  Move finished or reopened assets to their places, keeping an operator's commit that still waits on them.
+
+  Such a commit is one nobody has judged yet. The coordinator of a moved asset that has one is woken at the new
+  place.
+
+  Notes:
+    - Commits the moves; a wake queues a job and commits as any dispatch does.
+    - A failure to read the history, to move or to wake is reported and not raised. After a failed read of the
+      history no wake follows; a failed wake leaves the move in place.
+
+  Args:
+    assets: The asset folders, resolved, all of one catalog.
+
+  Returns:
+    The former folder of each given asset that lies elsewhere now, mapped to its new one, an asset carried along by
+    the one around it included.
+
+  Raises:
+    WorkerTerminated: When a SIGTERM arrived while a move was being made, in a worker that holds terminations.
+  """
+  with keep_edits(assets):
+    return asset_settle.settle_quietly(assets)
+
+
+def _is_settled(repo_root: Path, sha: object, asset: Path) -> bool:
+  """
+  Tell whether no operator committed to an asset after the range a tick was raised for.
+
+  Args:
+    repo_root: The repository root.
+    sha: The last commit of that range; anything but a sha bounds nothing.
+    asset: The asset folder.
+
+  Returns:
+    False when git names such a commit, so the next tick has to find the asset in place; True otherwise, also when
+    `sha` bounds nothing or git cannot read the commits after it.
+
+  Raises:
+    OSError: When git cannot be run.
+  """
+  return not isinstance(sha, str) or not sha or \
+      not _query_operator_commits(repo_root, f"{sha}..{_GIT_HEAD}", [ _to_rel_path(repo_root, asset) ])
 
 
 def _rekey_to_own_commit(repo_root: Path, item: dict, rel_path: str) -> dict:
@@ -4477,14 +4651,13 @@ def _find_deleted_path_owner(repo_root: Path, deleted: Path) -> Path | None:
   return level_note if level_note is not None and level_note.is_file() else None
 
 
-def _dispatch_deleted_path(deleted: Path, item: dict, today: str | None) -> dict:
+def _dispatch_deleted_path(deleted: Path, item: dict) -> dict:
   """
   Run the dispatch for one deleted path — an operator edit on the note that still owns its place.
 
   Args:
     deleted: The deleted file's absolute, resolved path.
     item: The git-watch item the path came from (its commit fields ride into the dispatch).
-    today: Optional ISO date forwarded into the note's own `# History` line.
 
   Returns:
     The tick's result dict; `{"action": "noop"}` when the deletion is bot-authored or no
@@ -4503,10 +4676,10 @@ def _dispatch_deleted_path(deleted: Path, item: dict, today: str | None) -> dict
     return { TickAction.ACTION: TickAction.NOOP }
 
   # an ordinary operator-edit wake on the owner — the deleted file has no frontmatter to read
-  return coordinator_dispatch(owner, item, today = today)
+  return coordinator_dispatch(owner, item)
 
 
-def _dispatch_single_path(changed: Path, item: dict, today: str | None) -> dict:
+def _dispatch_single_path(changed: Path, item: dict) -> dict:
   """
   Run the single-file dispatch for one changed path — a document or a folder-note.
 
@@ -4514,27 +4687,35 @@ def _dispatch_single_path(changed: Path, item: dict, today: str | None) -> dict:
   every other match IS the folder-note the routine's own `any_of` member selected. The owner's
   own role then picks the ladder: an asset's status note runs the asset one, a product's or the
   catalog root's level note the level one, and a note carrying neither is nobody's object. A path
-  that no longer exists is a deletion and wakes the note that still owns its place instead.
+  that no longer exists is a deletion and wakes the note that still owns its place instead. A part of a document
+  stands for that document.
 
   Args:
     changed: The changed file's absolute, resolved path.
     item: The git-watch item the path came from (its commit fields ride into the dispatch).
-    today: Optional ISO date forwarded into the note's own `# History` line.
 
   Returns:
     The tick's result dict; `{"action": "noop"}` on every guard (no owning note, a note without
-    a coordination role, a document of the other ladder, a deletion that is bot-authored or
-    that no coordinated note owns).
+    a coordination role, a part whose document is gone, a document of the other ladder, a deletion that is
+    bot-authored or that no coordinated note owns).
   """
   # a path that no longer exists is a deletion, routed to whichever note still owns where it lay
   if not changed.is_file():
-    return _dispatch_deleted_path(changed, item, today)
+    return _dispatch_deleted_path(changed, item)
+
+  # a part stands for the document it belongs to, while an attachment with a type of its own stands for itself
+  if not spec_doc_types.is_ladder_document(changed):
+    changed = _find_whole(changed)[-1]
+
+  # guard: a part whose document is gone belongs to nobody
+  if not changed.is_file():
+    return { TickAction.ACTION: TickAction.NOOP }
 
   # a document basename resolves to the folder-note that owns it, by where the document lies;
   # every other match IS the folder-note the routine's own `any_of` member selected
   repo_root = flip_gate.repo_root(changed.parent)
   is_document = spec_doc_types.is_ladder_document(changed) or changed.name in LevelDoc.BASENAMES
-  owner = _resolve_owner_note(repo_root, changed) if is_document or _is_release_plan(changed) else changed
+  owner = _resolve_owner_note(repo_root, changed) if is_document or release_plan.is_plan_file(changed) else changed
 
   # guard: no folder-note owns this path (a bare folder, or a race with a deletion) — nothing
   # this worker tracks a coordinator job against
@@ -4561,8 +4742,8 @@ def _dispatch_single_path(changed: Path, item: dict, today: str | None) -> dict:
   # the changed document, when the tick named one rather than the note itself
   doc = changed if is_document else None
   if role == _SPEC_ROLE_STATUS:
-    return coordinator_dispatch(owner, item, today = today, sibling_doc = doc)
-  return coordinator_dispatch(owner, item, today = today, level_doc = doc)
+    return coordinator_dispatch(owner, item, sibling_doc = doc)
+  return coordinator_dispatch(owner, item, level_doc = doc)
 
 
 def main(argv: list[str]) -> int:
@@ -4632,6 +4813,9 @@ def _run_tick(argv: list[str]) -> int:
   never does is carry a `review_result` transition, so a bot-authored commit landing nothing
   but its verdict reaches no trigger at all.
 
+  Once its dispatches are over, an asset they were for that is not at its place moves there, unless something holds
+  it; an asset with a failed member waits for the retry.
+
   Guarantees:
     - When at least one owner or orphan dispatch raised, or a member's owner could not be resolved, the last
       stdout line is a JSON object whose `failed_paths` names exactly the failed member paths, and the exit
@@ -4640,9 +4824,8 @@ def _run_tick(argv: list[str]) -> int:
       `failed_paths` as well, and it does not stop the dispatch of the other members.
 
   Args:
-    argv: Command-line arguments, excluding the program name — the item JSON as the one positional argument,
-      an optional `--today <date>` pinning the ISO date into the emitted history line, and an optional
-      `--release-start <note path>`, with which the item JSON is not read at all.
+    argv: Command-line arguments, excluding the program name — the item JSON as the one positional argument
+      and an optional `--release-start <note path>`, with which the item JSON is not read at all.
 
   Returns:
     Exit code. With `--release-start` the release's status note is woken with the release-start trigger, the
@@ -4660,10 +4843,6 @@ def _run_tick(argv: list[str]) -> int:
   # waiver: argparse CLI signature -- positional argument name
   parser.add_argument("item_json", type = str, nargs = "?", default = "")
   # waiver: argparse CLI signature -- option flag + default
-  parser.add_argument("--today", default = None,
-                      # waiver: one-off human-facing message -- argparse help text
-                      help = "ISO date pinned into the emitted history line")
-  # waiver: argparse CLI signature -- option flag + default
   parser.add_argument("--release-start", default = "",
                       # waiver: one-off human-facing message -- argparse help text
                       help = "a release's status note to wake with the release-start trigger, no git item")
@@ -4672,7 +4851,7 @@ def _run_tick(argv: list[str]) -> int:
   # the downward release-start hop names a note and carries no git item at all
   if args.release_start:
     print(json.dumps(coordinator_dispatch(
-        (Path.cwd() / args.release_start).resolve(), {}, today = args.today, release_start = True,
+        (Path.cwd() / args.release_start).resolve(), {}, release_start = True,
     )))
     return 0
 
@@ -4725,7 +4904,7 @@ def _run_tick(argv: list[str]) -> int:
         owner_item = _rekey_to_own_commit(
             Path.cwd(), { **item, _ITEM_DIR: owner_dir, _ITEM_PATHS: owner_paths }, owner_dir,
         )
-        result = coordinator_dispatch(asset_note, owner_item, today = args.today, group_members = siblings)
+        result = coordinator_dispatch(asset_note, owner_item, group_members = siblings)
       # waiver: the tick's per-owner error boundary — one broken asset must not stop the rest
       except Exception as error:
         sys.stderr.write(f"coordinator-dispatch: {owner_dir}: {error!r}\n")
@@ -4741,13 +4920,21 @@ def _run_tick(argv: list[str]) -> int:
       orphan_path = _to_rel_path(Path.cwd(), orphan)
       try:
         orphan_item = _rekey_to_own_commit(Path.cwd(), { **item, _ITEM_PATH: orphan_path }, orphan_path)
-        result = _dispatch_single_path(orphan, orphan_item, args.today)
+        result = _dispatch_single_path(orphan, orphan_item)
       # waiver: the tick's per-orphan error boundary — one broken document must not stop the rest
       except Exception as error:
         sys.stderr.write(f"coordinator-dispatch: {orphan_path}: {error!r}\n")
         failed_paths.append(orphan_path)
         continue
       print(json.dumps(result))
+
+    # an operator's hand-set mark was judged above, so the asset may leave for its place now; one that holds a path
+    # the tick failed on waits for the retry, which names the path as it is now
+    settle_and_wake([
+        note.parent for note in owners
+        if not any(Path(failed).is_relative_to(_to_rel_path(Path.cwd(), note.parent)) for failed in failed_paths)
+        and _is_settled(Path.cwd(), item.get(_ITEM_SHA), note.parent)
+    ])
 
     # every dispatch ran clean — nothing for the daemon to retry
     if not failed_paths:
@@ -4774,10 +4961,12 @@ def _run_tick(argv: list[str]) -> int:
 
   # the daemon spawns this command with cwd = repo root (routine_types.dispatch_git), so a
   # relative item path resolves against the current directory
-  changed = (Path.cwd() / raw_path).resolve()
+  changed = _follow_moved((Path.cwd() / raw_path).resolve())
 
   # print the tick's result as JSON on stdout, where the daemon reads it
-  print(json.dumps(_dispatch_single_path(changed, item, args.today)))
+  print(json.dumps(_dispatch_single_path(changed, item)))
+  settle_and_wake([ note.parent for note in _find_all_owners([ changed ])
+                    if _is_settled(Path.cwd(), item.get(_ITEM_SHA), note.parent) ])
   return 0
 
 

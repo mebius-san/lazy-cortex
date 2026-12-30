@@ -60,8 +60,11 @@ _RETIRED_EVERYWHERE = frozenset({ "Start testing", "Start coding", "Start data e
 # The retired per-tool implementation launch, with or without the tool named in parentheses.
 _START_IMPLEMENTATION_RE = re.compile(r"Start implementation(?: \(.*\))?")
 
-# The labels only a release note or a level note still carries; on any other asset note they are retired.
-_RETIRED_ON_ASSETS = frozenset({ GateCheckbox.WRITE_ARCHITECTURE, GateCheckbox.PUBLISH })
+# The label under which earlier versions hung the row that closes a release.
+OLD_CLOSE_LABEL = "Publish"
+
+# The labels only a release note or a level note carried; on any other asset note they are retired.
+_RETIRED_ON_ASSETS = frozenset({ GateCheckbox.WRITE_ARCHITECTURE, OLD_CLOSE_LABEL })
 
 # A retired per-tool plan launch on an asset note: any `Write <tool>-plan` but the asset's own `Write test-plan`.
 _TOOL_PLAN_RE = re.compile(rf"(?!{re.escape(GateCheckbox.WRITE_TEST_PLAN)}$){GateCheckbox.WRITE_VERB} \S+-plan")
@@ -203,7 +206,7 @@ def _is_retired(label: str, *, asset_note: bool) -> bool:
   # Earlier versions hung rows that started an asset's implementation, its testing, its coding, its data entry or
   # its documentation, a per-tool plan, a design revision on a level, and — on an ordinary asset — the architecture
   # writing and the publication. Today the implementation of every asset is a build of its product's release, so
-  # none of those rows exists on an asset any more: only a release plans, builds, tests and publishes, and only a
+  # none of those rows exists on an asset any more: only a release plans, builds, tests and is closed, and only a
   # product writes its architecture. An asset keeps its own test cases row, and a research asset its own start row.
   # A retired row is dropped from the note, ticked or not; it is never turned into a current row, because an old
   # tick would then launch work nobody asked for now.

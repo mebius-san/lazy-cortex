@@ -64,7 +64,10 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import apply_request  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import source_attribution  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -170,7 +173,7 @@ def _note_source_requests(note_text: str) -> list[str]:
   Returns:
     The list values in declaration order, unquoted; empty when the key is absent or empty.
   """
-  _fm, fm_end = apply_request.parse_frontmatter(note_text)
+  _fm, fm_end = source_attribution.parse_frontmatter(note_text)
   return spec_frontmatter.read_list(note_text[:fm_end], _SOURCE_REQUESTS_KEY)
 
 
@@ -194,7 +197,7 @@ def _find_member_start_doc(repo: Path, note: Path) -> Path | None:
   # the member's own product decides what its type starts from, wherever the release that carries it lives
   _key, record = resolve_product.effective_record_by_path(repo, note.resolve().relative_to(repo).as_posix())
   start_name, _start_type = asset_types.start_doc(asset_types.type_of(note), record or {})
-  start = note.parent / start_name if start_name else None
+  start = doc_paths.locate(note.parent, start_name) if start_name else None
   return start if start is not None and start.is_file() else None
 
 
@@ -228,24 +231,23 @@ def _build_release_plan_sources(repo: Path, release_text: str, *, record: dict, 
     Wikilink targets. For `test-plan.md`: the owner's root `test-plan.md`, then every included asset's own
     `test-plan.md`, then every included asset's start document. For `code-plan.md`: every included asset's start
     document, then every included asset's `ui-design.md`, then the owner's root `architecture.md`, then every
-    attachment in an included asset's folder and every attachment lying directly in the folder of the product and
-    of each product down to an included asset's own, each as its whole path from the vault root with its suffix.
-    Assets
-    come in `spec_includes` order; a document that does not exist is left out, and a cancelled asset contributes
-    nothing.
+    attachment that is neither markdown nor hidden among each included asset's own files and among those of the
+    product and of each product down to an included asset's own, the files of their documents' own folders included,
+    each as its whole path from the vault root with its suffix. Assets come in `spec_includes` order; a document
+    that does not exist is left out, and a cancelled asset contributes nothing.
   """
 
   # Domain(spec.notes):
   # # A release's plans cite the documents they are written from
   # The development and test plans of a release are written from the documents of the assets the release carries.
   # Each plan names those documents as its sources the moment it is created, and again whenever the release is
-  # rebuilt, so whoever writes it finds them on the plan itself. The development plan cites the starting document
-  # of every included asset, in the order the release lists them, then the interface design of every included
-  # asset that has one, then the product's architecture, then the attachments beside the documents of every
-  # included asset. The product's own level documents are read by rule and are not cited. The test plan
-  # cites the product's own test plan, then the test plan of every included asset, then the starting document of
-  # every included asset, each in the order the release lists them. A document that does not exist yet is not
-  # cited, since a citation must lead somewhere. A cancelled included asset is abandoned and built into nothing,
+  # rebuilt, so whoever writes it finds them on the plan itself. The development plan cites the starting document of
+  # every included asset, in the order the release lists them, then the interface design of every included asset that
+  # has one, then the product's architecture, then the attachments of every included asset and of the products those
+  # assets belong to, markdown ones aside. The product's own level documents are read by rule and are not cited. The
+  # test plan cites the product's own test plan, then the test plan of every included asset, then the starting
+  # document of every included asset, each in the order the release lists them. A document that does not exist yet is
+  # not cited, since a citation must lead somewhere. A cancelled included asset is abandoned and built into nothing,
   # so it contributes no document to either plan.
 
   # the included assets, in the order the release lists them; a cancelled one is built into nothing, so it cites
@@ -259,23 +261,23 @@ def _build_release_plan_sources(repo: Path, release_text: str, *, record: dict, 
 
   # a test plan reads the product's test plan and each member's before the members' designs
   if plan_name == SiblingDoc.TEST_PLAN:
-    plans = [ root / LevelDoc.TEST_PLAN ] if root is not None else []
-    plans.extend(note.parent / SiblingDoc.TEST_PLAN for note in members)
+    plans = [ doc_paths.locate(root, LevelDoc.TEST_PLAN) ] if root is not None else []
+    plans.extend(doc_paths.locate(note.parent, SiblingDoc.TEST_PLAN) for note in members)
     sources = [ plan for plan in plans if plan.is_file() ] + starts
     attachments: list[Path] = []
   else:
     # a development plan reads the members' designs and interface designs, then the architecture; the product's
     # own level documents are read by rule and are never cited
-    looks = [ note.parent / LevelDoc.UI_DESIGN for note in members ]
+    looks = [ doc_paths.locate(note.parent, LevelDoc.UI_DESIGN) for note in members ]
     sources = [ *starts, *( look for look in looks if look not in starts ),
-                *( [ root / LevelDoc.ARCHITECTURE ] if root is not None else [] ) ]
+                *( [ doc_paths.locate(root, LevelDoc.ARCHITECTURE) ] if root is not None else [] ) ]
     sources = [ source for source in sources if source.is_file() ]
 
-    # and every attachment of any type that lies beside a member's documents, then beside the documents of the
-    # product and of each product down to a member's own
+    # and every attachment of any type of a member's documents, then of the documents of the product and of each
+    # product down to a member's own
     material = resolve_product.build_design_material(repo, note.resolve().relative_to(repo.resolve()).as_posix())
     folders = [ member.parent for member in members if member.parent.is_dir() ]
-    beside = [ entry for folder in folders for entry in sorted(folder.iterdir()) if entry.is_file() ]
+    beside = [ entry for folder in folders for entry in resolve_product.list_own_files(folder) ]
     attachments = [ entry for entry in ( *beside, *( repo / path for path in material[_MATERIAL_FILES] ) )
                     if entry.suffix != _MD_SUFFIX and not entry.name.startswith(_HIDDEN_PREFIX) ]
 
@@ -469,7 +471,7 @@ def render_seed(repo: Path,
 
   # the note's own declarations drive the template chain, exactly as a scaffold's would
   note_text = note_path.read_text(encoding = "utf-8")
-  note_fm, _fm_end = apply_request.parse_frontmatter(note_text)
+  note_fm, _fm_end = source_attribution.parse_frontmatter(note_text)
 
   # a product's own level note is seeded from the product context even when the caller named
   # the product; only an asset's status note drives the asset-type chain
@@ -497,7 +499,7 @@ def render_seed(repo: Path,
     doc_text = scaffold_asset.inject_iconize(doc_text, doc_paint[0], doc_paint[1] or "")
 
   # the seeded frontmatter, split off the body so its keys can be settled on their own
-  _doc_fm, doc_fm_end = apply_request.parse_frontmatter(doc_text)
+  _doc_fm, doc_fm_end = source_attribution.parse_frontmatter(doc_text)
   fm_text = doc_text[:doc_fm_end]
 
   # Domain(spec.notes):
@@ -523,7 +525,7 @@ def render_seed(repo: Path,
 
   # the seeded doc is an unwritten skeleton inheriting the note's request attribution; the list writer quotes each
   # `[[...]]` member — bare, it parses as a nested YAML list
-  fm_text = apply_request.set_fm_list(_set_stage_empty(fm_text), _SOURCE_REQUESTS_KEY,
+  fm_text = source_attribution.set_fm_list(_set_stage_empty(fm_text), _SOURCE_REQUESTS_KEY,
                                       _note_source_requests(note_text))
   return fm_text + doc_text[doc_fm_end:], record
 
@@ -541,7 +543,8 @@ def complete_frontmatter(repo: Path, doc: Path, text: str, *, doc_type: str) -> 
 
   Args:
     repo: Repository root the templates and declarations are resolved against.
-    doc: Path of the document; its folder-note is `<folder>/<folder>.md`.
+    doc: Path of the document, in either form; the folder-note beside it is `<folder>/<folder>.md` of the asset,
+      product or release folder that holds it.
     text: The document's text.
     doc_type: The document's declared type, which the seed is rendered for.
 
@@ -569,14 +572,15 @@ def complete_frontmatter(repo: Path, doc: Path, text: str, *, doc_type: str) -> 
   # touched.
 
   values, fm_end = spec_frontmatter.parse(text)
-  note = doc.parent / f"{doc.parent.name}.md"
+  asset_dir = doc_paths.home(doc)
+  note = asset_dir / f"{asset_dir.name}.md"
 
   # guard: a document carrying its role is complete, and one with no note beside it has nothing to be seeded from
   if SpecKey.ROLE in values or not note.is_file():
     return text
 
   # the seed of this document beside this note, the product resolved from the folder as a seed resolves it
-  product, record = scaffold_asset.resolve_owning_product(repo, doc.parent, product = "", record = {})
+  product, record = scaffold_asset.resolve_owning_product(repo, asset_dir, product = "", record = {})
   seeded, _record = render_seed(repo, note, doc.name, doc_type = doc_type, product = product or None,
                                 record = record)
   seeded_fm = seeded[:spec_frontmatter.parse(seeded)[1]]
@@ -640,15 +644,17 @@ def backfill_journals(repo: Path, *, dry_run: bool = False, with_paths: bool = F
   written: list[str] = []
 
   # every release folder under the content root, its journals in a stable order
-  for dirpath, dirnames, filenames in os.walk(spec_paths.spec_content_root(settings_root)):
+  for dirpath, dirnames, _filenames in os.walk(spec_paths.spec_content_root(settings_root)):
     dirnames.sort()
     folder = Path(dirpath)
 
     # guard: only a release folder holds the report journals
-    if not _JOURNAL_DOCS & set(filenames) or not _is_release_folder(folder):
+    if not _is_release_folder(folder):
       continue
-    for name in sorted(_JOURNAL_DOCS & set(filenames)):
-      doc = folder / name
+    for doc in ( doc_paths.locate(folder, name) for name in sorted(_JOURNAL_DOCS) ):
+      # guard: a release that has not run the job yet has no journal
+      if not doc.is_file():
+        continue
       text = spec_paths.read_text(doc)
       new_text = complete_frontmatter(settings_root, doc, text, doc_type = doc.stem)
 
@@ -754,7 +760,8 @@ def refresh_release_plan(repo: Path, plan: Path) -> dict:
   # A refreshed plan cites exactly what a fresh seed of it would cite from the release as it stands now, and the
   # refresh commits nothing; a refusal writes nothing.
 
-  note = plan.parent / f"{plan.parent.name}.md"
+  release_dir = doc_paths.home(plan)
+  note = release_dir / f"{release_dir.name}.md"
 
   # guard: only an existing plan of a release has sources a release derives
   if plan.name not in _RELEASE_PLAN_DOCS or not plan.is_file() or not note.is_file():
@@ -762,7 +769,7 @@ def refresh_release_plan(repo: Path, plan: Path) -> dict:
 
   # the release note's frontmatter says whether the folder-note is a release's
   note_text = note.read_text(encoding = "utf-8")
-  note_fm, _fm_end = apply_request.parse_frontmatter(note_text)
+  note_fm, _fm_end = source_attribution.parse_frontmatter(note_text)
 
   # guard: a plan beside any other folder-note derives no sources from members
   if note_fm.get(scaffold_asset.Keys.ASSET_TYPE) != ReleaseKey.ASSET_TYPE:
@@ -877,7 +884,7 @@ def main(argv: list[str]) -> int:
     scaffold_asset.fail(scaffold_asset.Keys.CAT_LOGICAL,
                          f"folder-note does not exist: {note_rel}")
   name, doc_type = scaffold_asset.parse_doc_token(args.doc)
-  doc_path = note_path.parent / name
+  doc_path = doc_paths.new_path(note_path.parent, name)
 
   # Contract:
   # Without `--replace-cancelled`, an existing target document is never overwritten, whatever its stage: `main`
@@ -909,7 +916,7 @@ def main(argv: list[str]) -> int:
   # a release's plans cite the included assets' designs and the owner's architecture, frontmatter and `## Docs`
   # alike, so their writers find their sources on the document itself
   note_text = note_path.read_text(encoding = "utf-8")
-  note_fm, _fm_end = apply_request.parse_frontmatter(note_text)
+  note_fm, _fm_end = source_attribution.parse_frontmatter(note_text)
   if note_fm.get(scaffold_asset.Keys.ASSET_TYPE) == ReleaseKey.ASSET_TYPE and name in _RELEASE_PLAN_DOCS:
     sources_refresh.refresh_sources(
         doc_path, set_docs = _build_release_plan_sources(repo, note_text, record = record, plan_name = name,

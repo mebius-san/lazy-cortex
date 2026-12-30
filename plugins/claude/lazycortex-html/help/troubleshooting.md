@@ -3,7 +3,7 @@ chapter_type: troubleshooting
 summary: "Common failures when installing lazycortex-html and checking markup with chk-html and check-style — symptoms, likely causes, fixes."
 diagram_spec:
   - anchor: "Symptoms during install"
-    request: "Decision tree routing by observed symptom during /lazy-html.install: split on the symptom (exit 2 on repo root, missing rules file, failed copy, PATH warning, write-protected template, djLint via uvx or missing, no tier entries, expert failed, project.toml manual edit). Each leaf names the troubleshooting entry that solves it."
+    request: "Decision tree routing by observed symptom during /lazy-html.install: split on the symptom (exit 2 on repo root, Step 1 cannot read the plugin's rules folder or a rule file, failed copy, PATH warning, write-protected template, djLint via uvx or missing, no tier entries, expert failed, project.toml manual edit). Each leaf names the troubleshooting entry that solves it."
     kind_hint: decision-tree
   - anchor: "Symptoms during check-style"
     request: "Decision tree routing by observed symptom during /lazy-html.check-style: split on the symptom (chk-html missing, djl phase stops, phases not run, listing failed, manual findings with clean checker, review pending). Each leaf names the troubleshooting entry that solves it."
@@ -11,9 +11,10 @@ diagram_spec:
 source_skills:
   - lazy-html.check-style
   - lazy-html.install
-last_regen: 2026-12-25
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: d317fbc276816447a86ba985d775d78791a137b2d62f847b728fb9d10b727025
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: ebcad09d682897b6aac3d662bbcd12fa25227fe55d043856d2dc1032d57ea8f0
+code_sha: 80f55c5f7f22d44f3a49c40799008c58e24e56f43330941e95b25c8c53a0b3f5
 ---
 # Troubleshooting
 
@@ -27,13 +28,13 @@ surface_sha: d317fbc276816447a86ba985d775d78791a137b2d62f847b728fb9d10b727025
 
 ---
 
-## Install stops in Step 1 with a missing file under `rules/`
+## Install stops in Step 1 because the plugin's rules cannot be read
 
-**Symptom**: `/lazy-html.install` stops while mirroring the rules and names a file that is missing from the plugin's `rules/` folder.
+**Symptom**: The rules step of `/lazy-html.install` exits 1 with an error that names the plugin's `rules/` folder or a file in it, and prints no receipt.
 
-**Likely cause**: The plugin tree the session loaded is incomplete, so the rule files install should copy are not there.
+**Likely cause**: The plugin tree the session loaded has no `rules/` folder, or the folder or one of its rule files cannot be read. A single rule file that is simply absent does not stop the step: the install copies the files the folder lists, and the absent one is left out of the receipt.
 
-**Fix**: Run `/plugin update lazycortex-html@lazycortex`, then run `/lazy-html.install` again.
+**Fix**: Run `/plugin update lazycortex-html@lazycortex`, then run `/lazy-html.install` again. Do the same when a rule is missing from the receipt.
 
 ---
 
@@ -41,9 +42,9 @@ surface_sha: d317fbc276816447a86ba985d775d78791a137b2d62f847b728fb9d10b727025
 
 **Symptom**: The wrappers step of `/lazy-html.install` ends with `failed: <names>`.
 
-**Likely cause**: The `cli/` folder in the repo, or a file inside it, is not writable.
+**Likely cause**: The `cli/` or `cli/cortex/` folder in the repo is not writable. The install replaces each file in one step, so on macOS and Linux a write-protected file inside a writable folder does not block it.
 
-**Fix**: Fix the permissions on `cli/` and re-run `/lazy-html.install`. The install is safe to repeat.
+**Fix**: Make `cli/` and `cli/cortex/` writable and re-run `/lazy-html.install`. The install is safe to repeat.
 
 ---
 
@@ -69,11 +70,11 @@ surface_sha: d317fbc276816447a86ba985d775d78791a137b2d62f847b728fb9d10b727025
 
 ## Step 6 reports `djlint-via-uvx`
 
-**Symptom**: The djLint step ends with `djlint-via-uvx` after the install tried to install it.
+**Symptom**: The djLint step ends with `djlint-via-uvx`.
 
-**Likely cause**: djLint was installed (or the install failed and was relayed), but the directory `uv` installs tools into is not on `PATH`. `chk-html` falls back to fetching djLint through `uvx` on demand.
+**Likely cause**: No `djlint` at the pinned version is on `PATH`. After an install attempt this means the directory `uv` installs tools into is not on `PATH`, or the install failed and the step relayed what `uv` printed. In protected mode (`LAZYCORTEX_PROTECTED` set to anything but empty or `0`) the step installs nothing.
 
-**Fix**: Add the directory that `uv tool dir --bin` prints to `PATH` in your shell profile and re-run `/lazy-html.install`. `chk-html` keeps working through `uvx` in the meantime.
+**Fix**: Read any error `uv` printed. Add the directory that `uv tool dir --bin` prints to `PATH` in your shell profile and re-run `/lazy-html.install`. `chk-html` keeps working through `uvx` in the meantime.
 
 ---
 
@@ -101,9 +102,9 @@ surface_sha: d317fbc276816447a86ba985d775d78791a137b2d62f847b728fb9d10b727025
 
 **Symptom**: The reviewer-expert step ends with `expert-failed` and the install leaves your settings file untouched.
 
-**Likely cause**: `.claude/lazy.settings.json` is not valid JSON, or its `experts` section is not an object, so the install cannot register `html.code-reviewer`.
+**Likely cause**: `.claude/lazy.settings.json` cannot be read or written, is not a valid JSON object, or has an `experts` section that is not an object, so the install cannot register `html.code-reviewer`.
 
-**Fix**: Repair the syntax error in the file, then re-run `/lazy-html.install`. The install adds only the reviewer entry and leaves everything else in the file as you wrote it.
+**Fix**: Repair the file or its permissions, then re-run `/lazy-html.install`. The install changes only the reviewer entry. When it does write the file, it rewrites it as JSON indented by two spaces, so other values stay the same but your own layout is not kept.
 
 ---
 
@@ -184,11 +185,11 @@ surface_sha: d317fbc276816447a86ba985d775d78791a137b2d62f847b728fb9d10b727025
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  installSymptom{"Which symptom appeared during /lazy-html.install?"}
-  djlintReport{"What does Step 6 report?"}
+  installSymptom{"Observed symptom during /lazy-html.install?"}
+  djlintReport{"djLint step report?"}
 
   exitCodeTwoEntry["Entry: An install step exits with code 2 and names the path it was given"]
-  missingRulesEntry["Entry: Install stops in Step 1 with a missing file under rules/"]
+  rulesUnreadableEntry["Entry: Install stops in Step 1 because the plugin's rules cannot be read"]
   failedCopyEntry["Entry: Step 2 reports failed when deploying chk-html"]
   pathWarningEntry["Entry: Step 3 reports path-warning"]
   exitCodeThreeEntry["Entry: Step 5 exits with code 3"]
@@ -199,7 +200,7 @@ flowchart TD
   projectManualEditEntry["Entry: Step 9 reports project-manual-edit"]
 
   installSymptom -->|exit 2 on repo root| exitCodeTwoEntry
-  installSymptom -->|missing rules file| missingRulesEntry
+  installSymptom -->|Step 1 cannot read the plugin's rules folder or a rule file| rulesUnreadableEntry
   installSymptom -->|failed copy| failedCopyEntry
   installSymptom -->|PATH warning| pathWarningEntry
   installSymptom -->|write-protected template| exitCodeThreeEntry
@@ -217,7 +218,7 @@ flowchart TD
   class installSymptom guard
   class djlintReport guard
   class exitCodeTwoEntry success
-  class missingRulesEntry success
+  class rulesUnreadableEntry success
   class failedCopyEntry success
   class pathWarningEntry success
   class exitCodeThreeEntry success

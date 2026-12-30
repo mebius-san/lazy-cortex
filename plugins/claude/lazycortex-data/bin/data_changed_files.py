@@ -98,11 +98,13 @@ class ChangedFileLister:
         deleted file is left out.
       - In a repository with no commit yet and no base, every file the index holds is listed with the untracked
         ones.
-      - Only files a data check reads are listed, and never a template install deploys into the project; the
-        exclude globs of the checker settings are not applied.
+      - Only files a data check reads are listed, and never a template install deploys into the project. The
+        exclude globs of the checker settings leave out no file, except that they keep a file the built-in rule skips
+        from being brought back by `include`.
 
     Notes:
       - Runs `git`, and reads the plugin manifest and the plugin's scaffold manifest from disk.
+      - Only for a file the built-in rule skips, reads the nearest `project.toml`, whose `include` may bring it back.
 
     Args:
       base: Ref the working tree is compared with; None means the last commit.
@@ -112,8 +114,9 @@ class ChangedFileLister:
 
     Raises:
       ChangedFilesError: If `git` is missing, the directory is not a git repository, or a git listing fails.
-      CheckSetupError: If the plugin manifest cannot be read or declares no language, or the scaffold manifest
-        cannot be read or maps no templates.
+      CheckSetupError: If the plugin manifest cannot be read or declares no language, the scaffold manifest cannot
+        be read or maps no templates, or the `project.toml` at the root of the
+        checkout decides on a skipped file and cannot be read.
     """
 
     # Domain(datatool.scan-scope):
@@ -123,11 +126,11 @@ class ChangedFileLister:
     # commit it started from instead. In a repository with no commit yet there is no last commit to
     # compare with, so every staged file counts as changed. A file that was deleted is not part of the work
     # to review: there is nothing left to read. Of those, only the files a data check reads count: a name
-    # ending with an extension the plugin declares for its languages, never a file inside a dependency folder,
-    # vendored code, a virtual environment or the settings folder of an Obsidian vault or of a code editor, and
-    # never a template the install puts into the project and replaces on every run. What the
-    # checker settings exclude from checking is still listed: the list is the scope of a review, which judges
-    # those files too. Each file is listed once, by its path relative to the repository root.
+    # ending with an extension the plugin declares for its languages, a file that programs write only when the
+    # project's include globs bring it back, and never a template the install puts into the project and replaces
+    # on every run. What the checker settings exclude from checking is still listed, because the list is the
+    # scope of a review, which judges those files too; a file that programs write is the exception, and an
+    # exclude glob keeps it out. Each file is listed once, by its path relative to the repository root.
 
     # guard: without git nothing can tell what changed
     if shutil.which(_GIT) is None:

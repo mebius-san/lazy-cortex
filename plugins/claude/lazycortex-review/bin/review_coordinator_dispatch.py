@@ -68,6 +68,9 @@ import review_error_report as _error_report  # noqa: E402  # pylint: disable=imp
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 import review_note_ops as _note_ops  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -498,6 +501,61 @@ def _has_buried_operator_commit(repo: Path,
   return False
 
 
+def list_operator_parts(repo: Path, note: Path, settings: dict, *, since: str | None = None) -> list[Path]:
+  """
+  List the parts of a document the operator changed since the review last answered.
+
+  Args:
+    repo: Repository root.
+    note: The document under review.
+    settings: Settings-shaped dict with the `experts`, `routines` and `review` sections.
+    since: A commit whose own and older changes are not looked at, or None for none.
+
+  Returns:
+    The parts the operator committed to or left with uncommitted changes, sorted; empty for a document without
+    parts. When `since` is None and the review never committed on the document or its parts, only uncommitted
+    changes count.
+
+  Raises:
+    GitOpsError: When the history or the status cannot be read.
+    OSError: When a part cannot be listed, or git cannot be launched.
+  """
+  parts = { _parts.fold_name(part.relative_to(repo).as_posix()): part for part in _parts.list_parts(note) }
+
+  # guard: a document without parts
+  if not parts:
+    return []
+
+  # Domain(review.operator-text):
+  # # An operator's edit of a part belongs to the document's review
+  # The review runs on the document and covers its parts. What the operator changes in a part counts as the
+  # operator's turn in that one review, from the review's newest own change of the document or of any of its parts
+  # on. Changes by the system and changes marked as bookkeeping do not count.
+
+  # newest first, down to the review's own newest commit, which answered everything older
+  bot_emails, boundary = collect_bot_emails(settings), collect_boundary_emails(settings)
+  found: set[str] = set()
+  is_bounded = since is not None
+  own = { _parts.fold_name(note.relative_to(repo).as_posix()), *parts }
+  for email, body, listed in _git_ops.read_changes(repo, [ note.parent ], since):
+    names = { _parts.fold_name(name) for name in listed } & own
+
+    # guard: the commit changed only other files of the document's folder
+    if not names:
+      continue
+    if is_bot_email(email, boundary):
+      is_bounded = True
+      break
+    marks = [ mark.lower() for mark in _git_ops.parse_trailer_values(body, Trailer.WATCH) ]
+    if not is_bot_email(email, bot_emails) and Trailer.WATCH_SKIP not in marks:
+      found |= names & parts.keys()
+
+  # a history no answer of the review bounds holds nothing but what the review has yet to open on
+  found = found if is_bounded else set()
+  dirty = { _parts.fold_name(name) for name in _git_ops.read_status(repo, list(parts.values())) }
+  return sorted(parts[name] for name in found | dirty & parts.keys())
+
+
 def _is_review_opening(repo: Path, asset_note: Path, sha: str) -> bool:
   """
   Report whether the commit turned the document's review on.
@@ -844,6 +902,7 @@ def core_dispatch_job(repo: Path, bundle: dict) -> dict:
 
 def dispatch_coordinator(
     repo: Path, asset_note: Path, item: dict, *, settle: Callable[[Path, Path, str, dict], dict] | None = None,
+    part: Path | None = None,
 ) -> dict:
   """
   Dispatch a coordinator job for one document when its wake trigger fires.
@@ -867,6 +926,7 @@ def dispatch_coordinator(
       `author_name`, `author_email`).
     settle: Asked first on an `operator-edit` or `review-entry` wake with the repository, the document, the
       trigger and the loaded settings; a record whose `path` is `mechanical` ends the wake with no coordinator job.
+    part: The document's part the item names, or None when the item names the document itself.
 
   Returns:
     `{"action": "noop"}` when nothing wakes the coordinator or a live job is already tracked;
@@ -877,8 +937,9 @@ def dispatch_coordinator(
     RuntimeError: When a settings layer is not valid JSON, or when the `lazycortex-core` CLI
       cannot be resolved or its dispatch call exits non-zero.
     OSError: When the marker store exists but cannot be read or reads but is no store, the `lazycortex-core` CLI
-      cannot be launched, or a marker write fails.
+      cannot be launched, a marker write fails, or a part of the document cannot be read.
     ValueError: When the queue call's answer cannot be read.
+    GitOpsError: When the history of the document's parts cannot be read.
   """
 
   # Contract:
@@ -893,7 +954,7 @@ def dispatch_coordinator(
   # coordinator job, a marker store that cannot be read or is no store, and a call that raises leave it unstamped, so
   # a commit arriving while a coordinator job is live stays inside the next call's window scan.
 
-  result = _resolve_and_dispatch(repo, asset_note, item, settle)
+  result = _resolve_and_dispatch(repo, asset_note, item, settle, part = part)
 
   # the silent skip on a live coordinator job judged nothing, so its commit stays inside the next call's window
   if result.pop(_HELD_BY_LIVE_JOB, False):
@@ -907,6 +968,7 @@ def dispatch_coordinator(
 
 def _resolve_and_dispatch(
     repo: Path, asset_note: Path, item: dict, settle: Callable[[Path, Path, str, dict], dict] | None = None,
+    *, part: Path | None = None,
 ) -> dict:
   """
   Dispatch a coordinator job for one document's git-watch item when its wake trigger fires.
@@ -925,6 +987,7 @@ def _resolve_and_dispatch(
     item: The git-watch `changed_files` item that woke this tick (`path`, `status`, `sha`,
       `author_name`, `author_email`).
     settle: Asked first on an `operator-edit` or `review-entry` wake, or `None`.
+    part: The document's part the item names, or None when the item names the document itself.
 
   Returns:
     `{"action": "noop"}` when nothing wakes the coordinator or a live job is already tracked;
@@ -936,8 +999,9 @@ def _resolve_and_dispatch(
     RuntimeError: When a settings layer is not valid JSON, or when the `lazycortex-core` CLI
       cannot be resolved or its dispatch call exits non-zero.
     OSError: When the marker store exists but cannot be read or reads but is no store, the `lazycortex-core` CLI
-      cannot be launched, or a marker write fails.
+      cannot be launched, a marker write fails, or a part of the document cannot be read.
     ValueError: When the queue call's answer cannot be read.
+    GitOpsError: When the history of the document's parts cannot be read.
   """
 
   # the decision reads the markers through the checked reader: a sidecar that cannot be read refuses the wake
@@ -963,8 +1027,11 @@ def _resolve_and_dispatch(
   if not _is_under_review(current_report, markers):
     return { "action": "noop" }
 
-  # the document as it stood before the woken commit, for the fresh-tick comparison
+  # the changed file, the document or its part, as it stood before the woken commit, for the fresh-tick comparison
   blob_text = _read_blob(repo, item.get(_ITEM_SHA, ""), item.get(_ITEM_PATH, ""))
+  changed_text = current_text if part is None else part.read_text(encoding = "utf-8")
+  parts = _note_ops.list_part_states(asset_note)
+  last_seen = markers.get(JobMarker.LAST_SEEN_SHA)
 
   # a fresh tick is an operator gesture whoever committed it — bots never tick, so a tick
   # transition overrides the author-based suppression exactly like a review_result transition;
@@ -974,21 +1041,26 @@ def _resolve_and_dispatch(
   bot_emails = collect_bot_emails(settings)
   is_operator_edit = (
       not _is_system_commit(item, bot_emails)
-      or _has_fresh_tick(blob_text or "", current_text)
-      or _has_buried_operator_commit(
-          repo, asset_note, item, bot_emails = bot_emails, last_seen = markers.get(JobMarker.LAST_SEEN_SHA),
+      or _has_fresh_tick(blob_text or "", changed_text)
+      or (part is None and _has_buried_operator_commit(
+          repo, asset_note, item, bot_emails = bot_emails,
+          # the cursor may be a commit of a part, which the document's own history does not hold
+          last_seen = _find_own_cursor(repo, asset_note, last_seen) if parts else last_seen,
           boundary_emails = collect_boundary_emails(settings),
-      )
+      ))
+      or (bool(parts)
+          and bool(list_operator_parts(repo, asset_note, settings, since = last_seen)))
   )
 
-  # the pre-commit blob's report, against which the review-entry transition is judged
-  blob_report = _note_ops.build_report(blob_text or "")
+  # the pre-commit blob's report, against which the review-entry transition is judged; an edit of a part changes
+  # nothing in the document, so it is never the document's entry
+  blob_report = _note_ops.build_report(blob_text or "") if part is None else current_report
 
   # check the four triggers in order; the first that fires wins. An open command is read the way `strip-command`
   # reads it, so a command the coordinator cannot remove never wakes it
   trigger = _resolve_trigger(
       current_report, blob_report, is_operator_edit = is_operator_edit, markers = markers,
-      command_open = _note_ops.has_open_command(current_text),
+      command_open = _note_ops.has_open_command(current_text) or any(state.has_command for state in parts),
   )
 
   # nothing wakes the coordinator this tick
@@ -1003,6 +1075,25 @@ def _resolve_and_dispatch(
   # dispatch through the shared tail so the direct job-done path and this git path stay one shape
   dedup_key = f"{item.get(_ITEM_PATH, asset_note.name)}:{item.get(_ITEM_SHA, '')}"
   return _dispatch(repo, asset_note, trigger, dedup_key)
+
+
+def _find_own_cursor(repo: Path, asset_note: Path, last_seen: str | None) -> str | None:
+  """
+  Find the document's own newest commit at or before the wake cursor.
+
+  Args:
+    repo: Repository root.
+    asset_note: The reviewed document's path.
+    last_seen: The cursor, a commit of the document or of one of its parts, or None.
+
+  Returns:
+    The commit; None when there is no cursor.
+  """
+  # guard: no cursor bounds nothing
+  if last_seen is None:
+    return None
+  rel = _to_repo_rel(asset_note, repo).as_posix()
+  return str(_rekey_path_item(repo, { _ITEM_SHA: last_seen }, rel).get(_ITEM_SHA) or last_seen)
 
 
 def _settle_wake(settle: Callable[[Path, Path, str, dict], dict], repo: Path, asset_note: Path, trigger: str,
@@ -1347,6 +1438,8 @@ def _dispatch_path(
   """
   Run the coordinator tick for one changed document named by a repo-relative path.
 
+  An edit of a part runs the tick of the document the part belongs to.
+
   Args:
     repo: Repository root the daemon spawned this worker in.
     raw_path: The document's repo-relative path, as the git-watch item carries it.
@@ -1362,14 +1455,20 @@ def _dispatch_path(
     RuntimeError: When a settings layer is not valid JSON, or when the `lazycortex-core` CLI
       cannot be resolved or its dispatch call exits non-zero.
     OSError: When the marker store exists but cannot be read or reads but is no store, the `lazycortex-core` CLI
-      cannot be launched, or a marker write fails.
+      cannot be launched, a marker write fails, or a part of the document cannot be read.
     ValueError: When the queue call's answer cannot be read.
+    GitOpsError: When the history of the document's parts cannot be read.
   """
   asset_note = (repo / raw_path).resolve()
 
   # guard: the note was deleted or moved between the git-watch scan and this dispatch
   if not asset_note.is_file():
     return { "action": "noop" }
+
+  # an edit of a part belongs to the review of the document the part is of
+  note = _parts.find_note(asset_note)
+  if note is not None:
+    return dispatch_coordinator(repo, note, item, settle = settle, part = asset_note)
   return dispatch_coordinator(repo, asset_note, item, settle = settle)
 
 

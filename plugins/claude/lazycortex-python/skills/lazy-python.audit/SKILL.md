@@ -6,7 +6,7 @@ user-invocable: true
 ---
 # Audit lazycortex-python
 
-Read-only health check that walks the 20 invariants the Python surface promises to hold: what the plugin ships, and everything `/lazy-python.install` puts in place. The checks are numbered 1–11, 13–19, 21 and 22: a check that does the same job as a `/lazy-js.audit` check carries that check's number in both audits. Number 20 belongs to a JavaScript check with no Python counterpart. Check 12 is retired and its number is not reused: the domain-groups dictionary it once covered is checked by `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced and nothing is mutated. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
+Read-only health check that walks the 22 invariants the Python surface promises to hold: what the plugin ships, and everything `/lazy-python.install` puts in place. The checks are numbered 1–11, 13–19 and 21–24: a check that does the same job as a `/lazy-js.audit` check carries that check's number in both audits. Number 20 belongs to a JavaScript check with no Python counterpart. Check 12 is retired and its number is not reused: the domain-groups dictionary it once covered is checked by `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced and nothing is mutated. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
 
 The run follows the shared audit shape in `plugins/claude/lazycortex-core/references/lazy-core.audit-contract.md` — severity vocabulary, finding shape, and the read-only boundary come from there.
 
@@ -14,7 +14,7 @@ Every check prints one JSON line, `{"severity": "<word>", "message": "<what is w
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 20 ordered steps, one per check, numbered 1–11, 13–19, 21 and 22. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 22 ordered steps, one per check, numbered 1–11, 13–19 and 21–24. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rules mirror integrity`
@@ -38,6 +38,7 @@ This skill has 20 ordered steps, one per check, numbered 1–11, 13–19, 21 and
    - `Check 21 — Seeded checker settings present`
    - `Check 22 — Per-user command wrappers`
    - `Check 23 — Venv bytecode prefix file`
+   - `Check 24 — Overlay links`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured an outcome word for it" — `PASS` / `INFO` / `WARN` / `FAIL` for the check steps.
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
@@ -294,9 +295,21 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py"
 
 Outcome: `PASS` (the file is in place, or no venv exists yet — `cfg-py` writes it when it creates one) / `WARN` (the file is missing or differs from the shipped one → run `/lazy-python.install`; a `pyproject.toml` that cannot be read → fix the file by hand).
 
+## Check 24: Overlay links
+
+Verify every `<!-- overrides: <heading> -->` marker in the overlays under `<consumer>/docs/guidelines/python/` names exactly one heading of the canon file the overlay refines, so a job receives the project's text together with the canon text it changes. The check asks the core plugin's `guidelines-overlay-check` verb; the marker is defined in `lazycortex-core:lazy-core.guidelines-contract`.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check24 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (no stale link) / `WARN` (a marker names a heading the canon lacks or repeats; the message names the overlay, its section, the named text and the canon → correct the marker in the overlay by hand, with the enclosing headings as `A > B` when the heading repeats; the verb could not read an overlay, a canon file or the plugin's manifest → fix the project's file by hand, or update or reinstall the lazycortex-python plugin; the core verb cannot be reached, refuses or is missing from an older core, with its reason in the message → install or enable the lazycortex-core plugin, then run `/lazy-python.install`).
+
 ## Report
 
-One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so twenty-one checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
+One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so twenty-two checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
 
 ```
 Check  1 — Rules mirror integrity         [<sev>] <message> | <route>
@@ -320,6 +333,7 @@ Check 19 — python.env_source script       [<sev>] <message> | <route>
 Check 21 — Seeded checker settings        [<sev>] <message> | <route>
 Check 22 — Per-user command wrappers      [<sev>] <message> | <route>
 Check 23 — Venv bytecode prefix file      [<sev>] <message> | <route>
+Check 24 — Overlay links                  [<sev>] <message> | <route>
 
 audit: <PASS|WARN|FAIL> (<n> findings)   pass=<n> info=<n> warn=<n> fail=<n>
 ```

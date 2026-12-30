@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Register a documentation-guideline clause in the project overlay, then confirm lazy-python.docstring-writer honors it in the generated docstring."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   - anchor: "Registration and dispatch"
     request: "Sequence diagram, registration and dispatch: the user registers an extra_docstring_sections entry (name/style/anchor/ref_exempt) plus optional d2_exempt_marker_attrs / private_name_allowlist in the pyproject.toml [tool.pcf] block, writes the section's content rules in the overlay docs/guidelines/python/documenting_guidelines.md, and dispatches the lazy-python.docstring-writer agent. Participants: user, pyproject.toml [tool.pcf] block, overlay documenting_guidelines.md, docstring-writer agent."
@@ -16,8 +16,9 @@ source_skills:
   - lazy-python.install
   - lazy-python.docstring-writer
   - lazy-python.coding-guidelines
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
-surface_sha: 925826c4d8b93b7500a9b13bbac42aa3895b6f426c421ed3762670981f6352ca
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: d448f4b2ef417800ca2f8633f0566b17c47d40f3f1e8bfebbf533772608937da
+code_sha: e8577f1c80fbb415bfcdcfdeeaf47ee38d11edd1d59bb20f07e8286a208f7759
 ---
 # Add a project-specific documentation-guideline clause and confirm the docstring writer honors it
 
@@ -70,7 +71,7 @@ A late install step (Step 7.8) also brings the project venv up to date: a fresh 
 
 The agent carries no copy of these rules in its own body: the canon is the single source, and your overlay is the only place a project-specific rule can come from. It is dispatched fresh each time and does not inherit the main session's loaded rules, so it re-reads all three layers on every run — there is nothing to restart or reload after you edit the overlay.
 
-This same canon-then-overlay layering is how every `docs/guidelines/python/<topic>_guidelines.md` file works — `coding_guidelines.md`, `testing_guidelines.md`, and `checking_guidelines.md` follow the identical pattern for their own writer and checker consumers. The coding canon's Knowledge Marker Rules — never remove or alter `TODO:`, `TMP:`, `DBG:`, `ref:`, `Decision:`, `Domain(…):`, `Contract:` comments — apply here too: `lazy-python.docstring-writer`'s own Special Comment Handling rules mirror them. It ignores `Domain(…):`, `ref:` and `DBG:` tags when writing a docstring, and treats code marked `Decision:` as settled, never carrying its rationale into the docstring. A class's markers therefore keep their meaning as its docstring evolves under this walkthrough.
+This same canon-then-overlay layering is how every `docs/guidelines/python/<topic>_guidelines.md` file works — `coding_guidelines.md`, `testing_guidelines.md`, and `checking_guidelines.md` follow the identical pattern for their own writer and checker consumers. Comment markers have their own rules. The coding canon's AI Output Contract (Overrides) says never to remove or alter `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:` or `Domain(…):` comments. What a marker means for a docstring is set by the documenting canon, under Documenting Code That Carries Markers, which `lazy-python.docstring-writer` reads on every run. Code marked `TMP:` is left out of the description, and code marked `TODO:` is documented as if it were finished. The assumption behind an `opt:` comment, the ceiling behind a `limit:` comment and the rationale behind a `Decision:` comment stay out of the docstring. `ref:`, `DBG:` and `Domain(…):` tags are not used to write it. A class's markers therefore keep their meaning as its docstring evolves under this walkthrough.
 
 One rule from the coding canon holds in every project, whatever your overlay says: source is written in English. That covers docstrings, comments and `Domain(…)` / `Contract:` blocks, even when your project's documents and conversations use another language. A project-specific clause you add to the overlay is therefore written for English docstrings — a quoted foreign-language literal the code genuinely handles is data and stays as it is.
 
@@ -98,7 +99,7 @@ after = "Guarantees"
 ref_exempt = true
 ```
 
-`name` must match the overlay's section heading exactly. `style` is `"bulleted"`, `"definition"`, or `"plain"`. `after` (or `before`) anchors the section's position relative to a built-in section or a previously declared entry. `ref_exempt = true` shields the section's body from checks that would otherwise flag its `# ref:`-style lines.
+`name` is the section title exactly as it appears in a docstring; use the same name in your overlay clause so the two are clearly linked. `style` is `"bulleted"`, `"definition"`, or `"plain"`. `after` (or `before`) anchors the section's position relative to a built-in section or a previously declared entry. `ref_exempt = true` shields the section's body from the banned-phrase, comment-marker and private-name checks, so it can carry `# ref:` lines.
 
 Without both pieces — the content rule in the overlay and the structural registration in `pyproject.toml` — `lazy-python.docstring-writer` has nothing to add: the canon has no opinion on your wire-format documentation, and an unregistered section name is not one the agent is allowed to invent.
 
@@ -118,21 +119,23 @@ Read the docstring the agent wrote (or edited). Confirm:
 
 - The `Field Semantics` section (or whatever you named it) appears at the position you anchored it (`after = "Guarantees"` in the example above).
 - Its content follows the style you declared (`bulleted`, in the example) and the wording rule you wrote in the overlay.
-- Every other section still follows the canon's ordinary rules — the overlay only adds to the section machinery, it doesn't relax the zero-tolerance blockers. Among them: no inventory in Summary or Scope (a sentence walking through the fields, axes or cases one by one), no private attributes in `Attributes` unless your declared escape hatch covers them, and the 117-character line limit.
+- Every other section still follows the canon's ordinary rules — the overlay only adds to the section machinery, it doesn't relax the zero-tolerance blockers. Among them: no inventory in Summary or Scope (a sentence walking through the fields, axes or cases one by one), no private attributes in `Attributes` unless your declared escape hatch covers them, and the line-length limit set in your `[tool.pcf]` settings.
 
 Before that, the agent's Step 5 walks every docstring it wrote against the canon's nine-check Pre-Return Self-Check and rewrites any docstring a check fails. The checks cover what-not-how, no call sequences in Summary, no private internals in prose, no algorithm narration in Scope, no speculative future plans, no tautological dunder Summary, Returns only for a non-`None` return, no private names in `Attributes`, and no inventory in Scope. Most semantic slips are therefore caught before the checker runs. The agent's own Step 6 then runs `chk-py all <file>.py -q` against the changed file as part of its dispatch — a clean run confirms the file passes the deterministic checks; it does not by itself confirm your new section's wording, which is your judgment call at this step. The run names the file explicitly, and a file you name is always checked, even when git ignores it; only a directory expanded by `chk-py` skips git-ignored files.
 
-If the section is missing, confirm the registration in `pyproject.toml` uses the exact section `name` your overlay heading uses — a mismatch means the agent has no rule to follow for a section it isn't told exists.
+If the section is missing, confirm the registration in `pyproject.toml` uses the exact section `name` your overlay clause uses — a mismatch means the agent has no rule to follow for a section it isn't told exists.
 
 ### Step 6 — Iterate and expand
 
 Once the first clause is confirmed, add more as your project's documentation conventions grow — further sections, escape-hatch registrations (`d2_exempt_marker_attrs` for private attributes your API intentionally exposes, `d2_exempt_attr_names` for private labels you allow in any class's `Attributes` section, `private_name_allowlist` for private identifiers your narrative legitimately names), or additional prose in `documenting_guidelines.md`. Rules about how code itself is written go in the sibling `coding_guidelines.md` overlay, which `lazy-python.code-reviewer` reads alongside the canon when it judges changed code. Because `lazy-python.docstring-writer` re-reads both files on every dispatch, each new clause takes effect immediately without touching plugin code.
 
+When an overlay section changes a canon section but has a different heading, put `<!-- overrides: <heading> -->` on its own line under your heading, before the section's text. It names the canon section you are changing, so a job receives your text together with the canon text. If the canon repeats that heading, name the enclosing headings too, joined by ` > `. A section that only adds something new, like the `Field Semantics` clause above, needs no such line.
+
 ## After you're done
 
 `docs/guidelines/python/documenting_guidelines.md` and the `[tool.pcf]` registrations in `pyproject.toml` are living project config. Track both in version control. When a teammate's `lazy-python.docstring-writer` dispatch produces a docstring that disagrees with a project convention, the fix is an overlay edit (and, for structural additions, a `pyproject.toml` registration) — not a one-off manual rewrite repeated file by file.
 
-To verify the overlay stub itself is intact (not accidentally deleted or corrupted), run `/lazy-python.audit` — its overlay check covers all four `docs/guidelines/python/*.md` files, not just the one this walkthrough touches, and looks for the `# Project additions to <topic>` header each stub opens with. Keep that header when you edit: it is how the writer agents recognize the file as an overlay rather than the canon. If a header goes missing, restore it by hand — a re-run of `/lazy-python.install` keeps your edited overlay body untouched. The same audit also warns when a job running in an isolated worktree would start without the project venv link; the fix it names is a re-run of `/lazy-python.install`. The audit does not validate clause content — that judgment belongs to you and your team, backed by the docstrings `lazy-python.docstring-writer` actually produces.
+To verify the overlay stub itself is intact (not accidentally deleted or corrupted), run `/lazy-python.audit` — its overlay check covers all four `docs/guidelines/python/*.md` files, not just the one this walkthrough touches, and looks for the `# Project additions to <topic>` header each stub opens with. Keep that header when you edit: it is how the writer agents recognize the file as an overlay rather than the canon. If a header goes missing, restore it by hand — a re-run of `/lazy-python.install` keeps your edited overlay body untouched. The audit also warns when an `overrides` line names a heading that the canon lacks or repeats; correct that line by hand. The same audit also warns when a job running in an isolated worktree would start without the project venv link; the fix it names is a re-run of `/lazy-python.install`. The audit does not validate clause content — that judgment belongs to you and your team, backed by the docstrings `lazy-python.docstring-writer` actually produces.
 
 ## How the overlay and pyproject.toml layers combine
 

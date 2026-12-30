@@ -38,7 +38,7 @@ Every coordinator job carries this file in its input; a job woken on a release n
 | Gate | Note | Closes when | Written by |
 |---|---|---|---|
 | `spec_design_done` | design-only | the type's start document (`start_doc` of the type record: `design.md`, a bug's `bug.md`) reaches `spec_stage: approved` | the coordinator, `flip-gate --auto` |
-| `spec_released` | release, and each member of `spec_includes` the publish releases | the operator's `Publish` tick runs `release-publish`, which also adds the version tag | `release-publish` |
+| `spec_released` | release, and each member of `spec_includes` the close releases | the operator's `Close release` tick runs `release-close`, which also adds the version tag | `release-close` |
 | `spec_released` | `research` | `research.md` reaches `approved` (approved-with-concerns counts); no release, version or tag | the coordinator, `flip-gate --auto` |
 | `spec_released` | design-only, in a `spec-only` product | the operator's explicit word, a ticked `[!question]` option or a `# Coordinator commands` entry, once the start document is approved (`lazy-spec.spec-only-playbook.md`) | the coordinator, `flip-gate` |
 | `spec_released` | design-only, its code implementing it in full | `lazy-spec.sync-with-code` Step 11 finds the code complete; no release, version or tag, one `# History` line | `flip-gate <asset> spec_released --no-commit` |
@@ -50,7 +50,7 @@ Every coordinator job carries this file in its input; a job woken on a release n
 - **A re-approved start document** of a released asset of any type but `research` — its `spec_approved_at` above the note's `spec_released_at` — turns `spec_released` off; the asset waits for the next release.
 - **A re-approved `design.md` of a research asset** leaves the gates and the approved `research.md` as they are.
 - **A re-approval** lowers no other gate: a gate another document closed stays closed.
-- **`release-publish`** releases members selectively. A cancelled member is skipped. A member whose start document is not `approved`, or whose start document or `ui-design.md` was approved after the release's `spec_impl_build_at`, gets the tag and stays unreleased; such a member reading `spec_design_done: true` is painted `awaiting-release`.
+- **`release-close`** releases members selectively. A cancelled member is skipped. A member whose start document is not `approved`, or whose start document or `ui-design.md` was approved after the release's `spec_impl_build_at`, gets the tag and stays unreleased; such a member reading `spec_design_done: true` is painted `awaiting-release`.
 - **Stage promotion runs first**: on every wake, `promote-approved` runs before any gate is evaluated, so the gates read the promoted stages.
 
 ## 4. Derived and operator-signal gates
@@ -58,7 +58,7 @@ Every coordinator job carries this file in its input; a job woken on a release n
 - **Derived**: `spec_design_done`, `spec_plan_done`, `spec_develop_done`, `spec_tests_passing`, `spec_built`, and all five level gates. Flip with `flip-gate --auto` the moment the condition holds and `--off --auto` the moment it stops holding; no operator input.
 - **Operator signal**: `spec_released`. It needs an operator gesture or an outside fact, per its rows in § 3.
 - **Exception**: a research asset's `spec_released` is derived from the approval of `research.md`.
-- **`spec_released` is the readiness flag** on every status note: `true` means published and ready for a downstream consumer, absent or `false` means not ready. On a release note `spec_built` means tested and merged, not yet published.
+- **`spec_released` is the readiness flag** on every status note: `true` means released and ready for a downstream consumer, absent or `false` means not ready. On a release note `spec_built` means the build is tested and merged and the release is not yet closed.
 - **No script branches on the kind**: it is the coordinator's and `lazy-spec.audit`'s vocabulary.
 
 ## 5. Level gates

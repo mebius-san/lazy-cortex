@@ -1,22 +1,23 @@
 ---
 chapter_type: troubleshooting
-summary: Symptoms, causes and fixes for the lazycortex-js install, audit and check-style flows.
+summary: "Symptoms, causes and fixes for the lazycortex-js install, audit and check-style flows."
 diagram_spec:
   - anchor: "Install steps 1 and 2"
     request: "Decision tree from a failing lazycortex-js install Step 1 or Step 2 to the fix for each symptom listed in this chapter"
   - anchor: "Install steps 4 to 7.8"
     request: "Decision tree from a failing lazycortex-js install Step 4 to Step 7.8 to the fix for each symptom listed in this chapter"
   - anchor: "Audit check"
-    request: "Decision tree from a failing lazycortex-js audit check to the fix for each symptom listed in this chapter"
+    request: "Decision tree from a failing lazycortex-js audit check to the fix for each symptom listed in this chapter. The two symptoms are: a usage line or an `unknown check` message with exit code 2; and a non-zero exit other than 2 or no JSON line because the checks script crashed"
   - anchor: "Check-style"
-    request: "Decision tree from a failing lazycortex-js check-style run to the fix for each symptom listed in this chapter"
+    request: "Decision tree from a failing lazycortex-js check-style run to the fix for each symptom listed in this chapter, the `listing-failed` one included. For the test-file question the two answers are named `edit-test` (apply the fix to that test file, this run only) and `keep-test` (leave the test untouched; fix the code only where it broke a contract still in force, else the issue stays in the remaining-issues list). The answers are not yes and no"
 source_skills:
   - lazy-js.audit
   - lazy-js.check-style
   - lazy-js.install
-last_regen: 2026-12-25
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
-surface_sha: a488b542cadd83ab8e3059bb92dbbe09ef3974cc210d9e107c174741cf6e4b53
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: b9d49ee840a0f124aec81aaaba8fd6920df3ecc54e0a0fad5951dd78d4d65182
+code_sha: 145c0fd0c8ce52cb93b5c913d5efe3d14d2c7fd2d9906d7e612298faf3a0f76e
 ---
 
 # Troubleshooting
@@ -153,11 +154,11 @@ Clone the daemon checkout to that location. If the gate points at the wrong plac
 
 **Symptom**
 
-An audit check prints a usage line and exits with code 2.
+An audit check exits with code 2. It prints a usage line, or a message that starts with `unknown check`.
 
 **Likely cause**
 
-The check was called without the `<repo-root>` argument, or it named a check outside `check1` to `check22`, or one of the unused numbers `check12`, `check13` and `check15`. That surface has not been judged yet.
+A usage line means the check was called without the `<repo-root>` argument. An `unknown check` message means the call named a check outside `check1` to `check24`, or one of the unused numbers `check12`, `check13`, `check15` and `check23`. That surface has not been judged yet.
 
 **Fix**
 
@@ -316,53 +317,71 @@ flowchart LR
 ### Audit check
 
 ```mermaid
-%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
-flowchart TD
-  failingAuditCheck{"Which symptom does the failing audit check show?"}
+%%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart LR
+  auditCheckFails["A lazycortex-js audit check fails"]
+  identifySymptom{"Which symptom?"}
+  identifyMessage{"Which message is printed?"}
+  missingRepoRoot["Called without the repo-root argument"]
+  unknownCheckName["Call named a check outside check1 to check24, or unused check12, check13, check15 or check23"]
+  rerunCheck["Run the check again in the form its audit step gives, treat that surface as not audited until then"]
+  scriptCrashed["The checks script crashed, its stderr carries the traceback"]
+  reportNotRun["The audit reports the check as not run and quotes the stderr, with no invented severity"]
+  repairPlugin["If the script is broken or missing, update or reinstall lazycortex-js, then run /lazy-js.audit again"]
 
-  rerunInAuditStepForm["Run the check again in the form its audit step gives. Surface not audited until then"]
-  updateOrReinstall["Update or reinstall lazycortex-js, re-run /lazy-js.audit"]
+  auditCheckFails -->|inspect| identifySymptom
+  identifySymptom -->|exit code 2| identifyMessage
+  identifySymptom -->|other non-zero exit or no JSON line| scriptCrashed
+  identifyMessage -->|usage line| missingRepoRoot
+  identifyMessage -->|unknown check| unknownCheckName
+  missingRepoRoot -->|fix| rerunCheck
+  unknownCheckName -->|fix| rerunCheck
+  scriptCrashed -->|report| reportNotRun
+  reportNotRun -->|repair| repairPlugin
 
-  failingAuditCheck -->|usage line with exit code 2| rerunInAuditStepForm
-  failingAuditCheck -->|non-zero exit other than 2 or no JSON line, script crashed| updateOrReinstall
-
+  classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
-  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+  classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
+  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
 
-  class failingAuditCheck guard
-  class rerunInAuditStepForm success
-  class updateOrReinstall success
+  class auditCheckFails entry
+  class identifySymptom,identifyMessage guard
+  class rerunCheck,reportNotRun,repairPlugin action
+  class missingRepoRoot,unknownCheckName,scriptCrashed error
 ```
 
 ### Check-style
 
 ```mermaid
-%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
-flowchart TD
+%%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart LR
   whichSymptom{"Which check-style symptom?"}
-  testOrCodeWrong{"Is the test or the code wrong?"}
+  testQuestion{"Test edit question: which side is wrong, the test or the code?"}
 
   runInstall["Run /lazy-js.install, then /lazy-js.check-style again"]
+  fixListing["Fix what the changed-files: message names, or pass the files to review explicitly"]
   fixReviewIssues["Nothing is broken: fix the issues the review found"]
-  changeTest["Answer yes: change the file under tests/"]
-  keepTest["Answer no: keep tests/ and fix the code"]
+  editTest["Apply the fix to that test file, this run only"]
+  keepTest["Leave the test untouched. Fix the code only where it broke a contract still in force, else the issue stays in the remaining-issues list"]
   workThroughIssues["Work through the listed issues, then run /lazy-js.check-style again"]
 
-  whichSymptom -->|cli/chk-js missing| runInstall
-  whichSymptom -->|manual review finds issues, chk-js clean| fixReviewIssues
-  whichSymptom -->|wants to change a file under tests/ and asks| testOrCodeWrong
-  whichSymptom -->|ends with N-issues-remain| workThroughIssues
-  testOrCodeWrong -->|test is wrong| changeTest
-  testOrCodeWrong -->|code is wrong| keepTest
+  whichSymptom -->|"cli/chk-js missing"| runInstall
+  whichSymptom -->|"listing-failed with a changed-files: message"| fixListing
+  whichSymptom -->|"manual review finds issues, chk-js clean"| fixReviewIssues
+  whichSymptom -->|"wants to change a file under tests/ and asks"| testQuestion
+  whichSymptom -->|"ends with N-issues-remain"| workThroughIssues
+  testQuestion -->|"edit-test"| editTest
+  testQuestion -->|"keep-test"| keepTest
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
   class whichSymptom guard
-  class testOrCodeWrong guard
+  class testQuestion guard
   class runInstall success
+  class fixListing success
   class fixReviewIssues success
-  class changeTest success
+  class editTest success
   class keepTest success
   class workThroughIssues success
 ```

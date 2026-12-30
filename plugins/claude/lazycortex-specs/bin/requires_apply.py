@@ -170,7 +170,7 @@ def land(repo: Path, note: Path) -> dict:
     gate_dispatch.consume_stale_job(repo, job[JobMarker.EXPERT], job[JobMarker.JOB_ID])
 
   # the product that owns the releases judges its start again, now that the answer is known
-  coordinator_dispatch.wake_asset_owner(repo, note.parent, today = None)
+  coordinator_dispatch.wake_asset_owner(repo, note.parent)
   return summary
 
 

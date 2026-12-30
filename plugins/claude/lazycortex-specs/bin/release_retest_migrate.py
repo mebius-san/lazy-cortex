@@ -134,7 +134,7 @@ def _migrate_notes(settings_root: Path) -> list[tuple[Path, str]]:
       text = spec_paths.read_text(note)
 
       # guard: only a release's status note hangs the row
-      if not _is_release_note(spec_frontmatter.parse(text)[0]):
+      if not is_release_note(spec_frontmatter.parse(text)[0]):
         continue
 
       # a note that loses a row is queued for writing; a ticked row waits for the coordinator
@@ -144,7 +144,7 @@ def _migrate_notes(settings_root: Path) -> list[tuple[Path, str]]:
   return rewrites
 
 
-def _is_release_note(fm_values: dict) -> bool:
+def is_release_note(fm_values: dict) -> bool:
   """
   Tell whether a note's frontmatter makes it a release's status note.
 

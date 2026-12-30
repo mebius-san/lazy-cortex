@@ -17,6 +17,8 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import StateKey  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from rights_guard import refuse_from_routine  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -127,7 +129,7 @@ def _write_in_place(target: Path, data: bytes) -> None:
     raise
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, narrows_only: bool = False) -> None:
   """
   Write text to a file, replacing its previous content in one atomic step.
 
@@ -150,6 +152,10 @@ def atomic_write_text(path: Path, text: str) -> None:
       concurrent reader may observe a partial write while it is in progress, and a process
       crash mid-write, as opposed to a raised exception, can still leave partial content. A
       missing destination still raises rather than falling back. Every other case stays atomic.
+    - In a process the daemon started for a routine a file that grants rights is refused and left as it is, unless
+      the caller vouches with `narrows_only`. Only a caller whose content gives a session nothing it does not have
+      already may pass it. A value taken from arguments never goes through it, and one from the tracked project
+      settings only when Claude Code reads it from there itself.
 
   Notes:
     - Creates the parent directory of `path` when it does not already exist.
@@ -157,8 +163,11 @@ def atomic_write_text(path: Path, text: str) -> None:
   Args:
     path: Destination file to write.
     text: Content to write to `path`.
+    narrows_only: Whether the caller vouches that the new content gives a session nothing it does not have
+      already, so that a routine may write it to a file that grants rights.
 
   Raises:
+    RightsWriteError: If a routine's process writes a file that grants rights without `narrows_only`.
     OSError: If `path` or its parent directory cannot be written.
   """
 
@@ -180,6 +189,16 @@ def atomic_write_text(path: Path, text: str) -> None:
   # Contract:
   # The text is written byte-exact: UTF-8 encoded with no newline translation, so a CRLF
   # line ending in `text` is written back as CRLF.
+
+  # Contract:
+  # In a process the daemon started for a routine a file that grants rights is refused and stays as it is. Only a
+  # caller whose content gives a session nothing it does not have already may pass `narrows_only`; a value taken
+  # from arguments NEVER goes through it, and one from the tracked project settings only when Claude Code reads it
+  # from there itself.
+
+  # a routine never writes itself a right
+  if not narrows_only:
+    refuse_from_routine(path)
 
   # a symlinked destination is written through: the link stays, its real target gets the content
   target = Path(os.path.realpath(path))

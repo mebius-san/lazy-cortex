@@ -5,7 +5,7 @@ diagram_spec:
   - anchor: "The phase chain"
     request: "The chk-js all phase chain: jscf, then cmp, then tsc, then eslint, aborting at the first failing phase."
   - anchor: "The node_modules gate"
-    request: "The node_modules gate shared by tsc and eslint: verify node_modules first; when it is missing or stale, install it through cfg-js, or stop when protected mode is on or bootstrap-fallback is false."
+    request: "The node_modules gate shared by tsc and eslint: first check that node_modules is usable (checker tools present and every requirement in package.json met; the freshness stamp is not consulted). A usable one is used as it is. When it is missing or unusable: stop if the running Node is not the one the project asks for, stop if protected mode is on, stop if bootstrap-fallback is false, otherwise install it through cfg-js and proceed."
   - anchor: "Standalone runners outside the pipeline"
     request: "The runners outside the chk-js all pipeline: review and pch run as standalone phases; tst-js is a separate runner that needs node and Python (to find the nearest tests directory), never node_modules; prf-js is a separate profiling runner that needs node, never node_modules."
 source_skills:
@@ -18,9 +18,11 @@ source_skills:
   - jscf.cjs
   - modules_check.py
   - modules_spec.py
-last_regen: 2026-12-25
-source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
-surface_sha: 70b181803936d85b1ff1136f74d4d3be087067235794d78f44de31714ae7d39d
+  - prf-summary.mjs
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: 23ba378653e7366030fe4d26048426c7f63371a181004c4f886907ddfd616e4d
+code_sha: 69a63bf359a25b6f309956a967c567fb039bbc8b1fe86d885301fc55c00d1e8a
 ---
 # Checkers: one gate for format, syntax, types, lint and tests
 
@@ -33,13 +35,13 @@ JavaScript without a build step has no compiler to say a change is wrong, so the
 - `jscf` is the plugin's own JavaScript code-format checker. It covers blank lines and separators, comments and knowledge markers, documentation blocks, naming, magic literals and line length. It needs only Node, not `node_modules`.
 - `cmp` is a `node --check` syntax pass over the `.js`, `.mjs` and `.cjs` files under the paths, skipping what the project's `jscf` excludes name. It also needs only Node.
 - `tsc` type-checks the plain JavaScript through its documentation blocks, using your project's `tsconfig.json`. Path arguments are not passed on: the tsconfig decides what is checked.
-- `eslint` applies the shipped rule set through your project's `eslint.config.mjs`. It lints the same file set `cmp` checks, so a file the `jscf` excludes name is never linted.
+- `eslint` applies the shipped rule set through your project's `eslint.config.mjs`. It lints the same file set `cmp` checks, so a file the `jscf` excludes name is never linted. `jscf` and `eslint` both check indentation and runs of more than three blank lines, so if you run the two phases separately, one place can be reported twice.
 
 Inside a git checkout, a directory you name stands for the files git knows below it, tracked or untracked but not ignored. A gitignored file is checked only when you name it yourself. When a phase fails, a closing `chk all:` line names it and every phase that did not run after it. The default path is `.`, and `-q` is accepted and changes nothing.
 
 Two phases are standalone. They are deliberately not part of `all`:
 
-- `chk-js review` is the guideline review. It resolves its scope: the current diff plus untracked files, explicit paths, or `--base <ref>` to cover everything since a work-start ref. It writes a manifest and names the `lazy-js.code-reviewer` agent to run against it. It never calls an LLM itself, and it exits 2 while the review is pending. You dispatch the agent, then render its findings with `chk-js review --render <findings.json>`. A FAIL finding blocks the commit like any checker failure; a WARN does not. A scope identical to an earlier review is not manifested again, and its stored findings are rendered. Setting `CHK_REVIEW=headless` makes the command run the agent itself, which suits CI.
+- `chk-js review` is the guideline review. It resolves its scope: the current diff plus untracked files, explicit paths, or `--base <ref>` to cover everything since a work-start ref. The default scope leaves out the files `/lazy-js.install` deploys and replaces, unless you name one. The command writes a manifest and names the `lazy-js.code-reviewer` agent to run against it. By default it calls no model and exits 2 while the review is pending. You dispatch the agent, then render its findings with `chk-js review --render <findings.json>`. With `CHK_REVIEW=headless` set, the command starts the reviewer itself through the `claude` CLI and prints the findings in one pass, which suits an unattended run. That run exits 1 if the CLI is missing or fails, or if no findings file is written. A FAIL finding blocks the commit like any checker failure; a WARN does not. A scope identical to an earlier review is not manifested again, and its stored findings are rendered.
 - `chk-js pch <file>` runs JetBrains offline inspections through WebStorm or PyCharm. It starts a headless IDE, so it is slow. It is skipped with exit 0 unless the project enables it with a `pch` entry in its `lazy-js` settings, which `/lazy-js.install` sets when it finds a JetBrains IDE. It is also skipped with exit 0 inside a daemon expert job, whatever the project settings say: the command prints that IDE inspections run only by hand and never starts the IDE. Inside such a job the checker tools also keep their caches in the job's own cache directory; the checks themselves run the same.
 
 **`tst-js`** runs the `node:test` suites. `tst-js` and `tst-js all` run every `*.test.js`, `*.test.mjs` and `*.test.cjs` file under `tests/`. `tst-js <module>` runs only `tests/<module>/`. It needs Node and Python, and nothing else: Python (`LAZYCORTEX_PYTHON`, default `python3`) only finds the directory that holds your tests, and `tst-js` never reads `package.json` or `node_modules` and never installs anything. The suite it runs is the one in the nearest directory, from where you start upward, that holds a `tests/` folder, never above the root of the checkout. Started from a subdirectory of a project it runs that project's suite, and started inside a nested subproject that has its own `tests/` it runs the subproject's suite, not the root's. With no `tests/` folder in reach it refuses and names where it looked. Output is quiet. Passing tests print nothing, each failure prints in full, and one summary line follows, such as `1 failed, 14 passed in 0.42s`. Tests slower than half a second are listed as `SLOW` lines after it, for information only. A scope with no test file, or test files that define no test, exits 5 instead of passing silently. An unknown module is refused, and the message lists the modules that exist. The run lowers its own priority and leaves two CPUs free, so several concurrent runs do not freeze the machine.
@@ -125,35 +127,37 @@ flowchart LR
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart LR
-  tscOrEslintRuns["tsc or eslint starts"]
-  verifyNodeModules{"node_modules present and fresh?"}
+  runNodeModulesGate["tsc and eslint reach the node_modules gate"]
+  checkUsable{"node_modules usable? Checker tools present, every requirement in package.json met, freshness stamp not consulted"}
+  checkNodeVersion{"Running Node is the one the project asks for?"}
   checkProtectedMode{"Protected mode on?"}
-  checkBootstrapFallback{"bootstrap-fallback true?"}
-  installViaCfgJs["Install node_modules through cfg-js"]
-  gatePasses["Gate passes, tsc or eslint proceeds"]
-  gateStops["Gate stops, node_modules not installed"]
+  checkBootstrapFallback{"bootstrap-fallback is false?"}
+  installNodeModules["Install node_modules through cfg-js"]
+  proceedWithModules["Proceed with node_modules"]
+  stopGate["Stop"]
 
-  tscOrEslintRuns -->|verify node_modules| verifyNodeModules
-  verifyNodeModules -->|present and fresh| gatePasses
-  verifyNodeModules -->|missing or stale| checkProtectedMode
-  checkProtectedMode -->|yes| gateStops
+  runNodeModulesGate -->|check| checkUsable
+  checkUsable -->|usable, used as it is| proceedWithModules
+  checkUsable -->|missing or unusable| checkNodeVersion
+  checkNodeVersion -->|no| stopGate
+  checkNodeVersion -->|yes| checkProtectedMode
+  checkProtectedMode -->|yes| stopGate
   checkProtectedMode -->|no| checkBootstrapFallback
-  checkBootstrapFallback -->|false| gateStops
-  checkBootstrapFallback -->|true| installViaCfgJs
-  installViaCfgJs -->|installed| gatePasses
+  checkBootstrapFallback -->|yes| stopGate
+  checkBootstrapFallback -->|no| installNodeModules
+  installNodeModules -->|proceed| proceedWithModules
 
   classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
   classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
-  class tscOrEslintRuns entry
-  class verifyNodeModules guard
-  class checkProtectedMode guard
-  class checkBootstrapFallback guard
-  class installViaCfgJs action
-  class gatePasses success
-  class gateStops error
+
+  class runNodeModulesGate entry
+  class checkUsable,checkNodeVersion,checkProtectedMode,checkBootstrapFallback guard
+  class installNodeModules action
+  class proceedWithModules success
+  class stopGate error
 ```
 
 ### Standalone runners outside the pipeline

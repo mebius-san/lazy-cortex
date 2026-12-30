@@ -2,10 +2,12 @@
 description: The chk-html runner for HTML, Jinja templates and CSS — its phases, every check, the verification order, configuration and waivers.
 ---
 # Checking Markup
+<!-- when: looking for the command that checks HTML, Jinja templates or CSS -->
 
 `chk-html` is the one command that checks markup. It runs the same phases and the same checks over a complete page, a Jinja template, a fragment and a stylesheet; there is no per-kind mode and no per-kind configuration.
 
 ## Toolchain
+<!-- when: djLint is missing or about to be run by hand, or which phase checks what is unclear -->
 
 | Phase | What it checks | Engine |
 |---|---|---|
@@ -17,6 +19,7 @@ Both phases run through `chk-html`, which applies the canon's rule set and one w
 `chk-html` finds djLint in this order: a `djlint` on `PATH` at the pinned version, then `uvx djlint==<pinned version>`. With neither, the `djl` phase stops with one line that names the pinned version and both install routes; it never passes silently.
 
 ## Commands
+<!-- when: typing a chk-html command, or reading its output lines and exit code -->
 
 Run from the project root.
 
@@ -29,6 +32,7 @@ Without a path the runner checks `.`, the directory it is started in: every file
 A finding prints as `<path>:<line>: note: [<check>] <message>`, the path relative to the directory the runner is started in. Each phase ends with a summary line: `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`, each noun in the singular when its number is 1 (`Found 1 issue in 1 of 1 source file`). For `hcf` the summary line is the only signal of findings: their presence or count never changes its exit status, because a non-zero status from the first phase would stop the run and hide the results of the phases after it. `hcf` exits 1 only when the single file it is named cannot be read or parsed. `djl` exits 1 when findings are left. `chk-html all` runs `hcf`, then `djl`; the first phase that exits non-zero ends the run with its status and says so on standard error: `chk all: FAILED at <phase> — not run: <phases after it>`, or `chk all: FAILED at <phase>` for the last one. A setup error of a phase exits 2, a usage error of the runner 1.
 
 ## Verification order (MANDATORY)
+<!-- when: markup or CSS changed, a commit is next, or the work is done: which check to run -->
 
 After changing markup, **always** verify in this order, with the scope the moment of the work calls for:
 
@@ -61,6 +65,10 @@ Every step goes through the runner — `chk-html` runs both phases with the cano
    ```
 
 ## Checks of the `hcf` phase
+<!-- when: hcf reported a finding: what the check id means and whether it can be waived -->
+
+### Layout and comment checks of `hcf`
+<!-- when: an hcf finding names a check on indentation, lines, blank lines, a comment or a marker -->
 
 | Check | Finding | Waivable |
 |---|---|---|
@@ -76,6 +84,12 @@ Every step goes through the runner — `chk-html` runs both phases with the cano
 | `marker-clause` | A marker with nothing after its colon; a `limit:` clause without a comma between the ceiling and the upgrade path; a `Decision:` thesis without a dash (`—` or `-`) between the choice and the reason; a `guard:` comment whose next non-comment line is not an `{% if %}` or `{% elif %}`; a `Contract:` line that carries text after the colon, or one with no text below it; a `Domain(…):` whose group has fewer than two segments, or a segment that is not lowercase letters, digits and hyphens, or whose first text line is not a `# Title`; a `Domain(unfiled):` block; a `Contract:` or `Domain(…):` block not separated by a blank line from what stands above and below it. | no |
 | `tool-directive` | The text `djlint:off` or `djlint:on`, in any letter case, anywhere in the file: in a comment of any syntax, in a `{% comment %}` block, in a template expression. | no |
 | `comment-kind` | An HTML comment in a file that holds template tags. | yes |
+
+### Markup and template checks of `hcf`
+<!-- when: an hcf finding names a check on an element, an attribute, the head, a name or a template tag -->
+
+| Check | Finding | Waivable |
+|---|---|---|
 | `element-close` | An element left without its closing tag; a closing tag that closes nothing. An element opened under one template condition and closed under another is reported at both places. | no |
 | `attribute-quote` | An attribute value without quotes; a value in single quotes that holds no double quote. | no |
 | `head-order` | In `<head>`: a `<meta charset>` that is not the first element, a viewport `<meta>` after the `<title>`, a `<title>` after a stylesheet or a script, a stylesheet after a script. | no |
@@ -89,6 +103,12 @@ Every step goes through the runner — `chk-html` runs both phases with the cano
 | `template-order` | An `{% import %}` or `{% from %}` inside a block or a macro, or after a `{% set %}`, a macro, a block or any markup; two import statements on one line; a top-level macro after a top-level block; a top-level `{% set %}` after a top-level macro or block. | no |
 | `inline-style` | A `style` attribute whose value carries no template expression. | yes |
 | `numeric-entity` | A numeric character reference. | yes |
+
+### CSS checks of `hcf`
+<!-- when: an hcf finding names a check that starts with css- -->
+
+| Check | Finding | Waivable |
+|---|---|---|
 | `css-layout` | Two declarations on one line; two selectors on one line; a declaration without its `;`; a `{` not at the end of the selector line or not after exactly one space; a `}` not alone on its line; a space before the colon or not exactly one after it; a value wrapped over lines with two of its comma-separated parts on one line. | no |
 | `css-order` | A declaration whose property group comes before the group of an earlier declaration of the same rule; an `@import` after a rule. | yes |
 | `css-selector-depth` | A selector that chains more than three compound selectors, the selectors inside `:is()`, `:not()`, `:where()` and `:has()` each judged on their own. | yes |
@@ -97,20 +117,30 @@ Every step goes through the runner — `chk-html` runs both phases with the cano
 | `css-important` | `!important`. | yes |
 | `css-duplicate-property` | A property declared twice in one rule. | yes |
 
+### Text the `hcf` phase skips
+<!-- when: script, pre or textarea content, or double backticks in visible text, while hcf runs -->
+
 The content of `<script>`, `<pre>` and `<textarea>` is not checked by `hcf`.
 
 The comment-markup rule reads comments only. In visible text and in attribute values a run of two backticks can be content the page shows, so `hcf` never judges it there; a triple-backtick fence in a comment passes.
 
+### The `spec-link` check
+<!-- when: spec-link reports a .md path in a markup comment, or stays silent on one -->
+
 The spec-link rule is opt-in. `hcf`'s `spec-link` check reads the `hcf` setting `spec_link_paths`, a list of the project's spec directories such as `["docs/specs/"]`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key spec_link_paths`; absent or empty, the check is off, and nothing is assumed by default. It reports every path to a `.md` file under one of those directories that appears in a comment of any syntax, one finding per path. A directory matches as the whole start of the path, with or without its trailing slash, and a leading `./` on either side is ignored. Visible text, attribute values and template expressions are never scanned. The `<path>#D-NNN` token on the line of a `Decision:` marker passes. A mention of a spec in words, without a path, stays the review phase's call.
 
 ## Guideline review phase
+<!-- when: running chk-html review, rendering its findings, or a review is still pending -->
 
 `chk-html all` proves form. The rules that depend on meaning — each canon file marks them "judged in review" — belong to the review phase:
 
-- `bash ./cli/chk-html review [<path> ...]` collects the scope (the paths given, else the files changed against `HEAD` plus untracked ones; `--base <ref>` diffs against that ref instead) and every guideline layer that applies, writes a manifest, and names the `lazy-html.code-reviewer` agent to dispatch. It never calls a model itself and exits 2 while the review is pending.
+- `bash ./cli/chk-html review [<path> ...]` collects the scope (the paths given, else the files changed against `HEAD` plus untracked ones; `--base <ref>` diffs against that ref instead) and every guideline layer that applies, writes a manifest, and names the `lazy-html.code-reviewer` agent to dispatch. By default it calls no model and exits 2 while the review is pending. `CHK_REVIEW=headless` makes it run the reviewer itself through the Claude CLI and render the findings in the same run.
 - The agent reads the manifest, judges each file against the list below, and writes its findings as JSON. It never edits the files it reviews.
-- `bash ./cli/chk-html review --render <findings.json>` prints the findings in the common format with their severity (`FAIL`, `WARN`, `INFO`) and exits 1 when a `FAIL` is among them.
+- `bash ./cli/chk-html review --render <findings.json>` prints the findings in the common format with their severity in lower case (`fail`, `warn`, `info`) and exits 1 when a `FAIL` is among them.
 - The phase is not part of `all`: one dispatch carries the whole canon, so it runs once at the end of a unit of work, and is mandatory before that work is reported complete. A pending review is never passed over: the agent is dispatched, or the operator is asked what to do with the scope.
+
+### What the review judges
+<!-- when: judging markup or CSS in review, or self-checking names, structure and comments before it -->
 
 What the review judges:
 
@@ -128,9 +158,13 @@ What the review judges:
 - whether two files that do the same job are written the same way;
 - whether the change removed, reworded or moved a marker comment that was there before it, switched off or narrowed a check (an `exclude` entry, an extra allowed language, a raised line limit), or added a waiver where the markup could be fixed instead.
 
+### Process obligations of the canon
+<!-- when: about to report markup work complete: the steps no tool verifies -->
+
 The process obligations of the canon — run `chk-html` after every task and before every commit, pass `-q`, leave the whole project clean, never run djLint by hand, dispatch the writer agents for knowledge blocks, finish a unit of work with the review — bind whoever does the work. No run of a tool can see them; `/lazy-html.check-style` walks them step by step, and the reviewer reports a diff that shows one broken.
 
 ## Rule set of the `djl` phase
+<!-- when: djl reported a djLint rule, or a djLint rule seems to be missing or switched off -->
 
 djLint runs with the `jinja` profile. Its findings print under their own codes (`[H025]`). The canon's rule set is djLint's default set with these changes:
 
@@ -148,10 +182,12 @@ djLint runs with the `jinja` profile. Its findings print under their own codes (
 | `J004`, `J018` | off | The `url_for` pattern belongs to one web framework, not to markup. |
 
 ## Waivers
+<!-- when: deciding whether a chk-html finding can be silenced by a waiver comment -->
 
 A finding of either phase is silenced by a `waiver: <reason>` comment on the line directly above the line the finding names, in the comment syntax the place calls for. `lazy-html.comment-guidelines.md` § Waivers holds the full rule. A check marked "no" in the table above ignores waivers.
 
 ## Configuration
+<!-- when: setting exclude, allowed_languages, max_line_length or spec_link_paths in project.toml -->
 
 The runner reads the optional `[html.hcf]` table of the `project.toml` nearest to each path it is given, at or above that path and never above the repository root, so every path is checked under its own settings. The edit hook looks it up from the edited file. The review phase reads no settings. Every key is optional, and an absent key means the default. The value in effect for a key is what `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key <key>` prints, defaults included; `<html-cli>` is the plugin's `bin/lazycortex-html` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_html_locator.py root lazycortex-html` prints.
 
@@ -169,6 +205,7 @@ spec_link_paths = ["docs/specs/"]
 - `spec_link_paths` — the project's spec directories, relative to the project root, whose `.md` files no comment may name (`spec-link`). Default: none, which turns the check off.
 
 ## Project runner (`html.check_cmd`)
+<!-- when: the project has its own check command, or html.check_cmd is being declared -->
 
 A repo that ships its own check aggregator declares it once, so every agent and skill invokes the project's runner instead of the plugin wrapper:
 
@@ -186,6 +223,7 @@ A repo that ships its own check aggregator declares it once, so every agent and 
 - This key supersedes a runner declaration written in prose in a project rule or a `docs/guidelines/html/*.md` overlay; when both exist, they must name the same command.
 
 ## Never disable or relax a check without explicit approval (MANDATORY)
+<!-- when: tempted to exclude a file, raise a limit or add a waiver because a check complains -->
 
 Switching a check off instead of fixing what it reports is a serious violation. Without the operator's explicit approval, given for that exact change in the current conversation, nothing is added or changed that suppresses or weakens the pipeline: an `exclude` entry, an extra allowed language, a raised line limit, a spec directory taken out of `spec_link_paths`, a djLint config file in the project, a tool directive in a file. A waiver comment needs the same approval when the markup could be fixed instead.
 

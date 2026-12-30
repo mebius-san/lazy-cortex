@@ -392,7 +392,8 @@ def resolve_terms_scope(repo: Path, files: list[str]) -> TermsScope | None:
       continue
 
     # documents the scope serves but does not take terminology from drop out
-    sources = [ rel for rel in matched if not _is_matched(matcher, rel, cfg.get(_KEY_SOURCE_EXCLUDE)) ]
+    sources = [ rel for rel in matched
+                if not _scope.is_excluded(repo, rel, _filter_strings(cfg.get(_KEY_SOURCE_EXCLUDE)), matcher) ]
 
     # guard: nothing survives the exclusions
     if not sources:

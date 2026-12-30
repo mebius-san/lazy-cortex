@@ -36,9 +36,6 @@ import atomic_io as _atomic_io  # noqa: E402  # pylint: disable=import-error,wro
 import banner as _banner  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import body as _body  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
 import commit_doc as _commit_doc  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -54,6 +51,9 @@ import finalize as _finalize  # noqa: E402  # pylint: disable=import-error,wrong
 import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -64,10 +64,20 @@ import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error
 import parser as _parser  # noqa: E402  # pylint: disable=wrong-import-position,deprecated-module,import-error
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+# pylint: disable-next=import-error,wrong-import-position
+import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import review_continuation as _continuation  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import review_error_report as _error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_journal as _journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_language as _language  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import review_note_ops as _note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -457,6 +467,34 @@ def _judge_commits(records: Sequence) -> HandoverKind | None:
   return None
 
 
+def _read_part_ticks(repo: Path, part: Path, settings: dict) -> bool | None:
+  """
+  Read what the operator did in a part when all of it is ticks on send-back items.
+
+  Args:
+    repo: Repository root.
+    part: The part the operator changed.
+    settings: Settings-shaped dict with the `experts`, `routines` and `review` sections.
+
+  Returns:
+    Whether an item stands ticked in the part after a tick changed; None when the operator changed anything else, or
+    the part's history does not say what they changed.
+  """
+  span = _continuation.read_operator_span(repo, part, settings)
+
+  # guard: an edit the history cannot give, or one that is more than ticks, is read by the coordinator
+  if span.reason is not None or span.base_text is None or _judge_commits(span.operator_commits) is not None:
+    return None
+  body = _read_body(_atomic_io.to_lf(_atomic_io.read_text(part))[0])[1]
+  change = _classify(
+      _note_ops.blank_inert_regions(_read_body(span.base_text)[1]), _note_ops.blank_inert_regions(body))
+
+  # guard: an answer to a question in the part is the coordinator's to route
+  if change.is_outside or change.blocks or change.has_banner_ticks:
+    return None
+  return change.has_send_back_ticks and any(item.ticked for item in _send_back.find_all_send_back_items(body))
+
+
 def _plan_gesture(base: str, text: str, report: dict, class_cfg: dict) -> _Plan:
   """
   Decide which move the operator's ticks and answers since the review's last own commit call for.
@@ -623,6 +661,9 @@ class _Move:
     # the text a later failure goes back to once a writer stands in the queue
     self._kept: str | None = None
 
+    # the parts the move rewrote, as they were before it
+    self._parts_before: dict[Path, str] = {}
+
   def run(self, case: ContinuationKind, signer: str | None) -> dict:
     """
     Make one move and hand the turn over when it cannot be completed.
@@ -711,6 +752,7 @@ class _Move:
       if self._kept is None:
         if _atomic_io.read_text(self._doc) != self._original:
           _atomic_io.write_text_atomic(self._doc, self._original)
+        self._put_parts_back()
         return _continuation.build_model_record(reason)
 
       # once a writer stands in the queue, the text naming it is committed for the coordinator to go on from
@@ -734,12 +776,13 @@ class _Move:
     with TerminationHold.hold():
       try:
         # guard: the move's commit landed, or nothing was written yet
-        if not _git_ops.read_status(self._repo, [ self._doc ]):
+        if not _git_ops.read_status(self._repo, [ self._doc, *self._parts_before ]):
           return
 
         # nobody is queued, so the text goes back to what the operator left
         if self._kept is None:
           _atomic_io.write_text_atomic(self._doc, self._original)
+          self._put_parts_back()
           return
 
         # a writer stands in the queue, so the text naming it is committed for the coordinator to go on from; the
@@ -749,6 +792,16 @@ class _Move:
       # waiver: whatever stops the clean-up, the worker still has to end on the stop it was asked for
       except Exception as error:  # pylint: disable=broad-exception-caught
         sys.stderr.write(f"coordinator-dispatch: {self._doc}: stop not settled: {type(error).__name__}: {error}\n")
+
+  def _put_parts_back(self) -> None:
+    """
+    Give every part the move rewrote the text it had before.
+
+    Raises:
+      OSError: When a part cannot be written.
+    """
+    for part, text in self._parts_before.items():
+      _atomic_io.write_text_atomic(part, text)
 
   def _read(self) -> tuple[str, dict]:
     """
@@ -823,7 +876,7 @@ class _Move:
 
     Args:
       subject: The commit subject.
-      history: The history lines the commit carries.
+      history: The log lines the commit carries.
       is_required: Whether a commit that changed nothing stops the move.
 
     Returns:
@@ -881,8 +934,12 @@ class _Move:
     if use_validators and any(self._has_condition(section_id) for section_id in validators):
       raise _MoveRefusedError(HandoverKind.VALIDATOR_CONDITION)
 
-    # guard: closing the document writes no history line, so it closes only one whose history already holds a line
-    if not use_validators and not terminals and not _continuation.has_history_line(text):
+    # guard: an old journal is sorted by somebody who reads it before the document closes
+    if not use_validators and not terminals and _journal.find_all_unsorted(text):
+      raise _MoveRefusedError(HandoverKind.JOURNAL_UNSORTED)
+
+    # guard: closing the document writes no log line, so it closes only one whose review log already holds a line
+    if not use_validators and not terminals and not _journal.has_log_line(text):
       raise _MoveRefusedError(HandoverKind.HISTORY_EMPTY)
     self._fold()
 
@@ -916,24 +973,25 @@ class _Move:
 
   def _fold(self) -> None:
     """
-    Fold the document's edit marks into final text.
+    Fold the edit marks of the document and of its parts into final text.
 
     Raises:
       _MoveRefusedError: When the document's pinned marker style cannot fold.
     """
-    lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(self._doc))
-    body = _fm.parse(lf_text)[1]
-
     # guard: a pinned style the fold does not know leaves the document as it is
     try:
-      folded = _body.fold_edit_markers(body, style = _finalize.read_document_edit_marker_style(self._doc))
+      style = _finalize.read_document_edit_marker_style(self._doc)
+      folded = { path: _finalize.fold_text(_atomic_io.read_text(path), style = style)
+                 for path in ( self._doc, *_parts.list_parts(self._doc) ) }
     except ValueError as error:
       raise _MoveRefusedError(HandoverKind.FOLD_FAILED) from error
 
-    # the frontmatter goes back byte for byte in front of the folded body
-    if folded != body:
-      front = lf_text[: len(lf_text) - len(body)]
-      _atomic_io.write_text_atomic(self._doc, _atomic_io.restore_ending(front + folded, ending))
+    # a part's text before the fold is kept, so a move that fails gives it back
+    for path, text in folded.items():
+      if (before := _atomic_io.read_text(path)) != text:
+        if path != self._doc:
+          self._parts_before[path] = before
+        _atomic_io.write_text_atomic(path, text)
 
   def _finalize(self, subject: str) -> str:
     """
@@ -967,15 +1025,23 @@ class _Move:
     """
     Hand the ticked problems back to the producer and close the cycle.
 
+    Notes:
+      - Takes the changed mark off the document's parts, and gives it back when the commit fails.
+
     Returns:
       The sha of the move's commit.
     """
     lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(self._doc))
-    count = sum(1 for item in _send_back.find_all_send_back_items(_fm.parse(lf_text)[1]) if item.ticked)
+    count = _send_back.count_ticked(self._doc, _fm.parse(lf_text)[1])
 
     # the verb's text is written whole and committed with the line that says how many went back
     _atomic_io.write_text_atomic(self._doc, _atomic_io.restore_ending(_send_back.send_back_text(lf_text), ending))
-    line = Lockit.text(LockitKey.HISTORY_SENT_BACK, _note_ops.resolve_language(self._doc)).format(count = count)
+    line = Lockit.text(LockitKey.HISTORY_SENT_BACK, _language.resolve_language(self._doc)).format(count = count)
+
+    # the parts go with the document or not at all: their text is kept first, so a move that fails or is stopped at
+    # any moment gives it back
+    self._parts_before.update({ part: _atomic_io.read_text(part) for part in _parts.list_changed(self._doc) })
+    _parts.unmark_parts(self._doc)
     return self._commit(_Subject.SEND_BACK.format(count = count), ( line, ))
 
   def _clear_multi_ticks(self) -> str:
@@ -986,7 +1052,7 @@ class _Move:
       The sha of the move's commit.
     """
     lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(self._doc))
-    lang = _note_ops.resolve_language(self._doc)
+    lang = _language.resolve_language(self._doc)
 
     # every contradicting question and candidate is cleared and told so, in the document's language
     updated = _note_ops.clear_multi_ticked_questions(lf_text, Lockit.text(LockitKey.QUESTION_MULTI_TICKED, lang))
@@ -1067,20 +1133,6 @@ class _Move:
     return self._commit(subject, is_required = False)
 
 
-def _has_history_section(text: str) -> bool:
-  """
-  Report whether a document carries its tagged history section.
-
-  Args:
-    text: Full document text with LF line endings.
-
-  Returns:
-    `True` when a section of the document is the history section.
-  """
-  # the history section is known by its tag, never by its title
-  return any(_parser.is_historian_section(section.content) for section in _parser.parse(text).sections)
-
-
 def _plan_entry(text: str, report: dict, class_cfg: dict) -> _Plan:
   """
   Decide whether a review entry opens the loop by the class alone.
@@ -1108,9 +1160,13 @@ def _plan_entry(text: str, report: dict, class_cfg: dict) -> _Plan:
   # carries any trace of approval, autorun or validation, and an entry whose seeding is incomplete are left to the
   # coordinator.
 
-  # guard: a document without its banner or its history is not fully seeded
-  if not report[_Report.BANNER][_Report.PRESENT] or not _has_history_section(text):
+  # guard: a document without its banner or its review log is not fully seeded
+  if not report[_Report.BANNER][_Report.PRESENT] or not _journal.has_log(text):
     return _Plan(None, HandoverKind.ENTRY_NOT_FRESH)
+
+  # guard: an old journal of the document is sorted by somebody who reads it
+  if _journal.find_all_unsorted(text):
+    return _Plan(None, HandoverKind.JOURNAL_UNSORTED)
 
   # guard: any trace of an earlier cycle means the entry resumes one
   is_traced = (
@@ -1257,6 +1313,7 @@ def _judge(repo: Path, note: Path, trigger: str, settings: dict) -> tuple[_Plan,
   markers = _job_markers.read_checked(repo, note)
   report = _note_ops.build_report(text, markers, report = class_cfg.get(JobKey.REPORT) is True)
   frontmatter = report[_Report.FRONTMATTER]
+  parts = _note_ops.list_part_states(note)
 
   # the common conditions every move shares, in a fixed order
   checks = (
@@ -1264,7 +1321,7 @@ def _judge(repo: Path, note: Path, trigger: str, settings: dict) -> tuple[_Plan,
       ( frontmatter.get(ReviewKey.ACTIVE) is not True, HandoverKind.NOT_ACTIVE ),
       ( class_cfg.get(JobKey.REPORT) is True, HandoverKind.REPORT_CLASS ),
       ( bool(report[_Report.UNKNOWN_KEYS]), HandoverKind.UNKNOWN_KEYS ),
-      ( _note_ops.has_open_command(text), HandoverKind.OPEN_COMMAND ),
+      ( _note_ops.has_open_command(text) or any(part.has_command for part in parts), HandoverKind.OPEN_COMMAND ),
       ( bool(markers.get(JobMarker.ACTIVE_JOB)), HandoverKind.WRITER_IN_FLIGHT ),
   )
   if (reason := next(( reason for is_found, reason in checks if is_found ), None)) is not None:
@@ -1273,6 +1330,12 @@ def _judge(repo: Path, note: Path, trigger: str, settings: dict) -> tuple[_Plan,
   # an entry is judged by its state; an operator's gesture by what changed since the review's last answer
   if trigger == _REVIEW_ENTRY:
     return _plan_entry(text, report, class_cfg), class_cfg
+
+  # guard: what the operator changed in a part is read by the coordinator, unless it is send-back ticks alone
+  ticks = [ _read_part_ticks(repo, part, settings)
+            for part in _coordinator_dispatch.list_operator_parts(repo, note, settings) ]
+  if None in ticks:
+    return _Plan(None, HandoverKind.PART_EDIT), class_cfg
   span = _continuation.read_operator_span(repo, note, settings)
 
   # guard: a span the history cannot give is the coordinator's
@@ -1282,4 +1345,15 @@ def _judge(repo: Path, note: Path, trigger: str, settings: dict) -> tuple[_Plan,
   # guard: every operator commit must hold ticks and answers alone
   if (reason := _judge_commits(span.operator_commits)) is not None:
     return _Plan(None, reason), class_cfg
-  return _plan_gesture(span.base_text, text, report, class_cfg), class_cfg
+  plan = _plan_gesture(span.base_text, text, report, class_cfg)
+
+  # a problem ticked in a part hands the document back and outranks an approve ticked beside it
+  if any(ticks):
+    if plan.case in ( *_GESTURE_ORDER, ContinuationKind.SEND_BACK ) or plan.reason == HandoverKind.NO_CASE:
+      return _Plan(ContinuationKind.SEND_BACK, None), class_cfg
+    return _Plan(None, plan.reason or HandoverKind.MIXED_GESTURES), class_cfg
+
+  # guard: the document is not approved while a part of it waits for an answer
+  if plan.case in _GESTURE_ORDER and any(part.is_waiting for part in parts):
+    return _Plan(None, HandoverKind.PART_WAITING), class_cfg
+  return plan, class_cfg

@@ -2,7 +2,8 @@
 Host-local registry of lazycortex runtime daemons, derived from installed supervisor units.
 
 Every checkout that runs the daemon leaves a supervisor unit behind — a launchd plist
-`com.lazycortex.runtime.<REPO_ID>.plist` on macOS or a systemd user unit
+`com.lazycortex.runtime.<REPO_ID>.plist` on macOS, in the operator's own unit directory or, for a daemon started at
+boot, in the machine's, or a systemd user unit
 `lazy-core-runtime-<REPO_ID>.service` on Linux. Both embed the checkout's absolute path in
 the ExecStart shim invocation (`<REPO_ROOT>/.claude/bin/lazy.runtime.sh`). This module reads
 those units back and joins each one with its repo's `daemon.metrics` settings, producing the
@@ -32,6 +33,8 @@ import error_ledger  # pylint: disable=import-error
 from lazy_settings import load_section  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import metrics  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import system_service  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -133,6 +136,9 @@ def _xdg_config_home() -> Path:
   """
   Resolve the XDG config home directory for the current user.
 
+  Notes:
+    - Reads the process environment.
+
   Returns:
     The value of `$XDG_CONFIG_HOME` when set, otherwise `~/.config`.
   """
@@ -148,6 +154,9 @@ def scrape_targets_path() -> Path:
   """
   Return the canonical location of the host's Prometheus scrape-targets file.
 
+  Notes:
+    - Reads the process environment; touches no file.
+
   Returns:
     Absolute path `<XDG config home>/lazycortex/scrape-targets.json`.
   """
@@ -156,7 +165,10 @@ def scrape_targets_path() -> Path:
 
 def _unit_dir(platform: str) -> Path:
   """
-  Return the directory holding lazycortex supervisor units for the given platform.
+  Return the directory holding the current user's own supervisor units for the given platform.
+
+  Notes:
+    - Reads the process environment; touches no unit file.
 
   Args:
     platform: A `sys.platform`-style token; `darwin` selects launchd, anything else systemd.
@@ -172,30 +184,57 @@ def _unit_dir(platform: str) -> Path:
   return _xdg_config_home() / "systemd" / "user"
 
 
-def _unit_names(platform: str) -> list[str]:
+def _unit_paths(platform: str) -> list[Path]:
   """
-  List lazycortex supervisor unit filenames present in the platform's unit directory.
+  List the lazycortex supervisor unit files of the current user on this host.
+
+  Notes:
+    - Lists the unit directories; on macOS also reads the plists of the services started at boot and looks up the
+      owner of the home directory.
 
   Args:
     platform: A `sys.platform`-style token, as in `_unit_dir`.
 
   Returns:
-    Sorted unit filenames matching the lazycortex naming convention; empty when the unit
-    directory does not exist.
-  """
-  base = _unit_dir(platform)
+    Unit files sorted by name, one per unit name; empty when no unit directory exists.
 
-  # guard: no unit directory means no daemons are installed on this host
+  Raises:
+    OSError: If a directory of the units cannot be listed.
+  """
+  # systemd keeps every unit of the user in one directory
+  if platform != _DARWIN:
+    return sorted(_list_units(_unit_dir(platform), _SERVICE_PREFIX, _SERVICE_SUFFIX))
+
+  # a checkout met in both directories is one daemon, and the unit started at boot stands for it
+  units = { path.name: path for path in _list_units(_unit_dir(platform), _PLIST_PREFIX, _PLIST_SUFFIX) }
+  for path in _list_units(system_service.SYSTEM_DIR, _PLIST_PREFIX, _PLIST_SUFFIX):
+    if system_service.is_own_unit(path, home = Path.home()):
+      units[path.name] = path
+  return [ units[name] for name in sorted(units) ]
+
+
+def _list_units(base: Path, prefix: str, suffix: str) -> list[Path]:
+  """
+  List the unit files of one directory that follow a naming convention.
+
+  Notes:
+    - Lists the directory; changes nothing.
+
+  Args:
+    base: Directory to list.
+    prefix: What a unit's file name starts with.
+    suffix: What a unit's file name ends with.
+
+  Returns:
+    The matching files in no particular order; empty when the directory does not exist.
+
+  Raises:
+    OSError: If the directory cannot be listed.
+  """
+  # guard: no unit directory means no daemon was installed there
   if not base.is_dir():
     return []
-  if platform == _DARWIN:
-    prefix, suffix = _PLIST_PREFIX, _PLIST_SUFFIX
-  else:
-    prefix, suffix = _SERVICE_PREFIX, _SERVICE_SUFFIX
-  return sorted(
-    name for name in os.listdir(base)
-    if name.startswith(prefix) and name.endswith(suffix)
-  )
+  return [ base / name for name in os.listdir(base) if name.startswith(prefix) and name.endswith(suffix) ]
 
 
 def parse_repo_root_from_unit(text: str) -> str | None:
@@ -215,6 +254,35 @@ def parse_repo_root_from_unit(text: str) -> str | None:
   if match is None:
     return None
   return match.group(_ROOT_GROUP)
+
+
+def read_unit_roots(platform: str | None = None) -> set[Path]:
+  """
+  Collect the checkouts the installed supervisor units run a daemon for.
+
+  Notes:
+    - Lists the unit directories and reads the unit files; writes nothing.
+    - A unit that cannot be read or names no checkout is left out, and nothing is recorded about it.
+
+  Args:
+    platform: A `sys.platform`-style token; the running platform when omitted.
+
+  Returns:
+    The resolved root of each checkout.
+
+  Raises:
+    OSError: If the directory of the units cannot be listed.
+  """
+  platform = platform or sys.platform
+  roots: set[Path] = set()
+  for path in _unit_paths(platform):
+    try:
+      root = parse_repo_root_from_unit(path.read_text(encoding = "utf-8"))
+    except (OSError, UnicodeDecodeError):
+      continue
+    if root is not None:
+      roots.add(Path(root).resolve())
+  return roots
 
 
 def _repo_id_from_unit_name(name: str, platform: str) -> str:
@@ -245,11 +313,15 @@ def enumerate_local_daemons(platform: str | None = None, *, repo: Path) -> list[
   Guarantees:
     - A single unit that cannot be read or parsed, or whose repo no longer exists or has
       unreadable settings, is skipped rather than aborting the whole call.
-    - Every skipped unit, whether its file is unreadable, it names no repo root, its repo no longer exists, its
-      repo's settings are unreadable, or its metrics port is not a number, is recorded in the error ledger of the
-      asking `repo`, one incident per cause; an enumeration that no longer meets a cause closes that cause's
-      incident.
+    - Every skipped unit, whatever made it unusable, is recorded in the error ledger of the asking `repo`, one
+      incident per cause; an enumeration that no longer meets a cause closes that cause's incident.
+    - A unit started at boot that does not name the asking user, or cannot be read far enough to tell, is not that
+      user's and is not recorded as a skipped unit.
     - The returned list is always sorted by unit name.
+
+  Notes:
+    - Reads the unit files and each checkout's settings, and may run `git` in a checkout to label it.
+    - Appends to the error ledger of the asking `repo` when a unit is skipped or an open incident is closed.
 
   Args:
     platform: Optional `sys.platform` override; defaults to the current platform.
@@ -258,6 +330,9 @@ def enumerate_local_daemons(platform: str | None = None, *, repo: Path) -> list[
 
   Returns:
     One dict per daemon with the `RegistryRow` keys, sorted by unit name.
+
+  Raises:
+    OSError: If a directory of the units cannot be listed.
   """
 
   # Contract:
@@ -269,7 +344,8 @@ def enumerate_local_daemons(platform: str | None = None, *, repo: Path) -> list[
   # Every skipped unit is recorded in the error ledger of the asking `repo`, one incident per
   # cause, whatever made the unit unusable: an unreadable unit file, a unit that names no repo
   # root, a repo that no longer exists, unreadable settings, or a metrics port that is not a
-  # number. An enumeration that no longer meets a cause closes that cause's incident.
+  # number. An enumeration that no longer meets a cause closes that cause's incident. A unit started at boot that
+  # does not name the asking user, or cannot be read far enough to tell, is not that user's and is no skipped unit.
 
   # Contract:
   # The returned list is always sorted by unit name.
@@ -278,22 +354,24 @@ def enumerate_local_daemons(platform: str | None = None, *, repo: Path) -> list[
   # # Host daemon registry derived from supervisor units
   # The list of runtime daemons on a host is never kept in a database of its own; it is
   # recovered afresh each time by reading every installed supervisor unit and reading back the
-  # checkout path each one was set up for. That path is the join key into the checkout's own
-  # settings, so a daemon's identity and its metrics configuration always stay in step with
-  # whichever checkout currently owns the unit, even after the checkout moves or its settings
-  # change — there is nothing else to keep synchronized.
+  # checkout path each one was set up for. On macOS the units started at login and those started
+  # at boot are read alike; of the latter, only the ones that run as the asking user count. The
+  # checkout path is the join key into the checkout's own settings, so a daemon's identity and its
+  # metrics configuration always stay in step with whichever checkout currently owns the unit, even
+  # after the checkout moves or its settings change — there is nothing else to keep synchronized.
 
   platform = platform or sys.platform
-  base = _unit_dir(platform)
   rows: list[dict] = []
 
   # each skipped unit, filed under its cause, for the ledger once the walk is done
   skipped: dict[str, list[str]] = { cause: [] for cause in _CAUSES }
-  for name in _unit_names(platform):
+  for path in _unit_paths(platform):
+    name = path.name
+
     # guard: a unit file that cannot be read has no repo root to join — skip it
     try:
-      text = (base / name).read_text(encoding = "utf-8")
-    except OSError as e:
+      text = path.read_text(encoding = "utf-8")
+    except (OSError, UnicodeDecodeError) as e:
       skipped[_CAUSE_UNIT_UNREADABLE].append(f"{name}: {e}")
       continue
     root_str = parse_repo_root_from_unit(text)
@@ -360,6 +438,9 @@ def _record_skip(repo: Path, cause: str, units: str) -> None:
   """
   Open the asking repository's incident for the units an enumeration skipped for one cause.
 
+  Notes:
+    - Appends an event to the repository's error ledger; a repeat within a short window is dropped.
+
   Args:
     repo: Repository root whose error ledger receives the incident.
     cause: The cause the units were skipped for.
@@ -381,7 +462,7 @@ def _settle_skip(repo: Path, cause: str) -> None:
   Close the asking repository's open incident for one cause an enumeration no longer meets.
 
   Notes:
-    - Reads the error journal; writes nothing when the incident is not open.
+    - Reads the error journal and appends a resolved event only when the incident is open.
 
   Args:
     repo: Repository root whose error ledger holds the incident.
@@ -406,6 +487,11 @@ def find_holder(port: int, registry: list[dict] | None = None, *, repo: Path) ->
     - Never raises because `lsof` is missing, times out, or produces unexpected output;
       such conditions resolve to no holder found instead.
 
+  Notes:
+    - Runs `lsof` and blocks until it answers or times out.
+    - With a listener found and `registry` omitted, reads the host's supervisor units and writes the error ledger of
+      `repo` as an enumeration does.
+
   Args:
     port: TCP port to inspect.
     registry: Optional pre-computed `enumerate_local_daemons()` result; computed when omitted.
@@ -414,6 +500,9 @@ def find_holder(port: int, registry: list[dict] | None = None, *, repo: Path) ->
   Returns:
     A dict with the `HolderKey` keys (`repo_root` present only when the port belongs to a
     registered daemon); None when no listener is found or `lsof` is unavailable.
+
+  Raises:
+    OSError: If `registry` is omitted and a directory of the units cannot be listed.
   """
 
   # Contract:
@@ -481,6 +570,11 @@ def write_scrape_targets_file(out: Path | None = None, registry: list[dict] | No
       a credential.
     - The file is replaced atomically; a reader never observes a partially written file.
 
+  Notes:
+    - Writes the file, creating its directory if needed; a file that already holds the same content is left alone.
+    - With `registry` omitted, reads the host's supervisor units and writes the error ledger of `repo` as an
+      enumeration does.
+
   Args:
     out: Optional output path; defaults to `scrape_targets_path()`.
     registry: Optional pre-computed `enumerate_local_daemons()` result; computed when omitted.
@@ -489,6 +583,10 @@ def write_scrape_targets_file(out: Path | None = None, registry: list[dict] | No
   Returns:
     A dict with `path` (the written file), `count` (number of targets), and `targets`
     (the file content that was written).
+
+  Raises:
+    OSError: If the file cannot be read or written, or `registry` is omitted and a directory of the units cannot be
+      listed.
   """
 
   # Contract:

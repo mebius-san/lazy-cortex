@@ -22,6 +22,9 @@ if str(_BIN) not in sys.path:
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import proposal_callouts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -305,7 +308,8 @@ def main(argv: list[str]) -> int:
   The note always leads the commit's pathspec. A path outside the spec content root refuses the commit, unless it is
   one of this plugin's own checkpoint files: a file named `lazy-spec.<name>.json` directly in the tracked state
   corner `.state/` of the settings root, such as a release's build registry. When the note is a status note, every
-  container note above it is recounted and joins the commit's paths.
+  container note above it is recounted and joins the commit's paths. The outcome of a commit that is not refused also
+  lists the asset proposals that the documents beside the note still owe their coordinator.
 
   Notes:
     - Rewrites every recounted container note whose count changed; a refused or failed commit puts each of them
@@ -373,6 +377,7 @@ def main(argv: list[str]) -> int:
   print(json.dumps({
       "status": done.status, "sha": done.sha, "paths": done.paths, "repainted": done.repainted,
       "dirty": done.dirty, "clean": not done.dirty, "reason": None,
+      "proposals": proposal_callouts.find_all_owed_beside(note),
   }, ensure_ascii = False))
   return _EXIT_OK
 

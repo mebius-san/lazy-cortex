@@ -26,6 +26,10 @@ into topic-focused files.
 - **Running checks and QA tools**: read `lazy-python.checking-guidelines.md`.
 - **Reviewing code style**: read `lazy-python.coding-guidelines.md`, `lazy-python.documenting-guidelines.md`, and `lazy-python.comment-guidelines.md`.
 
+## Project overlays
+
+A project adds its own deltas in `docs/guidelines/python/`; each file there is read after the canon file it extends and overrides it on conflict. An overlay section may open with `<!-- when: … -->`, which names the case the section is needed in, and with `<!-- overrides: … -->`, which names the canon heading it changes when its own heading differs. Both markers are defined in `lazycortex-core:lazy-core.guidelines-contract`.
+
 ## Portability notes
 
 These guidelines were ported from a sibling Python-backend project and

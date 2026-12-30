@@ -430,6 +430,19 @@ def _has_unanswered_candidate(body: str) -> bool:
   return False
 
 
+def is_waiting(body: str) -> bool:
+  """
+  Report whether a text waits for the operator's answer.
+
+  Args:
+    body: The text, scanned outside code fences.
+
+  Returns:
+    True when a question or a decision candidate in it has no single answer yet.
+  """
+  return _has_unanswered_question(body) or _has_unanswered_candidate(body)
+
+
 def desired_state(
     *,
     body: str,
@@ -512,7 +525,7 @@ def desired_state(
 
   if dispatch_state is not DispatchState.CHAIN_EXHAUSTED:
     return State.IN_PROCESS
-  if _has_unanswered_question(body) or _has_unanswered_candidate(body):
+  if is_waiting(body):
     return State.ACTION_NEEDED
   if not domain_ready:
     return State.ACTION_NEEDED
@@ -563,6 +576,7 @@ def render(
     lang: str = LangId.EN,
     report: bool = False,
     verdict: str | None = None,
+    waiver: str | None = None,
 ) -> str:
   """
   Render the callout markdown for `state`.
@@ -617,6 +631,8 @@ def render(
       the implementer-waiting line of an unapproved `State.IN_PROCESS` banner.
     verdict: The report writer's verdict (`sufficient` / `new-plan`) choosing the line under the fix box; any
       other value, including `None`, adds no line. Ignored unless `report` is set.
+    waiver: Why the document stays above its size limit, shown above the boxes of the plain `State.READY` banner, or
+      None.
 
   Returns:
     Callout markdown string for the given state, ready to embed in the document body.
@@ -714,7 +730,10 @@ def render(
         LockitKey.BANNER_READY_TRIPLE if validation_seen and autorun != AutorunState.CLEAN
         else LockitKey.BANNER_READY_SINGLE
     )
-    return Lockit.text(ready_key, lang).format(tick = tick, autorun = stop_line)
+
+    # the reason a document stays above its size limit is approved with it, so it stands above the boxes
+    waiver_line = Lockit.text(LockitKey.BANNER_SIZE_WAIVER, lang).format(reason = waiver) if waiver else ""
+    return Lockit.text(ready_key, lang).format(tick = tick, autorun = f"{waiver_line}{stop_line}")
 
   # the waiting banner: a phase-enriched title, the implementer-waiting line of an unapproved report, plus the
   # progress line of an autorun still turning
@@ -782,6 +801,8 @@ def replace_banner(
     lang: str = LangId.EN,
     report: bool = False,
     verdict: str | None = None,
+    tail: str = "",
+    waiver: str | None = None,
 ) -> str:
   """
   Return `body` with its banner replaced (or inserted, if absent).
@@ -810,6 +831,9 @@ def replace_banner(
     report: Whether the document's class is a report class; selects the two-checkbox `State.READY` banner.
     verdict: The report writer's verdict (`sufficient` / `new-plan`) choosing the line under the report banner's fix
       box; any other value, including `None`, adds no line.
+    tail: Callout lines that close the banner, or an empty text.
+    waiver: Why the document stays above its size limit, shown above the boxes of the plain `State.READY` banner, or
+      None.
 
   Returns:
     The body with exactly one banner block, anchored at the top of the content below any leading frontmatter.
@@ -840,7 +864,8 @@ def replace_banner(
       lang = lang,
       report = report,
       verdict = verdict,
-  ) + "\n"
+      waiver = waiver,
+  ) + tail + "\n"
 
   # split off a leading frontmatter block so the banner never lands above it
   fm_prefix = _leading_frontmatter(body)

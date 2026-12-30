@@ -1,6 +1,6 @@
 ---
 name: lazy-spec.expert-signals-protocol
-version: 10
+version: 13
 description: The wire this file owns — two `request.json` extra fields naming files the expert reads in place, the `outcome` values a spec job takes, one `response.json` extra field of its own (a report writer's `plan_verdict` is the review protocol's field, pointed to by name), the language obligation every writer resolves via the `resolve-language` primitive, the label shape of a document's numbered principles, and the closed list of things an expert dispatched against a spec asset is forbidden to do — among them restating or quoting another spec document. Every markup shape an expert writes to signal the coordinator (asset proposals, in-doc questions, decision-candidate markers) is drawn in `lazycortex-core:lazy-core.markdown-expert-signals`, pointed to below by name.
 ---
 # Expert → coordinator signal protocol v10
@@ -21,12 +21,12 @@ A decision the job WAS told to make is not a signal, but it has one legal form i
 
 ## `request.json` extra fields
 
-Two extra fields, both optional, both arrays of repo-relative paths pointing into the working tree:
+Two extra fields, both optional, both arrays of paths: a `decisions` path is repo-relative, a `guidelines` path is repo-relative or an absolute path into a plugin tree:
 
-- `guidelines` — the guideline documents the dispatcher resolved for this job's role, followed by the ones that apply to every role, in that order. Absent when the product declares none.
+- `guidelines` — the guideline documents of this job that could not be cut into pieces; read each of them whole. Every other guideline the dispatcher resolved for the job's role arrives as pieces, through the guidelines list in the first message: look through it, and open the fitting pieces before each part of the work. Absent when every document was cut or the product declares none.
 - `decisions` — the asset's own `decisions.md` first, the owning product's second, each omitted when its file does not exist. The two share a basename, so the order is the only thing that distinguishes them and is therefore fixed, never incidental. An absent registry is normal (they are created lazily) and is never a warning.
 
-**The expert opens these paths in the working tree directly.** They ride in the payload, not in the `source` / `context` manifests: a guideline and a decisions registry are living documents that other jobs keep writing to, and the expert reads the file as it stands when it runs. Nothing under `source/` or `context/` corresponds to them.
+**The expert opens these paths directly, in place.** They ride in the payload, not in the `source` / `context` manifests: a decisions registry is a living document that other jobs keep writing to, and the expert reads the file as it stands when it runs. Nothing under `source/` or `context/` corresponds to them.
 
 ## Attachments of a request
 
@@ -38,7 +38,7 @@ A job on a request, and a job of the main writer or a validator on a document wh
 
 The envelope (`outcome` / `result` / `error`) is owned by `lazy-core.expert-runtime-contract.md`; this protocol declares only the values `outcome` takes for a job dispatched against a spec asset:
 
-- `edited` — the one success value of a job whose `request.json` names a `target_doc`. The FIRST entry of `result` is that document, under the target's own basename; every further entry is an attachment (§ Attachments policy). A response that declares `result` entries under any named word other than `error` and `deferred` is landed as if it said `edited`, under the same first-entry rule, and the collector logs one line naming the off-protocol word; every landed document still goes to the operator's review before anything closes.
+- `edited` — the one success value of a job whose `request.json` names a `target_doc`. The FIRST entry of `result` is that document, under the target's own basename; every further entry is an attachment (§ Attachments policy) or a part the job added or changed in a document split into parts, under the part's own filename. A response that declares `result` entries under any named word other than `error` and `deferred` is landed as if it said `edited`, under the same first-entry rule, and the collector logs one line naming the off-protocol word; every landed document still goes to the operator's review before anything closes.
 - `error` — the reserved failure value. A job whose `target_doc` is a report journal (`code-report.md`, `test-report.md`) still returns the journal in `result`, with the failed run's own entry written into it, and the collector lands it: a failed run is part of the record the journal keeps. For every other document the collector lands nothing on `error`.
 - `deferred` — the reserved value of work deliberately not done; nothing is landed.
 
@@ -60,14 +60,33 @@ It owns no second: `plan_verdict`, which the main writer of a report returns in 
 
 This channel permits attachments, and they travel exactly like the document does: the expert creates each one under `result/` and declares it in the response's `result` array after the document's own entry. The collector puts them in place and commits them. The expert never writes into the asset folder and never commits there.
 
-- **Where.** The expert writes into `result/` and nowhere else, each entry under a plain filename: no directory, no parent hop, never empty. Where the file lands is the collector's decision: a markdown attachment beside the document, any other attachment in the document's attachment folder, and a test report's in the folder of the build whose entry links it ([file-roles](./lazy-spec.file-roles-protocol.md) § Attachments). Links from the document to an attachment are written as `result/<file>`, or by the neighbour name; the collector rewrites both to the path the file takes.
+- **Where.** The expert writes into `result/` and nowhere else, each entry under a plain filename: no directory, no parent hop, never empty. Where the file lands is the collector's decision: the document's own folder, and for a test report's file the folder of the build whose entry links it ([file-roles](./lazy-spec.file-roles-protocol.md) § Attachments). Links from the document to an attachment are written as `result/<file>`, or by the neighbour name; the collector rewrites both to the path the file takes.
 - **Naming.** Unconstrained; pick a name that says what the file is.
 - **Frontmatter of a markdown attachment.** Two keys, both written by the creating expert at creation time, neither derived later:
-  - `spec_owner_doc: <owner>.md` — the sibling document the attachment belongs to. It decides which job may write to the file, and it keeps the file out of the asset's gates.
+  - `spec_owner_doc: <owner>.md` — the document the attachment belongs to, by its filename. It decides which job may write to the file, and it keeps the file out of the asset's gates.
   - `spec_doc_type: <type>` — what kind of document the file is. It decides the file's review class. The file's stage mirrors its owner's, whatever the type says.
 
   These record two different facts and are not one fact under two names. A file may be missing either one independently, and each omission is escalated on its own.
 - **A non-markdown attachment carries no frontmatter.** Its ownership is recorded instead by the coordinator, in the `# Attachments` section of the asset's status folder-note. The coordinator writes that registry entry on the wake the collector's own commit raises.
+
+## A document too large for one file
+
+One file of a document holds at most 70 KB of UTF-8 text, or less when its type declares a lower `max_kb` (`lazy-spec.config-protocol.md`). A page in a script other than Latin takes about two bytes per letter.
+
+- **A new document that will not fit one file** is written in parts from the start. Never write it as one file for a later split.
+- **What comes back.** The document itself is the first `result` entry, and every part is a further entry, `result/<part>.md`. The document keeps what every reader needs: the goal, the shape of the whole, how the parts relate, and the rules that hold for all of them. Its `# Parts` section names each part on one line, `- [<title>](<part>.md) — <what it holds>`.
+- **A fact lives in one part.** The other parts link to it.
+- **A part is never an asset or a product.** It carries no role, type or stage of its own.
+- **What the parts are**, by the type of the document:
+  - `system-architecture` — the subsystems of the code, never the features. The line of a subsystem names the features it carries, and a contract stands with the subsystem that owns it.
+  - `ui-design` — the screens.
+  - `code-plan` — the stages of the work, listed in the order they are done. The document names the tasks of each.
+  - a product's `design` — its large topics. The description of one feature goes into that feature's own design.
+  - `test-plan` — the areas that are checked.
+  - `use-cases` — the goals of the user.
+  - any other type — sections by meaning.
+- **Not divided at all**: a `vision`, a `bug`, the `design` of a `change`, a request. Write these within their own limits.
+- **A report** is divided by builds, and the script does it.
 
 ## Language
 

@@ -35,6 +35,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -45,6 +48,9 @@ import gate_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import release_plan  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -213,7 +219,9 @@ def _find_all_status_notes(root: Path, foreign_roots: list[Path]) -> list[Path]:
         if not (here == root and name == ReleaseKey.FOLDER) and str((here / name).resolve()) not in skipped
     )
     note = here / f"{here.name}{_MD_SUFFIX}"
-    if here != root and note.name in filenames:
+
+    # a document's own folder has a note too, but that note is the document and marks no asset
+    if here != root and note.name in filenames and not doc_paths.is_document(note):
       notes.append(note)
   return notes
 
@@ -291,10 +299,10 @@ def _read_asset_verdict(repo: Path, owner_root: Path, note: Path, *,
 
   # an asset whose type names no start document can never be approved, so it is reported rather than dropped
   if not start_file:
-    return None, DeltaEntry(note, note.parent.relative_to(owner_root).as_posix(), asset_type, REASON_NO_START_DOC)
+    return None, DeltaEntry(note, asset_shelves.read_token(owner_root, note.parent), asset_type, REASON_NO_START_DOC)
 
   # guard: rejects an asset whose start document is not on disk
-  if not (start := note.parent / start_file).is_file():
+  if not (start := doc_paths.locate(note.parent, start_file)).is_file():
     return None, None
 
   # an asset whose start document is not approved is not ready to ship
@@ -304,7 +312,7 @@ def _read_asset_verdict(repo: Path, owner_root: Path, note: Path, *,
 
   # the entry, named by its folder relative to the owner's root
   entry = DeltaEntry(
-      note = note, token = note.parent.relative_to(owner_root).as_posix(), asset_type = asset_type,
+      note = note, token = asset_shelves.read_token(owner_root, note.parent), asset_type = asset_type,
       approved_at = str(start_fm.get(SpecMomentKey.APPROVED_AT, "")).strip(), base_type = base,
   )
 
@@ -630,7 +638,7 @@ def find_carrying_release(repo: Path, owner_key: str, note: Path, *, products: d
     return None
 
   # the plan's own answer, by the asset's type and the type it borrows from
-  token = note.parent.relative_to(_owner_root(repo, owner_key, products)).as_posix()
+  token = asset_shelves.read_token(_owner_root(repo, owner_key, products), note.parent)
   return plan.find_release(token, { asset_types.type_of(note), _read_base_type(repo, note, products) }, current)
 
 
@@ -656,7 +664,7 @@ def find_all_live_notes(repo: Path, owner_key: str, *, products: dict) -> dict[s
     if fm_values.get(SpecKey.ROLE, "").strip() == SpecValue.ROLE_STATUS and \
         not _is_true(fm_values, Gate.RELEASED) and not _is_true(fm_values, Gate.SPEC_CANCELLED) and \
         _read_base_type(repo, note, products) != RESEARCH_ASSET_TYPE:
-      notes[note.parent.relative_to(roots[0]).as_posix()] = note
+      notes[asset_shelves.read_token(roots[0], note.parent)] = note
   return notes
 
 
@@ -725,7 +733,7 @@ def find_all_release_members(repo: Path, owner_key: str, *, products: dict) -> d
       if note.is_file() and not _is_true(spec_frontmatter.parse(note.read_text(encoding = _ENCODING))[0],
                                          Gate.SPEC_CANCELLED):
         base = root if note.is_relative_to(root) else content_root
-        members[current][note.parent.relative_to(base).as_posix()] = note
+        members[current][asset_shelves.read_token(base, note.parent)] = note
 
   # everything else that is ready for the current release
   included, _excluded = find_all_delta_entries(repo, owner_key, products = products)
@@ -881,7 +889,7 @@ def find_all_other_release_members(repo: Path, owner_key: str, *, products: dict
   # # An asset ships in one release at a time
   # A bug of one product may join the open release of another product, whose build fixes it there. While that
   # release is open and lists the bug, neither the bug's own product nor any third one takes it into a release of
-  # its own, so the same fix is never built twice. A published or cancelled release holds nothing back.
+  # its own, so the same fix is never built twice. A closed or cancelled release holds nothing back.
 
   # every other product that owns its releases
   registry = products if products is not None else resolve_product.read_runtime_products(repo)
@@ -955,7 +963,8 @@ def find_architecture_lag(repo: Path,
 
   # the owner's architecture document, named whether or not it exists
   registry = products if products is not None else resolve_product.read_runtime_products(repo)
-  doc = spec_paths.spec_content_root(repo) / registry[owner_key][_SPEC_PATH_KEY] / LevelDoc.ARCHITECTURE
+  root = spec_paths.spec_content_root(repo) / registry[owner_key][_SPEC_PATH_KEY]
+  doc = doc_paths.locate(root, LevelDoc.ARCHITECTURE)
 
   # the document's approval moment, read only from an approved document
   approved_at: str | None = None
@@ -1036,7 +1045,7 @@ def find_open_release(repo: Path, key: str, *, products: dict | None = None) -> 
       local overlay merged on.
 
   Returns:
-    The status note of the first numbered release folder, by name, that is not yet published (`spec_released` is
+    The status note of the first numbered release folder, by name, that is not yet closed (`spec_released` is
     not true, a built release included) and not cancelled; None when there is none, or when no product in the
     key's chain owns releases. Only numbered folders directly in `releases/` count, so the archive is never
     searched or returned.
@@ -1056,7 +1065,7 @@ def find_open_release(repo: Path, key: str, *, products: dict | None = None) -> 
   # Domain(spec.lifecycle):
   # # Only numbered release folders can be the open release
   # A product has at most one open release, found among the numbered release folders of its releases folder. The
-  # archive that sits beside them holds only closed history and is never taken for a release, however it is
+  # archive that sits beside them holds only finished history and is never taken for a release, however it is
   # named or what it contains.
 
   # the owner's releases folder
@@ -1075,7 +1084,7 @@ def find_open_release(repo: Path, key: str, *, products: dict | None = None) -> 
     if not (entry.isascii() and entry.isdigit()) or not note.is_file():
       continue
 
-    # a release neither published nor cancelled is the open one
+    # a release neither closed nor cancelled is the open one
     fm_values, _end = spec_frontmatter.parse(note.read_text(encoding = _ENCODING))
     if not _is_true(fm_values, Gate.RELEASED) and not _is_true(fm_values, Gate.SPEC_CANCELLED):
       return note

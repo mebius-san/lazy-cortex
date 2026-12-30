@@ -2,11 +2,13 @@
 description: CLI tools, verification order, and formatter/type-checker/linter configurations for Python projects that adopt these conventions.
 ---
 # Code Checking and QA Tools
+<!-- when: finding out what the checking guidelines cover -->
 
 CLI commands, tool configurations, and verification order
 for Python projects that adopt these conventions.
 
 ## Toolchain
+<!-- when: unsure which wrapper runs ruff, mypy, pylint, pytest or cProfile, or where its settings live -->
 
 | Tool   | Purpose                                  | Run by                    |
 |--------|------------------------------------------|---------------------------|
@@ -20,6 +22,7 @@ for Python projects that adopt these conventions.
 These are the tools the wrappers drive, not commands to type: every one of them runs inside `chk-py` / `tst-py` / `prf-py`, in pipeline order and with shared config. Run the wrappers from the project root; tool configuration lives in `pyproject.toml` under `[tool.ruff]`, `[tool.ruff.lint]`, `[tool.mypy]`, `[tool.pylint]`, and `[tool.pytest.ini_options]`.
 
 ## Verification order after changes (MANDATORY)
+<!-- when: code has changed and it is time to choose which checks and tests to run -->
 
 After making code changes, **always** verify in this order, with the scope the moment of the work calls for:
 
@@ -49,6 +52,9 @@ Every step goes through the wrappers — `chk-py` orchestrates the canonical pip
 
 Do not run tests before lint and type-check are clean — typing errors mask test failures and create wasted iteration.
 
+### Review Step and Final Gate
+<!-- when: tests pass and the work is close to finished: the review step and the whole-suite run -->
+
 4. **Guideline review**: run the reviewer phase once the tests pass — it covers what no checker can (comment density, block structure, naming semantics, guideline conformance):
    ```bash
    bash ./cli/chk-py review
@@ -62,6 +68,7 @@ Do not run tests before lint and type-check are clean — typing errors mask tes
    ```
 
 ## Never disable or relax checker rules without explicit approval (MANDATORY)
+<!-- when: about to edit checker settings, an exclude list or a hook so that a finding goes away -->
 
 Silently switching off a check instead of fixing the violations it reports is a serious violation. Never add, extend, or modify anything that suppresses or weakens the checker pipeline without the user's explicit approval, given for that exact change, in the current conversation:
 
@@ -74,8 +81,12 @@ This extends the per-line suppression rule (`# type: ignore`, `# noqa`, `# pylin
 When a checker complains: fix the root cause. If the code is right and the checker is wrong, propose a narrowly-scoped waiver and ask. Existing suppressions are not precedent and must not be replicated.
 
 ## Checks of the `pcf` phase
+<!-- when: reading pcf output: finding format, summary line, exit status, what waivable means -->
 
 `pcf` prints every finding as `<path>:<line>: note: [<check>] <message>` and closes the run with one summary line: `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`; each noun agrees with the number before it (`1 issue`, `1 source file`). `pcf` exits 0 whatever it finds: a finding never changes the exit status, which is 1 only when an explicitly targeted single file fails to parse, so a `pcf` finding never turns `chk-py` red. The summary line, not the exit status, says whether `pcf` is clean, and a finding is still work: it is fixed, or waived where its check allows, before the work is done. The canon files tie a rule to its check by writing the check name (check `indent`). A check marked waivable accepts a `# waiver: <reason>` covering the finding's line; the others never do.
+
+### Table of `pcf` Checks
+<!-- when: a pcf finding names a check: what it reports and whether a waiver is allowed -->
 
 | Check | Finding | Waivable |
 |---|---|---|
@@ -109,9 +120,13 @@ When a checker complains: fix the root cause. If the code is right and the check
 | `doc-narration` | An implementation-detail phrase in the Summary, the Scope or any text above the first standard section. | no |
 | `doc-accessor` | A property docstring with an Args, Returns or Yields section. | no |
 
+### The Check of the `toi` Phase
+<!-- when: a finding is tagged type-only-import -->
+
 The `toi` phase has one check, `type-only-import`: an import whose name is used only inside annotations, and, under `-v`, an empty-reason waiver on such an import. It prints its findings in the same line format and the same summary line as `pcf`.
 
 ### Entries of the exclude lists (`pcf`, `toi`, `pch`)
+<!-- when: a path must be left out of pcf, toi or pch, or an exclude entry matches too much -->
 
 - An entry of `exclude` in `[tool.pcf]`, `[tool.toi]` or `[tool.pch]` is a substring of a path, so `trials/` leaves out a `trials` directory at any depth.
 - An entry that starts with `/` covers that path from the directory of the `pyproject.toml` only: `/specs/` is the `specs` directory in the project root, and `tests/specs/` is still checked. Written without the closing slash, `/specs` also covers `specs_old.py` beside it.
@@ -119,6 +134,7 @@ The `toi` phase has one check, `type-only-import`: an import whose name is used 
 - The seeded lists of `mypy`, `ruff`, `pylint`, `toi`, `pcf` and `pch` leave out the project's spec catalog in the root, each in its own tool's spelling: `^specs/`, `./specs`, `^specs/.+`, and `/specs/` for the last three.
 
 ## Guideline review phase
+<!-- when: deciding whether the guideline review is due now -->
 
 `chk review` is the LLM-side counterpart to the deterministic checkers. `pcf` and `toi` validate what an AST walk can prove; the review phase validates what it cannot — whether a purpose comment actually states a purpose, logical-block separation, naming semantics by prefix, guideline conformance of new or changed code.
 
@@ -128,13 +144,22 @@ The `toi` phase has one check, `type-only-import`: an import whose name is used 
 - **Mandatory**: at the end of a full cycle of planned work — the last step of a plan, before the plan is reported complete.
 - A green `chk all` is not evidence that the review ran. Nothing in the deterministic pipeline covers these rules.
 
+### Rules Shared Between `pcf` and the Review
+<!-- when: a purpose comment or cache marker passes pcf but may still fail the review -->
+
 The purpose-comment rule is split across the two halves. **Presence** is structural and belongs to `pcf`: its `check_block_comments` check (on by default, `[tool.pcf] check_block_comments = false` to disable) flags any block inside a function body whose first line after the blank separator is not a comment, counting `# waiver:` / `# noqa` / `# type:` / `# pylint:` / `# fmt:` / `# noinspection` as directives rather than purpose comments. **Meaningfulness** stays with the review phase: a mechanical presence gate cannot tell `# advance past the header` from `# return the result` above `return result`, and under pressure it breeds the latter. A repo that goes green on `pcf` still needs the review pass over the comments it just grew.
 
 The cache-marker rule is split the same way. `pcf` flags a function or property under a `functools` cache decorator (`cache`, `lru_cache`, `cached_property`) whose comment block directly above the decorator stack carries no `# opt: <assumption>`; a `# waiver: <reason>` covering the first decorator line, with the reach every waiver has, exempts it. Hand-rolled memo dicts and precomputed tables, and whether the clause names the real assumption, stay with the review phase.
 
+### Source-Language and Spec-Link Checks
+<!-- when: a language or spec-link finding appears, or allowed_languages or spec_link_paths needs setting -->
+
 The source-language rule is checked the same way, and needs the same second half. `pcf`'s `check_language` check (on by default) reads the `pcf` setting `allowed_languages` — a list of language names, default `["english"]`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key allowed_languages` (`<python-cli>` is the plugin's `bin/lazycortex-python` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_python_locator.py root lazycortex-python` prints) — and reports any letter in a comment or a docstring belonging to no listed language. Admission is by unicode script, so one entry covers every language written in that script and `russian`, `greek`, `arabic`, `chinese`, `japanese`, `korean` and their siblings are available by name; an unrecognised name narrows the check rather than widening it. Punctuation, digits, symbols, and separator-line drawing belong to no script and always pass, and **string literals are never scanned** — a quoted foreign word is data the code handles. One finding per line names the first offending letter; `# waiver: <reason>` above the line exempts it. What the checker cannot see is prose that is grammatically English but reads as a transliteration, which stays the review phase's call.
 
 The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting `spec_link_paths`, a list of the project's spec directories such as `["docs/specs/"]`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key spec_link_paths`; absent or empty, the check is off, and nothing is assumed by default. It reports every path to a `.md` file under one of those directories that appears in a comment or a docstring, one finding per path. A directory matches as the whole start of the path, with or without its trailing slash, and string literals are never scanned. The `<path>#D-NNN` token of a `Decision:` marker passes. Code whose subject is spec paths gets `spec_link_paths = []` in `[tool.pcf.overrides]` for its own paths. A mention of a spec in words, without a path, stays the review phase's call.
+
+### Running the Review
+<!-- when: running chk review: its scope, base ref, exit status 2 and rendering of findings -->
 
 - `chk review` builds a manifest (changed files + every applicable guideline layer) and prints the dispatch directive for the `lazy-python.code-reviewer` agent. It does not call the agent itself; it exits `2` while the review is pending, which fails any CI job that runs it.
 - **A pending review is a decision, not a status line.** Exit `2` means the scope has been manifested and nobody has reviewed it yet. Resolve it by dispatching the named agent and rendering its findings, or — when dispatching is not possible in the current context — by asking the operator what to do with this scope. Neither an agent-dispatch prohibition nor a green checker run is grounds for passing over it silently; report the blocker and ask.
@@ -143,6 +168,7 @@ The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting 
 - `CHK_REVIEW=headless` makes `chk review` invoke the agent itself (`claude -p`) and render in one pass — for CI, opt-in, never the default.
 
 ## Ruff
+<!-- when: running or configuring ruff, the rf phase -->
 
 - Fast linter written in Rust; covers most format rules plus a large slice of pylint / pyflakes / isort.
 - Catches import order, unused names, and the pyflakes / pycodestyle slice of the style canon.
@@ -151,6 +177,7 @@ The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting 
 - The phase reports findings only; fixes are made by hand in the source.
 
 ## MyPy
+<!-- when: running or configuring mypy, or a protected-access error appears -->
 
 - Strict static type checking. Catches type-narrowing mistakes ruff/pylint miss.
 - Configuration in `[tool.mypy]` in `pyproject.toml`.
@@ -159,6 +186,7 @@ The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting 
 - Suppress it only per line, as `# type: ignore[protected-access]  # <reason>`; the `<reason>` states why the access is legitimate.
 
 ## PyLint
+<!-- when: running or configuring pylint -->
 
 - Deeper analysis than ruff (control-flow inspection, attribute-existence checks, doc / naming rules).
 - Slower than ruff; it is the last phase of the `all` sequence, so trivial style errors are already gone when it runs.
@@ -166,6 +194,7 @@ The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting 
 - Phase `pylint` of `chk-py`, run alone as `chk-py pylint <path> -q`.
 
 ## Py-compile
+<!-- when: checking only that files parse and compile, the cmp phase -->
 
 - Fast syntax / bytecode-compile check of every `.py` file under the given paths.
 - Phase `cmp` of `chk-py`, third in the `all` sequence; run alone as `chk-py cmp <path> -q` to confirm "this parses and compiles" without running the test suite or the heavy type-check phases.
@@ -173,6 +202,7 @@ The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting 
 - Writes no bytecode into the project tree: the compiled files go to a scratch directory that is removed afterwards.
 
 ## Stray bytecode (pyc)
+<!-- when: the pyc phase reports a __pycache__ directory, or Python is started with -I -->
 
 Python keeps bytecode next to the code, in `__pycache__/`, unless `PYTHONPYCACHEPREFIX` sends it elsewhere. A synced working copy (Dropbox and the like) then carries that bytecode to every machine.
 
@@ -184,11 +214,13 @@ Python keeps bytecode next to the code, in `__pycache__/`, unless `PYTHONPYCACHE
 - `stray-pycache-check = false` under `[tool.lazy-python]` in `pyproject.toml` turns the phase off; absent or `true`, it runs.
 
 ## Type-only imports (toi)
+<!-- when: running the toi phase or reading its output -->
 
 - Detects imports referenced **only** inside type annotations — candidates for a `if TYPE_CHECKING:` block. Invoked as `chk toi <path>` (project runner) and in the `all` sequence.
 - Scans directories (pass a directory, not a single file); reports one `note` per finding at the import statement's line, tagged `[type-only-import]`, and closes the run with the summary line of `pcf` (§ Checks of the `pcf` phase). A file that uses `TYPE_CHECKING` without `from __future__ import annotations` gets a `warning:` line of its own, which the summary does not count.
 
 ### Waiver comments
+<!-- when: toi flags an import that is needed at runtime -->
 
 Some imports *look* type-only but must stay at runtime — any library that resolves annotations at runtime makes them statically invisible to `toi` (`inspect.signature(eval_str = True)`, `typing.get_type_hints`, pydantic, FastMCP / FastAPI parameter schemas). Silence a false positive with the ecosystem-standard `# waiver: <reason>` comment (same convention as `pcf`):
 
@@ -210,6 +242,7 @@ from myapp.core import (
 ```
 
 ## PyTest
+<!-- when: running tests with tst-py: a module, the whole suite, or a refused module name -->
 
 - Run by `tst-py`; the runner activates the venv and sources the project environment itself.
 - `tst-py` runs the suite of the nearest directory holding a `tests/` directory, searched from the current directory up to the checkout root, and starts pytest in that directory.
@@ -220,6 +253,7 @@ from myapp.core import (
 - The module is the only filter: `tst-py` takes one module name and no file, class, method, or keyword selector. A module name with no `tests/<module>/` directory is refused, and the refusal lists the modules that exist.
 
 ### A project's own runner calling `tst-py`
+<!-- when: writing a project test runner that calls tst-py -->
 
 A project that keeps its own test runner (`python.test_cmd`) calls `tst-py` from it instead of calling pytest, so the plugins `tst-py` loads into pytest reach that project too. Two environment variables, set by the calling runner, shape that call; with neither set `tst-py` behaves as described above.
 
@@ -229,12 +263,14 @@ A project that keeps its own test runner (`python.test_cmd`) calls `tst-py` from
 Passthrough mode is for a runner, never for an agent: an agent runs the project's declared runner, or `tst-py <module> -q` when none is declared.
 
 ## Re-export shim de-duplication (automatic)
+<!-- when: tests are collected twice through a test_all.py or shim files -->
 
 `tst-py <module>` scopes a run at the directory level, to `tests/<module>/`. In repositories that aggregate their suites through **re-export shims** — a `test_all.py` that star-imports every package, plus per-package shim files that re-export a package's own test classes — each test class is then collected **twice**: once through its own shim and once through the aggregator. Double collection doubles the reported test count and can produce false failures when the repeated instances share mutable state between runs.
 
 The runner loads a small pytest plugin (`bin/_pytest_dedup.py`, injected via `-p _pytest_dedup`) that removes these duplicates automatically — no setting to enable.
 
 ### How it works
+<!-- when: a test was wrongly dropped or kept by the de-duplication plugin -->
 
 - On `pytest_collection_modifyitems` the plugin builds a key for each item from the **collected class** — its defining module (`cls.__module__`), qualified name (`cls.__qualname__`), and the item name (`item.name`, which already carries any parametrization suffix) — never from the node id. A duplicate's node id differs (it is reached through a different shim file), but the class object is shared by reference across every shim, so its `__module__` / `__qualname__` always point at the module where the class is *defined* and both copies share one key. Tests written as module-level functions (no class) fall back to a function-based key (`function.__module__` / `function.__qualname__` / `item.name`).
 - Keying on the **class**, not the test function, is essential: an inherited test method is a single function object shared by every subclass, so a function-based key would wrongly collapse distinct subclasses (e.g. `TestA(Base)` and `TestB(Base)` both inheriting `Base.test_x`) into one and drop all but the first. The collected class differs per subclass, so the class-based key keeps them apart.
@@ -242,6 +278,7 @@ The runner loads a small pytest plugin (`bin/_pytest_dedup.py`, injected via `-p
 - Items that are neither a class method nor a plain function (e.g. `DoctestItem`, which exposes no `cls` or `function`) are skipped and never de-duplicated.
 
 ### Seeing it in the output
+<!-- when: a deduplicated line appears in the test output, or is missing -->
 
 When at least one duplicate is removed, the plugin prints one summary line:
 
@@ -252,6 +289,7 @@ When at least one duplicate is removed, the plugin prints one summary line:
 In a repository **without** re-export shims no key ever repeats, so the plugin is a no-op: the collected-test count is unchanged and the summary line is not printed. Parametrized tests are never collapsed — different parameters yield different keys.
 
 ## CPU yield (automatic)
+<!-- when: a test run is slow or low in priority, or choosing the xdist worker count -->
 
 A test run is background work, and several runs started at once from different sessions must not starve the machine. The runner loads a second small pytest plugin (`bin/_pytest_cpu_yield.py`, injected via `-p _pytest_cpu_yield`) — no setting to enable.
 
@@ -259,6 +297,7 @@ A test run is background work, and several runs started at once from different s
 - **Capped automatic worker count.** With `-n auto` (or `-n logical`) xdist gets one worker per CPU minus two, and never fewer than one. From Python 3.13 the CPUs counted are those available to the process; an older interpreter counts every CPU of the machine. An explicit `-n <number>` is taken as given, and so is a count named in the `PYTEST_XDIST_AUTO_NUM_WORKERS` environment variable.
 
 ## Profiling (`prf-py`)
+<!-- when: code is slow and needs a profile of a script or module -->
 
 - Run by `prf-py`; the runner activates the venv and sources the project environment itself, and the program runs in the directory the command is started from.
 - Invocations:
@@ -270,19 +309,23 @@ A test run is background work, and several runs started at once from different s
 - Exit codes: `0` the program ended, `1` the program raised an exception or the run could not start (its cause is on stderr). `cProfile` does not pass on the code of a `sys.exit(<code>)`.
 
 ### A project's own runner calling `prf-py`
+<!-- when: writing a project profiling command that calls prf-py -->
 
 A project that profiles through its own command calls `prf-py` from it instead of calling the profiler, so the low priority reaches that project too. `LAZYCORTEX_PRF_PASSTHROUGH_PY`, set by the calling command to anything but empty or `0`, turns on passthrough mode: every argument goes to `python -m cProfile` as given, with no check, no help shortcut and no added summary. The only addition is the lowered priority. Passthrough mode is for a runner, never for an agent.
 
 ## Performance / property-based tests
+<!-- when: adding a performance test or a hypothesis test -->
 
 - Use `hypothesis` for property-based testing when appropriate.
 - Place performance tests under `tests/pf/` and run them on demand with `tst-py pf -q`.
 
 ## Project environment bootstrap (`python.env_source`)
+<!-- when: tests or checkers fail because environment variables are not set -->
 
 Some projects must set up their environment before tests or checkers run — export a secret-store path, resolve provider credentials, extend `PYTHONPATH`. When that bootstrap lives in the project's own shell script, the plugin runners (`chk-py` / `tst-py`) source it automatically so pytest and the checkers see a fully-configured environment. Without it, a project whose tests read the environment (AI-provider clients, secret resolvers) runs half-configured — client constructors fail, provider tests error, and unrelated tests fail falsely.
 
 ### How to set it
+<!-- when: setting python.env_source to a bootstrap script -->
 
 Set `python.env_source` in the repo's `.claude/lazy.settings.json` to the bootstrap script's path, relative to the repo root:
 
@@ -297,6 +340,7 @@ Set `python.env_source` in the repo's `.claude/lazy.settings.json` to the bootst
 `lazy-python.install` records this automatically when the repo ships a recognised bootstrap script (`cli/env`, `.env.sh`, or `scripts/env.sh`) — and asks which to use when more than one is present. For any other path, or to add it later, set the key by hand: it is a plain string under a `python` section, and the runners pick it up on the next invocation.
 
 ### Semantics
+<!-- when: a runner aborts on python.env_source, or its script loads at the wrong moment -->
 
 - Resolved relative to the current working directory (the same cwd that scopes `tests/<module>/`), so run the runners from the repo root.
 - Sourced **after** the venv is active and **before** pytest / the checker is exec'd, in the same shell — the script's `export`s are inherited by the checker / test process.
@@ -306,6 +350,7 @@ Set `python.env_source` in the repo's `.claude/lazy.settings.json` to the bootst
 The script is a repo-declared file sourced into the runner's shell — the same trust boundary as running the repo's own tests and `conftest` code; it adds no new trust surface.
 
 ## Project runners (`python.check_cmd`, `python.test_cmd`)
+<!-- when: the project has its own check or test command, or needs one declared -->
 
 A repo that ships its own check / test aggregator declares it once, so every agent and skill invokes the project's runner instead of the plugin wrappers:
 

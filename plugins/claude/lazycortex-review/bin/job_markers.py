@@ -73,6 +73,7 @@ from errors import MarkerStoreCorruptError  # noqa: E402  # pylint: disable=impo
 _FIELDS = (
     JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.PENDING_WAKE,
     JobMarker.LAST_SEEN_SHA, JobMarker.VERDICT, JobMarker.RETRIED_SHA, JobMarker.DISPATCH_SHA,
+    JobMarker.DISPATCH_HEAD, JobMarker.EDITED_PARTS,
     JobMarker.SOURCE_SECTIONS, JobMarker.STALL_SHA,
 )
 
@@ -543,6 +544,41 @@ def update(repo: Path, doc: Path, changes: Mapping[str, str | None]) -> dict[str
     store.pop(key, None)
   _write_store(repo, store)
   return entry
+
+
+def move_row(repo: Path, old: Path, new: Path) -> None:
+  """
+  Carry one document's entry over to the document's new path.
+
+  Guarantees:
+    - Every field recorded under the old path is recorded under the new one, except a field the new path already has
+      a value for, which keeps that value; the old path has no entry left.
+    - A document with nothing recorded leaves the sidecar untouched.
+
+  Args:
+    repo: Repository root holding the sidecar.
+    old: The document's path before it moved; it need not exist.
+    new: The document's path now.
+
+  Raises:
+    OSError: If the sidecar exists but cannot be read or is no store, or the new store cannot be written.
+  """
+
+  # Contract:
+  # Every field recorded under the old path is recorded under the new one, in one write, except a field the new path
+  # already has a value for, which keeps that value. The old path has no entry left. A document with nothing
+  # recorded leaves the sidecar untouched.
+
+  # guard: nothing recorded under the old path, so there is nothing to carry over
+  store = _read_checked_store(repo)
+  if (entry := store.pop(doc_key(repo, old), None)) is None:
+    return
+
+  # a field already written under the new path is newer than the one carried over
+  key = doc_key(repo, new)
+  recorded = { field: value for field, value in _normalise_entry(store.get(key)).items() if value is not None }
+  store[key] = { **_normalise_entry(entry), **recorded }
+  _write_store(repo, store)
 
 
 def clear(repo: Path, doc: Path) -> None:

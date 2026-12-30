@@ -143,7 +143,7 @@ Product docs live loose at the product root (no `docs/` subfolder — `${CLAUDE_
 └── tech.md         # stack and platforms only — manifest links via lazy-spec.source-url
 ```
 
-Group folders (`bugs/` and the rest) and their operator-zone folder-notes appear lazily — the first `create-asset` landing an asset creates the folder and seeds its group note (`lazy-spec.layout-protocol.md` Part 1); the vault-root `requests/` inbox is `/lazy-spec.product-config`'s. Do NOT pre-create any of them here, do NOT create `backlog/`, do NOT author any operator-zone folder-note by hand, and do NOT create `human-tasks.md`, any `changelog.md` (the role is removed from the model), any `spec_role: layout` doc, or any `layout.excalidraw` file — those roles are removed from the model (a layout picture, when the operator asks for one, is an inline mermaid fence in `design.md`, not a doc).
+Group folders (`bugs/` and the rest) and their operator-zone folder-notes appear lazily — the first `create-asset` landing an asset creates the folder and seeds its group note (`lazy-spec.layout-protocol.md` Part 1). Do NOT pre-create any of them here, do NOT create `backlog/`, do NOT author any operator-zone folder-note by hand, and do NOT create `human-tasks.md`, any `changelog.md` (the role is removed from the model), any `spec_role: layout` doc, or any `layout.excalidraw` file — those roles are removed from the model (a layout picture, when the operator asks for one, is an inline mermaid fence in `design.md`, not a doc).
 
 ### P2b — Decide areas + register nested products
 

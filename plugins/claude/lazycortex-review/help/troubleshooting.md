@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
-summary: Common failure modes across lazycortex-review skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-25
+summary: "Common failure modes across lazycortex-review skills — symptoms, likely causes, and fixes."
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree routing on observed symptom. Top-level branches: install/bootstrap failures (settings missing, permission error, malformed JSON), configure failures (audit FAIL after wizard, section-id loop), start/submit problems (file not opted in, no-op on re-run when unexpected), status reporting nothing useful, stop/resume confusion, finalize blocked or partial, audit FAIL findings. Each leaf names the troubleshooting entry that resolves it."
@@ -15,8 +15,9 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: fd07850546d6c2cc21d74a451db5d4fe20bea552
-surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
+source_sha: 3e31261a56aa1f45712991344ac83b0a90734838
+surface_sha: 7bbecc2286f2485a7caeff169560584d8d894d3a340502cf68d8f130972b5fab
+code_sha: 653d9ba088c3c057ade180e5ac161fde6a654fd8d695d81059ea724f17c31d7f
 ---
 # Troubleshooting
 
@@ -30,9 +31,9 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 ---
 
-## `/lazy-review.install` Step 1 stops on a JSON parse error
+## `/lazy-review.install` Step 1 is refused over `.claude/lazy.settings.json`
 
-**Symptom**: The skill prints a JSON parse error against `.claude/lazy.settings.json` and exits before doing anything.
+**Symptom**: Step 1 prints `status: "refused"` naming `.claude/lazy.settings.json`, with a parse error in `reason`, and the file is left untouched.
 
 **Likely cause**: The settings file was hand-edited and is now syntactically invalid JSON.
 
@@ -46,7 +47,7 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 **Likely cause**: `review.watch_root` has to cover every review class, and install recomputes it on every run rather than only when migrating an old routine. A class `paths` glob that does not contain `**` is right-anchored and matches at any depth — `requests/*.md` also matches `specs/requests/x.md` — so a glob like that reduces to root `.` regardless of where the matching files actually sit. The recorded root is then the common directory across the current value and every class's own root, and it only ever widens: one such glob (or several class roots sharing no common literal directory) is enough to pull the whole watch out to `.`.
 
-**Fix**: This isn't necessarily broken — a broad `path_filter` stays cheap because the coordinator watch also filters on the `review_active` frontmatter key, so widening by itself costs little. If you want a narrower root, rewrite the offending class's `paths` glob to anchor with `**` at the subtree it should cover (for example `requests/**/*.md` instead of `requests/*.md`) via `/lazy-review.configure`, then set `review.watch_root` in `.claude/lazy.settings.json` by hand to that subtree — install and configure only ever widen the root, never narrow it. A hand-set narrower value holds only as long as every class still resolves inside it; install re-widens it the moment a class glob reaches outside again.
+**Fix**: This isn't necessarily broken — a broad `path_filter` stays cheap because the coordinator watch also filters on frontmatter (`review_active`, or the owner key a part of a split document carries), so widening by itself costs little. If you want a narrower root, rewrite the offending class's `paths` glob to anchor with `**` at the subtree it should cover (for example `requests/**/*.md` instead of `requests/*.md`) via `/lazy-review.configure`, then set `review.watch_root` in `.claude/lazy.settings.json` by hand to that subtree — install and configure only ever widen the root, never narrow it. A hand-set narrower value holds only as long as every class still resolves inside it; install re-widens it the moment a class glob reaches outside again.
 
 ---
 
@@ -54,9 +55,9 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 **Symptom**: The Waiting banner, the `[!todo]` command callouts and the `#review/question` callouts all look identical — no distinct colour or icon.
 
-**Likely cause**: Either this repo has no `.obsidian/` vault (install reports `no-vault` and skips styling entirely — review still works, just unstyled), or the snippet was enabled in `appearance.json` while Obsidian was already running and the app has not picked up the change.
+**Likely cause**: The install report says which of four cases you are in. `no-vault` means this repo has no `.obsidian/` directory. `deferred-no-obsidian` means `lazycortex-obsidian` is not installed, so the snippet was copied but not enabled. `refused` means the vault's Obsidian config does not parse, so it was left untouched and the `reason` names the error. `enabled` means the snippet was switched on while Obsidian was running and the app has not picked up the change. Review works in all four cases, only without the distinct styling.
 
-**Fix**: If the repo has a vault, reload it, or click the reload icon next to `review-callouts` in Settings → Appearance → CSS snippets. If there is no `.obsidian/` directory, there is nothing to fix — the callouts work identically, just without the distinct styling.
+**Fix**: For `no-vault`, there is nothing to fix. For `deferred-no-obsidian`, install `lazycortex-obsidian` and re-run `/lazy-review.install`. For `refused`, repair the config file the `reason` points at and re-run. For `enabled`, reload the vault, or click the reload icon next to `review-callouts` in Settings → Appearance → CSS snippets.
 
 ---
 
@@ -80,6 +81,16 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 ---
 
+## `/lazy-review.configure` stops at the write with `status: "refused"`
+
+**Symptom**: Phase 5 prints `status: "refused"` with a `reason`, and the wizard stops without writing the class.
+
+**Likely cause**: Either `.claude/lazy.settings.json` does not parse, or the collected class document was malformed. The `reason` names which.
+
+**Fix**: If the settings file does not parse, repair its JSON syntax. Otherwise re-enter the wizard. Then re-run `/lazy-review.configure`.
+
+---
+
 ## `/lazy-review.configure` audit reports FAIL after the wizard completes
 
 **Symptom**: Phase 5 invokes `/lazy-review.audit` and it returns FAIL — typically `expert_<name>_missing` — even though the wizard appeared to complete normally.
@@ -96,17 +107,27 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 **Likely cause**: Either the entered id does not match `^[a-z][a-z0-9_-]*$` (contains uppercase, spaces, or starts with a digit), or the id is already taken by another section in the same class.
 
-**Fix**: Enter a lowercase alphabetic string with only lowercase letters, digits, hyphens, and underscores — for example `final_check` or `routing`. Check existing section ids by running `/lazy-review.audit`, which lists all registered section ids for every class.
+**Fix**: Enter a lowercase alphabetic string with only lowercase letters, digits, hyphens, and underscores — for example `final_check` or `routing`. The id must start with a letter, and it must be unique across both the validation and the terminal sections of the class. The wizard shows the sections collected so far in this run, so pick an id that is not among them or among those the class already records.
 
 ---
 
 ## `/lazy-review.start` appears to do nothing (no commit, no banner)
 
-**Symptom**: Running `/lazy-review.start <file>` produces the output `already opted-in: <file>` or makes no visible change.
+**Symptom**: Running `/lazy-review.start <file>` reports the file as already opted in (`changed=False`) or makes no visible change.
 
 **Likely cause**: The document already has `review_active: true` in its frontmatter. `start` is idempotent — it does nothing when the document is already in the review loop.
 
-**Fix**: Run `/lazy-review.status <file>` to confirm the current state. If the document is already active, nothing needs to start. If you want to park it, run `/lazy-review.stop <file>`; a later `/lazy-review.start <file>` then resumes at the round and phase it was stopped in rather than at round 1 (see the stop-and-restart entry below).
+**Fix**: Run `/lazy-review.status <file>` to confirm the current state. If the document is already active, nothing needs to start. If you want to park it, run `/lazy-review.stop <file>`; a later `/lazy-review.start <file>` then resumes at the round and phase it was stopped in rather than at round 1 (see the stop-and-restart entry below). If the output says `split first` instead, see the next entry.
+
+---
+
+## `/lazy-review.start` or `/lazy-review.submit` answers `split first` and opens no review
+
+**Symptom**: The command prints `split first: <file>`. No banner appears and nothing is opted in, with or without `--no-commit`.
+
+**Likely cause**: The document belongs to a `lazycortex-specs` catalog and has outgrown its size limit. It is divided into parts before any review opens. A review that is already running or was stopped is never held back this way.
+
+**Fix**: Do not repeat the command. The spec catalog queues the split, the document's author chooses the parts, and the catalog then opens the same review by itself.
 
 ---
 
@@ -114,19 +135,19 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 **Symptom**: After `/lazy-review.submit <file>`, instead of landing directly on the operator's Ready banner, a main-writer round fires on the next wake.
 
-**Likely cause**: There are three usual reasons. First, the document carried a `[!todo]` command callout with a non-empty body when it was submitted, with or without a `#review/command` tag. `submit` does not skip past an open command: the command is the opening round's input, so the document enters in the writer state with an empty `review_main_done` and a `Waiting: writer` banner, and the coordinator's first wake carries the command out. Second, the document belongs to a report class (`report: true`). `submit` does not skip the writer round for it either: the document enters the same writer state, its banner reads "Waiting for the implementer's answer" with no decision box, any verdict recorded earlier (a stopped cycle's included) is cleared, and the first wake sends the implementer to read the report and record its verdict. The two decision boxes appear only once that verdict is recorded. The Ready banner is never shown while a writer round is owed. Third, `submit` pre-fills `review_main_done` with the class's `experts.main` list as it stood at submit time, then advances the document straight to the operator's turn. Every wake, though, re-evaluates who is still pending against the class's *current* `experts.main` order minus the names already recorded in `review_main_done`. If the class was reconfigured after this document was submitted — a main writer added, or the chain extended with a new name — that added writer isn't in the stale seed, so it counts as pending and its round fires.
+**Likely cause**: There are three usual reasons. First, the document, or one of its parts, carried a `[!todo]` command callout with a non-empty body when it was submitted, with or without a `#review/command` tag. `submit` does not skip past an open command: the command is the opening round's input, so the document enters in the writer state with an empty `review_main_done` and a `Waiting: writer` banner, and the coordinator's first wake carries the command out. Second, the document belongs to a report class (`report: true`). `submit` does not skip the writer round for it either: the document enters the same writer state, its banner reads "Waiting for the implementer's answer" with no decision box, any verdict recorded earlier (a stopped cycle's included) is cleared, and the first wake sends the implementer to read the report and record its verdict. The two decision boxes appear only once that verdict is recorded. The Ready banner is never shown while a writer round is owed. Third, `submit` pre-fills `review_main_done` with the class's `experts.main` list as it stood at submit time, then advances the document straight to the operator's turn. Every wake, though, re-evaluates who is still pending against the class's *current* `experts.main` order minus the names already recorded in `review_main_done`. If the class was reconfigured after this document was submitted — a main writer added, or the chain extended with a new name — that added writer isn't in the stale seed, so it counts as pending and its round fires.
 
 **Fix**: Run `/lazy-review.status <file>` to see which owner is currently active. If an open command callout caused it, let that writer round finish; the document then lands on the Ready banner. If the document is of a report class, let the implementer's round finish and record its verdict; the decision boxes then appear and nothing is wrong. If a class change is what caused this, either let the newly-added writer's round complete — the document lands on the operator's Ready banner once its payload is in — or run `/lazy-review.configure` to remove that writer from the class if it shouldn't apply to documents already in flight.
 
 ---
 
-## `/lazy-review.status` returns empty or unhelpful JSON
+## `/lazy-review.status` shows an inactive document with round 0
 
-**Symptom**: `/lazy-review.status <file>` outputs `{}` or a JSON object with every field `null` or `false`.
+**Symptom**: `/lazy-review.status <file>` outputs `"review_active": false`, `"review_round": 0`, `"banner": null` and an empty `owners` list.
 
-**Likely cause**: The document has never been opted into the review loop — it has no `review_active` or `review_round` frontmatter fields.
+**Likely cause**: The document is not in the review loop and carries no `review_round`. It was never opted in, or its last cycle was finalized.
 
-**Fix**: Run `/lazy-review.start <file>` (or `/lazy-review.submit <file>` if you want to skip the opening writer pass) to initialise the frontmatter. Re-run `/lazy-review.status <file>` afterwards to confirm.
+**Fix**: Run `/lazy-review.start <file>` (or `/lazy-review.submit <file>` if you want to skip the opening writer pass) to open a review. Re-run `/lazy-review.status <file>` afterwards to confirm. A `file not found` message instead means the path is wrong.
 
 ---
 
@@ -152,11 +173,21 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 ## `/lazy-review.finalize` refuses with `unfolded operator callouts remain`
 
-**Symptom**: Running `/lazy-review.finalize <file>` exits without committing, printing something like `refused: unfolded operator callouts remain in <file> (line N: decision-candidate, …)`.
+**Symptom**: Running `/lazy-review.finalize <file>` exits without writing anything, printing something like `refused: unfolded operator callouts remain in <file> (line N: decision-candidate, …)`. For a document split into parts, the file named may be a part.
 
-**Likely cause**: The document body still carries a `[!decision-candidate]` callout — ticked or not — or a `[!todo]` command callout with a non-empty body, with or without a leftover `#review/command` tag. Finalize checks for both before it will strip any review markup. A ticked candidate means the main writer proposed a residual call on an ambiguous answer but never folded the operator's tick into the surrounding prose — that writer's round is unfinished. An unticked candidate is still waiting on your choice, the same as an unanswered question. An open command callout means a command you left in the document has not been carried out yet.
+**Likely cause**: The body of the document or of a part still carries one of three things. The first is a `[!decision-candidate]` callout, ticked or not. The second is a `[!todo]` command callout with a non-empty body, with or without a leftover `#review/command` tag (`open command`). The third is a `[!question]` with a ticked option inside a terminal section (`unfolded answer`). Each means an answer or a command that nobody has worked into the text yet.
 
-**Fix**: Do not delete the callout by hand to force finalize through — that loses the record of the decision. Run `/lazy-review.status <file>` first: for a ticked candidate, the refusal itself reopens the main round (round drops back to `main`, the writer is re-dispatched to fold the candidate), so the usual fix is to let that round complete and re-run finalize afterwards. For an unticked candidate, tick the option you want inside the callout, the same way you answer a `[!question]`. For an open command callout, let the coordinator carry the command out, or close it out yourself. Then re-run `/lazy-review.finalize <file>`.
+**Fix**: Do not delete the callout by hand to force finalize through — that loses the record of the decision. For an unticked candidate, tick the option you want inside the callout and commit, the same way you answer a `[!question]`. For an open command, let the review carry it out, or close it out yourself. For a ticked candidate or an unfolded answer, the writer still owes the fold. A manual refusal starts no round, so if nothing moves, write an instruction to fold it in a `[!todo]` callout and commit. Re-run `/lazy-review.finalize <file>` once the round has landed.
+
+---
+
+## `/lazy-review.finalize` refuses because an old journal is not sorted
+
+**Symptom**: Finalize exits without changing anything and prints `refused: N line(s) of an old journal are not sorted in <file> (sort-journal)`.
+
+**Likely cause**: The document is under review and carries a journal written by an earlier release. Such a journal mixes the record of every round with what was turned down or taken out. Somebody has to mark which lines stay before the review can close.
+
+**Fix**: The review coordinator sorts the journal as the first thing on its next wake. Wake it by writing an instruction in a `[!todo]` callout and committing, or run `/lazy-review.start <file>` first if the review is stopped. After that round lands, re-run `/lazy-review.finalize <file>`.
 
 ---
 
@@ -164,9 +195,9 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 
 **Symptom**: After finalize commits, the document still contains `~~old~~`, `{++ new ++}`, or similar edit-marker syntax in the body.
 
-**Likely cause**: Since a document enters the review loop, its edit-marker style is pinned once — into a `review_marker_style` frontmatter field written the moment `/lazy-review.start` or `/lazy-review.submit` opens it — and every later step (dispatch, strip-markup, finalize) reads that pin rather than the live `review.edit_marker_style` setting. This closes the old failure mode where changing the setting mid-cycle corrupted a document already under review, but it means finalize strips against whatever style was pinned at open time. A mismatch shows up when the class's `edit_marker_style` was already wrong *before* the document was opened (for example the class is configured for `simple` but writers actually leave `criticmarkup` spans), or when the document was opened under an older, incorrect setting and never re-opened since.
+**Likely cause**: A document's edit-marker style is pinned into its `review_marker_style` frontmatter field when `/lazy-review.start` or `/lazy-review.submit` opens it. Finalize folds the markup by that pin, and falls back to the project's `review.edit_marker_style` setting when the pin is absent. Markers in another style stay in the text. The setting is one for the whole project, not one per class, and `/lazy-review.configure` keeps a value that is already recorded.
 
-**Fix**: First check whether the class setting itself is wrong: run `/lazy-review.audit` to confirm the configured `edit_marker_style`, and `/lazy-review.configure` to correct it if needed — this fixes every document opened *after* the correction. For a document already mid-cycle with a stale pin, the setting fix alone will not reach it: open the document and check its frontmatter `review_marker_style` field directly against the markers actually present in the body, and correct that field by hand to the matching style. Then re-run `/lazy-review.finalize <file>`.
+**Fix**: The finalize commit removes the pin together with the other review keys. Either delete the leftover markers from the text, or revert the finalize commit with git, set `review_marker_style` in the document's frontmatter to the style the markers really use, commit, and re-run `/lazy-review.finalize <file>`. Before closing other documents that are still in review, compare their pin with the markers in their body.
 
 ---
 
@@ -227,6 +258,26 @@ surface_sha: 58670908f512923716b614fa5ceeec756dcb33f7b0b98f3a1784ef648809b416
 **Likely cause**: `/lazy-review.install` registers the `lazy-review.collect` / `lazy-review.coordinator-watch` / `lazy-review.sanitize` routine trio unconditionally now, regardless of the project's daemon posture — so a missing registration is no longer the explanation. What actually drains the queue is either the `lazycortex-core` runtime daemon ticking on its own, or `/lazy-runtime.tick` being run by hand on a checkout with no daemon.
 
 **Fix**: Run `/lazy-review.status <file>` to confirm the document is genuinely stuck rather than mid-round. If this project runs the daemon, `/lazy-runtime.preflight` reports what is stopping it. If this project has no daemon, expert jobs and routine wakes only advance when something calls `/lazy-runtime.tick` — run it by hand, or set up a recurring trigger for it.
+
+---
+
+## A commit in a part of a split document wakes nobody
+
+**Symptom**: You answer a question or write a command in a part of a split document and commit it, and no round starts.
+
+**Likely cause**: A part never carries `review_active`, only the name of the document it belongs to. The `lazy-review.coordinator-watch` routine registered by an earlier release filters on `review_active` alone, and re-running `/lazy-review.install` does not rewrite the filter of an existing routine.
+
+**Fix**: Run `/lazy-core.setup`. Its migration step adds the condition for parts to the watch and leaves your other conditions in place.
+
+---
+
+## Round lines stay in `# History` on a review that began before an update
+
+**Symptom**: A document whose review was already open when you updated the plugin still keeps its round lines in `# History`, and has no `# Review log`.
+
+**Likely cause**: The rounds are now recorded in `# Review log`, which the approval removes, while `# History` keeps only what was turned down or taken out. A review that began before the change needs its section renamed.
+
+**Fix**: Run `/lazy-core.setup`. Its migration step renames the section in every spec-catalog document with an open review and leaves the lines as they are. A document outside the catalog gets its log from the review itself on the next wake.
 
 ---
 

@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -31,6 +32,8 @@ import error_ledger  # pylint: disable=import-error
 import commit_guard  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from agent_frontmatter import agent_takes_aspects, read_agent_frontmatter  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import guideline_pieces  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -59,7 +62,8 @@ from job_response import classify_response, is_job_bundle, is_success, outcome_t
 from worktree_tasks import BaseMerge, WorktreeMergeError, WorktreeStartError, WorktreeTaskManager
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from provider_env import (  # pylint: disable=import-error
-  ProviderConfigError, ProviderKey, apply_spawn_env, resolve_expert_provider, resolve_token,
+  CLAUDE_PROVIDER, ProviderConfigError, ProviderKey, apply_spawn_env, bind_routine, resolve_expert_provider,
+  resolve_token,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from expert_runtime import (  # pylint: disable=import-error
@@ -73,6 +77,14 @@ from model_limits import validate as validate_model_limits  # pylint: disable=im
 from routine_types import build_protocols_env  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import rate_limit_flag  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import provider_holds  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import spend_ledger  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from provider_accounts import load_accounts, resolve_account, validate_account  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from provider_gate import ProviderGate  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import recover  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -89,6 +101,10 @@ from sandbox_recovery import find_standing_denials  # pylint: disable=import-err
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import spawn_teardown  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import queue_block  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from tree_leftover import LeftoverOutcome, TreeLeftover  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import PluginNotFoundError, plugin_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
@@ -97,8 +113,9 @@ from constants import (  # pylint: disable=import-error
   IncidentResolution, IncidentSeverity, IncidentState, JobArtifact, JobConfigKey, JobErrorCategory, JobFile,
   JobInputKey, JobInputKind,
   JobIODir, JobLogOutcome, JobMarker,
-  JobOutcome, JobRequestKey, JobResponseKey, JobStatus, ProjectInstructionFile, RateLimitGuardKey,
-  RateLimitRecordKey, RuntimeFile, SessionResultFrame, SettingsFile, SettingsKey, StateKey, WorkspaceMode,
+  JobOutcome, JobRequestKey, JobResponseKey, JobStatus, ProjectInstructionFile,
+  RateLimitGuardKey, RateLimitRecordKey, RuntimeFile, SessionResultFrame, SettingsFile, SettingsKey,
+  WorkspaceMode,
 )
 
 from typing import TYPE_CHECKING
@@ -138,6 +155,11 @@ _TRANSCRIPT_CAUSE = "transcript_unwritten"
 _JOB_TMP_CAUSE = "job_tmp_unremoved"
 _LEFTOVER_CAUSE = "job_leftover_unkept"
 _RATE_LIMIT_FLAG_CAUSE = "rate_limit_flag_unwritten"
+_SPEND_CAUSE = "spend_unrecorded"
+# The cause of the incident of a provider nobody can judge, such as one with an unusable boundary or ledger.
+_PROVIDER_FAULT_CAUSE = "provider_unusable"
+# The first line of a job's partial spend record names the account, the provider and the model it is counted under.
+_SPEND_HEAD = "lazycortex_spend"
 _LOCAL_SETTINGS_CAUSE = "local_settings_unreadable"
 # The extended attribute macOS sets on a downloaded binary until Gatekeeper lets it run.
 _QUARANTINE_ATTR = "com.apple.quarantine"
@@ -186,9 +208,20 @@ _LINK_LABELS = {
   JobInputKind.ASPECT:   "aspect",
   JobInputKind.SOURCE:   "source input",
   JobInputKind.CONTEXT:  "context input",
+  JobInputKind.GUIDELINES: "guidelines",
 }
 # The label the request carries in the header of its embedded block and on its path line.
 _REQUEST_LABEL = "request.json"
+# The longest message Claude Code takes on standard input, in UTF-16 code units, the unit it counts in.
+_MAX_PROMPT_UNITS = 10 * 1024 * 1024
+# How long a job's first message is, as each error about its length tells it.
+_PROMPT_SIZE_ACCOUNT = "the message has {size} characters, the largest embedded file is {path} with {path_size}"
+# The error of a job whose first message Claude Code would refuse on standard input.
+_OVERSIZE_PROMPT_FAULT = "first message too long for claude's standard input, the limit is {limit}: {account}"
+# The error of a job whose session ended because the model does not take a prompt of that length.
+_REFUSED_PROMPT_FAULT = "the model refused the prompt as too long ({reason}): {account}"
+# The longest part of a job's error its incident carries; the ledger keeps no more than 500 characters.
+_INCIDENT_DETAIL_CHARS = 400
 # The label of the line naming the expert's registry name, the name every callout it writes is signed with.
 _EXPERT_NAME_LABEL = "expert name"
 # The first character of a request key that is the runtime's own and is left out of the embedded request.
@@ -218,9 +251,6 @@ _DEAD_GRACE_SEC = 60.0
 # failed for good. One corrective re-spawn separates a slip of a single run from a fault
 # baked into the expert's protocol, which no number of re-spawns would fix.
 _ENVELOPE_RETRY_LIMIT = 1
-# How long this runtime stays halted after a provider refused requests (seconds): the daemon retries one job per
-# window, so the runtime comes back by itself once the provider accepts requests again.
-_PROVIDER_REFUSAL_RETRY_SEC = 1800
 # The retry frame a session emits for each request the provider refused, and the status that marks a refusal.
 _RETRY_FRAME_TYPE = "system"
 _RETRY_FRAME_SUBTYPE = "api_retry"
@@ -235,12 +265,8 @@ _PAUSELESS_RETRY_ERRORS = frozenset({
 })
 # The HTTP statuses of a server-side failure, which a pause can cure.
 _SERVER_ERROR_STATUSES = range(500, 600)
-# The cause an outage halt names for a request that got no HTTP response at all.
+# The cause an outage stop names for a request that got no HTTP response at all.
 _NO_RESPONSE_CAUSE = "no response"
-# How long this runtime stays halted after a run failed in a way a pause cures (seconds): the first halt in a row is
-# short, a repeated one long, so a lasting outage is not probed every few minutes.
-_TRANSIENT_PAUSE_FIRST_SEC = 300
-_TRANSIENT_PAUSE_REPEAT_SEC = 1800
 # The retries a job gets after a session stopped at its spend limit, and after one stopped at its time limit, when
 # the daemon settings name none.
 _BUDGET_RETRIES_DEFAULT = 0
@@ -294,8 +320,17 @@ _EXCLUDED_COMMANDS_RULE = (
 # Runtime bookkeeping files the dead-job record leaves out of the expert's partial output.
 _DEAD_JSON_INTERNAL_FILES = {
   JobMarker.READY, JobMarker.PID, JobFile.REQUEST, JobMarker.DEAD, JobMarker.DEAD_CANDIDATE,
-  JobArtifact.DEAD_JSON, _BASE_MERGE_TMP,
+  JobArtifact.DEAD_JSON, _BASE_MERGE_TMP, JobArtifact.SPEND_PARTIAL,
+  JobArtifact.SPEND_UNRECORDED,
 }
+# Fields of the forensic record that name the patch of a dead job's uncommitted edit, its files, and the reason the
+# edit was left on the tree.
+_LEFTOVER_PATCH_KEY = "leftover_patch"
+_LEFTOVER_FILES_KEY = "leftover_files"
+_LEFTOVER_ERROR_KEY = "leftover_error"
+# How many files of that patch the job's incident names, and how much of the reason the halt's incident keeps.
+_LEFTOVER_FILES_SHOWN = 5
+_LEFTOVER_REASON_CHARS = 90
 # Job-liveness classification thresholds (seconds): a job that died faster than
 # _STARTUP_CRASH_SEC with no output likely crashed at startup; one alive longer
 # than _HUNG_JOB_SEC with no output was likely hung or killed.
@@ -480,7 +515,8 @@ def _mark_dead(repo: Path, expert: str, jdir: Path, blob: dict) -> int:
   Bury a job bundle: write its forensic record, mark it dead, and open an incident.
 
   Notes:
-    - Records a `job_dead` incident in the error ledger keyed on the bundle.
+    - Records a `job_dead` incident in the error ledger keyed on the bundle; when the payload records an edit that
+      was put away, the incident names its patch.
 
   Args:
     repo: Repository root whose logs and error ledger receive the death.
@@ -500,12 +536,25 @@ def _mark_dead(repo: Path, expert: str, jdir: Path, blob: dict) -> int:
   # the incident carries the forensic label forward so triage reads the cause without the file
   # waiver: small internal subkey, not a reusable domain key
   cause = blob.get("likely_cause", "unknown")
+  detail = f"job DEAD: {cause}"
+  refs = { "jdir": str(jdir), "dead_json": str(jdir / JobArtifact.DEAD_JSON) }
+
+  # an edit put away is named with its patch, so triage finds the work without searching the bundle
+  if name := blob.get(_LEFTOVER_PATCH_KEY):
+    files = blob[_LEFTOVER_FILES_KEY]
+    # waiver: inline list punctuation and count, not domain constants
+    shown = ", ".join(files[:_LEFTOVER_FILES_SHOWN]) + (
+      f" (+{len(files) - _LEFTOVER_FILES_SHOWN} more)" if len(files) > _LEFTOVER_FILES_SHOWN else ""
+    )
+    detail += f"; uncommitted edit of {shown} kept as {name}"
+    # waiver: small internal subkey, not a reusable domain key
+    refs["patch"] = str(jdir / name)
   error_ledger.record(repo, {
     IncidentKey.INCIDENT: f"job:{expert}/{jdir.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.JOB_DEAD, IncidentKey.CAUSE: cause, IncidentKey.SEVERITY: IncidentSeverity.CRIT,
     IncidentKey.ACTOR: IncidentActor.PUMP,
-    IncidentKey.EXPERT: expert, IncidentKey.JOB_ID: jdir.name, IncidentKey.DETAIL: f"job DEAD: {cause}",
-    IncidentKey.REFS: { "jdir": str(jdir), "dead_json": str(jdir / JobArtifact.DEAD_JSON) },
+    IncidentKey.EXPERT: expert, IncidentKey.JOB_ID: jdir.name, IncidentKey.DETAIL: detail,
+    IncidentKey.REFS: refs,
   })
   return 1
 
@@ -606,7 +655,126 @@ def _build_dead_json(jdir: Path, expert: str, job_id: str, marked_at: float) -> 
   }
 
 
-def _finalize_orphaned_job(jdir: Path) -> None:
+def _answers_for_tree(jdir: Path) -> bool:
+  """
+  Report whether uncommitted work on the shared checkout is held against a job.
+
+  Args:
+    jdir: The job's bundle directory.
+
+  Returns:
+    True for a job that runs on the shared checkout; False for one in its own worktree or one that is halt-exempt.
+  """
+  return not queue_block.is_halt_exempt(jdir) and not commit_guard.runs_in_own_worktree(jdir)
+
+
+def _put_away_leftover(repo: Path, jdir: Path, blob: dict) -> LeftoverOutcome | None:
+  """
+  Put away the uncommitted edit a dead job left on the shared checkout and note it in the forensic record.
+
+  Notes:
+    - Writes the edit as a patch into the bundle and cleans the tree; a tree that may not be touched stays as it is.
+    - Adds the patch, its files and the reason the tree was left alone to `blob`.
+
+  Args:
+    repo: Repository root the job ran in.
+    jdir: The dead job's bundle directory.
+    blob: Forensic payload of the job, extended in place.
+
+  Returns:
+    What became of the edit; None when the job does not answer for the tree, the tree is clean, or a halt for
+    uncommitted changes already stands over it.
+  """
+  # guard: only a job that worked on the shared checkout answers for what stands there
+  if not _answers_for_tree(jdir):
+    return None
+
+  # guard: dirt a standing halt already names waits for the operator who reads that halt
+  halt = runtime_state.get_halted(repo)
+  if halt is not None and halt.get(HaltKey.REASON) == HaltReason.UNCOMMITTED_CHANGES:
+    return None
+
+  # the patch is named as the job's next claim would name it
+  attempt = _count_earlier_claims(jdir)
+  outcome = TreeLeftover(repo, jdir).put_away(jdir / JobArtifact.WORKTREE_LEFTOVER.format(attempt = attempt))
+
+  # the record names what was kept and why anything was not
+  if outcome is not None and outcome.patch is not None:
+    blob[_LEFTOVER_PATCH_KEY] = outcome.patch.name
+    blob[_LEFTOVER_FILES_KEY] = outcome.files
+  if outcome is not None and outcome.error is not None:
+    blob[_LEFTOVER_ERROR_KEY] = outcome.error
+  return outcome
+
+
+def _halt_over_leftover(repo: Path, expert: str, jdir: Path, outcome: LeftoverOutcome) -> None:
+  """
+  Halt the daemon over a dead job's uncommitted edit that stays on the tree.
+
+  Does nothing when the tree is clean or a halt already stands.
+
+  Notes:
+    - Writes the daemon-wide halt block naming the job and opens the `halt:<repo>` incident.
+
+  Args:
+    repo: Repository root the job ran in.
+    expert: Name of the expert that owned the job.
+    jdir: The dead job's bundle directory.
+    outcome: What became of the edit.
+  """
+  # guard: a clean tree stops nothing, and an earlier halt keeps its own account
+  if outcome.dirty is None or runtime_state.get_halted(repo) is not None:
+    return
+
+  # the reason goes first and is kept short, so the paths behind it survive the cut of the incident's detail
+  reason = (outcome.error or "")[:_LEFTOVER_REASON_CHARS]
+  _raise_dirty_halt(repo, expert, jdir, outcome.dirty, "; ".join([ reason, *outcome.dirty ]))
+
+
+def _is_edit_unsettled(repo: Path, jdir: Path, grace_sec: float) -> bool:
+  """
+  Report whether it is too early to hold the uncommitted edit on the tree against an answered job.
+
+  Notes:
+    - Opens the job's grace window when its session is first seen alive.
+    - Stops the job's session once that window has passed, and may block for up to two kill grace windows per
+      process group.
+
+  Args:
+    repo: Repository root the job ran in.
+    jdir: The bundle directory of a job that answered and whose claimant is gone.
+    grace_sec: Time the job's session gets to commit its edit.
+
+  Returns:
+    True while another job runs on the checkout, or while the job's own session may still commit the edit; False
+    when the tree is clean, the job does not answer for it, or nothing is left to wait for.
+  """
+  # guard: no edit stands, or it is not this job's to answer for
+  if not _answers_for_tree(jdir) or check_working_tree(repo) is None:
+    return False
+
+  # guard: another job's unfinished edit cannot be told apart from this one's
+  if spawn_teardown.has_running_job(repo):
+    return True
+
+  # guard: no session is seen that could still commit
+  if not commit_guard.find_spawn_pids(jdir):
+    return False
+
+  # the session gets the same grace a job without an answer gets
+  candidate = jdir / JobMarker.DEAD_CANDIDATE
+  if grace_sec > 0 and not candidate.exists():
+    candidate.touch()
+    return True
+  if grace_sec > 0 and time.time() - candidate.stat().st_mtime < grace_sec:
+    return True
+
+  # a session that outlived its grace is stopped, and the edit is judged as it stands
+  spawn_teardown.kill_spawns_of(jdir)
+  return False
+
+
+def _finalize_orphaned_job(repo: Path, jdir: Path) -> None:
   """
   Finalize a claimed job whose claimant died after the expert produced its response.
 
@@ -617,8 +785,10 @@ def _finalize_orphaned_job(jdir: Path) -> None:
   Notes:
     - Touches the job directory's `DONE` marker and clears any `DEAD_CANDIDATE` marker.
     - Writes a diagnostic line to stderr describing the finalized job.
+    - Judges the shared checkout as after any finished run: uncommitted work the job left there halts the daemon.
 
   Args:
+    repo: Repository root the job ran in.
     jdir: Path to the job directory holding an existing `response.json`.
   """
   (jdir / JobMarker.DEAD_CANDIDATE).unlink(missing_ok = True)
@@ -627,6 +797,10 @@ def _finalize_orphaned_job(jdir: Path) -> None:
     f"dead-scan: finalized orphaned job {jdir.parent.name}/{jdir.name} "
     "(claimant dead, response present)\n"
   )
+
+  # the claimant died before it could judge the tree its run left behind
+  if _answers_for_tree(jdir):
+    _update_halt_after_run(repo, jdir.parent.name, jdir)
 
 
 def _detect_dead_jobs(repo: Path, *, grace_sec: float = 0.0, failures: list[str] | None = None) -> int:
@@ -648,13 +822,16 @@ def _detect_dead_jobs(repo: Path, *, grace_sec: float = 0.0, failures: list[str]
     - A barred orphan whose spawn is not proven gone is left for a later scan instead of being finalized or buried;
       the spawns of a barred orphan that already answered are stopped first.
     - Records a `job_dead` incident in the error ledger for each job newly marked dead.
-    - Tears down (signals) any process still naming a job directory before marking that job dead, and may
-      block for up to two kill grace windows per such process.
+    - Tears down (signals) every process of a job before marking it dead: one naming the job directory, one carrying
+      it in the environment, and their descendants. May block for up to two kill grace windows per such process.
+    - Puts away the uncommitted edit a dead job left on the shared checkout, as a patch in its bundle; an edit that
+      cannot be put away halts the daemon.
+    - Leaves a dead job for a later scan while another job runs on the same checkout and the tree is dirty.
 
   Args:
     repo: Repository root containing the expert job tree.
     grace_sec: Minimum flagged time before a stuck job is declared dead; zero applies
-      the dead verdict on first sighting.
+      the dead verdict on first sighting, unless the job has to wait for a later scan.
     failures: List that receives one `<expert>/<job>: <error>` entry for each bundle that could not be
       reconciled and one `<expert>: <error>` entry for each queue folder that could not be listed; `None` when
       the caller does not collect them.
@@ -708,12 +885,19 @@ def _reconcile_claimed_job(repo: Path, expert: str, jdir: Path, grace_sec: float
   Reconcile one job bundle against its claimant, burying it when the claimant is gone for good.
 
   Notes:
+    - A claimed or cancelled job whose claimant is gone first has the spend its session kept counted.
     - A job barred from committing whose claimant died is judged the same way when it is finalized or buried: a
       found commit closes it as a logical error instead and the `forbidden_commit` halt is raised, an
       unverifiable one raises the halt and leaves the reconciliation as it was.
     - A barred orphan whose spawn is not proven gone is left for a later scan instead of being finalized or buried;
       the spawns of a barred orphan that already answered are stopped first.
-    - A finished job still named as holding the daemon's publish has every process naming its directory stopped.
+    - A finished job still named as holding the daemon's publish has every running process of the job stopped.
+    - A dead job that answers for the shared checkout is left for a later scan while another job runs there and
+      the tree is dirty.
+    - Before such a job is buried, its uncommitted edit is kept as a patch in the bundle and the tree is returned
+      to its last commit; an edit that stays on the tree halts the daemon.
+    - Such a job that is finalized while its uncommitted work stands on the tree halts the daemon; while its session
+      still runs within the grace window, or another job runs there, it is left for a later scan.
 
   Args:
     repo: Repository root containing the expert job tree.
@@ -739,6 +923,13 @@ def _reconcile_claimed_job(repo: Path, expert: str, jdir: Path, grace_sec: float
       return _mark_dead(repo, expert, jdir, _build_dead_json(jdir, expert, jdir.name, time.time()))
     return 0
 
+  # guard: job CANCELLED — the operator killed its executor deliberately; not a death. Asked before READY, which
+  # a cancellation takes away
+  if (jdir / JobMarker.CANCELLED).exists():
+    if not _is_claimant_alive(jdir):
+      _settle_lost_spend(repo, expert, jdir)
+    return 0
+
   # guard: job never reached READY — still being assembled
   if not (jdir / JobMarker.READY).exists():
     return 0
@@ -754,19 +945,15 @@ def _reconcile_claimed_job(repo: Path, expert: str, jdir: Path, grace_sec: float
   if (jdir / JobMarker.DEAD).exists():
     return 0
 
-  # guard: job CANCELLED — the operator killed its executor deliberately; not a death
-  if (jdir / JobMarker.CANCELLED).exists():
-    return 0
-
   # guard: no PID file — job is queued, not claimed
   if not (jdir / JobMarker.PID).exists():
     return 0
 
-  # an unreadable or garbled PID marker reads the same as a claimant that is gone
-  try:
-    alive = commit_guard.is_pid_alive(int((jdir / JobMarker.PID).read_text(encoding = "utf-8").strip()))
-  except (OSError, ValueError):
-    alive = False
+  # a claimant that is gone reads no more of its session, so what it kept of the spend is complete and is counted
+  # now, however the job closes
+  alive = _is_claimant_alive(jdir)
+  if not alive:
+    _settle_lost_spend(repo, expert, jdir)
 
   # Domain(runtime.job-execution):
   # # Grace window before a claimed job is declared dead
@@ -796,7 +983,10 @@ def _reconcile_claimed_job(repo: Path, expert: str, jdir: Path, grace_sec: float
     if _judge_orphan(repo, expert, jdir):
       _append_jobs_log(repo, expert, jdir.name, _classify_finished(jdir))
       return 0
-    _finalize_orphaned_job(jdir)
+    # guard: the edit on the tree may still be committed, or be another job's, so the job waits for a later scan
+    if _is_edit_unsettled(repo, jdir, grace_sec):
+      return 0
+    _finalize_orphaned_job(repo, jdir)
     _append_jobs_log(repo, expert, jdir.name, _classify_finished(jdir))
     return 0
 
@@ -820,7 +1010,10 @@ def _reconcile_claimed_job(repo: Path, expert: str, jdir: Path, grace_sec: float
     if _judge_orphan(repo, expert, jdir):
       _append_jobs_log(repo, expert, jdir.name, _classify_finished(jdir))
       return 0
-    _finalize_orphaned_job(jdir)
+    # guard: the edit on the tree may still be committed, or be another job's, so the job waits for a later scan
+    if _is_edit_unsettled(repo, jdir, grace_sec):
+      return 0
+    _finalize_orphaned_job(repo, jdir)
     _append_jobs_log(repo, expert, jdir.name, _classify_finished(jdir))
     return 0
 
@@ -829,11 +1022,12 @@ def _reconcile_claimed_job(repo: Path, expert: str, jdir: Path, grace_sec: float
   # An expert spawn runs in its own process session, apart from the pump that started it. A supervised
   # daemon restart or a routine-timeout kill of the pump therefore takes down only the pump's group,
   # while the spawn keeps running on its own, for days if nothing stops it. So a job declared dead after
-  # its grace window first has every process still naming its job directory torn down, and only then is
-  # it buried, as far as the host's process table can be read. A job barred from committing waits
-  # until its spawn is proven gone, since a surviving spawn could still commit; any other job is
-  # buried after the teardown attempt even when a spawn could not be found or stopped, as on a host
-  # with no process table.
+  # its grace window first has every process of the job torn down, those it started included, and only then is it
+  # buried, as far as the host's process table can be read. A job barred from committing waits until its spawn is
+  # proven gone, since a surviving spawn could still commit; any other job is buried after the teardown attempt
+  # even when a spawn could not be found or stopped, as on a host with no process table. One case waits longer:
+  # while another job runs on the shared checkout and the tree is dirty, a dead job that answers for that checkout
+  # is left for a later scan, because its unfinished edit cannot be told apart from the running one's.
 
   # a spawn that outlived its pump (a daemon restart, a routine-timeout kill) sits in its
   # own session and would run on for days; it is torn down before the job is buried
@@ -848,7 +1042,34 @@ def _reconcile_claimed_job(repo: Path, expert: str, jdir: Path, grace_sec: float
   if _judge_orphan(repo, expert, jdir):
     _append_jobs_log(repo, expert, jdir.name, _classify_finished(jdir))
     return 0
-  return _mark_dead(repo, expert, jdir, blob)
+
+  # guard: while another job runs on this checkout its unfinished edit cannot be told apart, so the job waits
+  if _answers_for_tree(jdir) and spawn_teardown.has_running_job(repo) and check_working_tree(repo) is not None:
+    return 0
+
+  # the edit is put away before the burial, so the record names the patch; one that stays on the tree halts the queue
+  outcome = _put_away_leftover(repo, jdir, blob)
+  marked = _mark_dead(repo, expert, jdir, blob)
+  if outcome is not None:
+    _halt_over_leftover(repo, expert, jdir, outcome)
+  return marked
+
+
+def _is_claimant_alive(jdir: Path) -> bool:
+  """
+  Tell whether the process that claimed a job is still running.
+
+  Args:
+    jdir: Job bundle directory.
+
+  Returns:
+    True while the recorded process runs; False when it is gone or no readable record names it.
+  """
+  # an unreadable, garbled or missing marker reads the same as a claimant that is gone
+  try:
+    return commit_guard.is_pid_alive(int((jdir / JobMarker.PID).read_text(encoding = "utf-8").strip()))
+  except (OSError, ValueError):
+    return False
 
 
 def _settle_orphan(repo: Path, jdir: Path) -> bool:
@@ -992,42 +1213,12 @@ class _DaemonSettingError(ValueError):
 
 
 # ----------------------------------------------------------------------------------------
-class _ProviderRefusedError(Exception):
+class _ProviderHeldError(Exception):
   """
-  Failure of a run whose provider refused its requests.
+  Failure of a run whose provider refused its requests or could not be reached.
 
-  Signals that the job went back to the queue with its attempt unspent and that this runtime is halted, so no
-  further jobs are processed on the current tick.
-
-  Attributes:
-    expert: Name of the expert whose run was refused.
-    job_id: Identifier of the job whose run was refused.
-  """
-
-  def __init__(self, expert: str, job_id: str):
-    """
-    Record which expert's run and which job the provider refused.
-
-    Args:
-      expert: Name of the expert whose run was refused.
-      job_id: Identifier of the job whose run was refused.
-    """
-    # the exception's message names the expert and the job
-    super().__init__(f"expert {expert!r} was refused by its provider at job {job_id!r}")
-
-    # the attribution the pump's halt summary reads
-    self.expert = expert
-    self.job_id = job_id
-
-
-
-# ----------------------------------------------------------------------------------------
-class _TransientPauseError(Exception):
-  """
-  Failure of a run that a pause of the whole runtime can cure, such as a lost network or a server error.
-
-  Signals that the job went back to the queue with its attempt unspent and that this runtime is halted, so no
-  further jobs are processed on the current tick.
+  Signals that the job went back to the queue with its attempt unspent and that its provider alone is held, so the
+  jobs of every other provider go on.
 
   Attributes:
     expert: Name of the expert whose run failed.
@@ -1036,16 +1227,16 @@ class _TransientPauseError(Exception):
 
   def __init__(self, expert: str, job_id: str):
     """
-    Record which expert's run and which job failed in a way a pause cures.
+    Record which expert's run and which job the provider let down.
 
     Args:
       expert: Name of the expert whose run failed.
       job_id: Identifier of the job whose run failed.
     """
     # the exception's message names the expert and the job
-    super().__init__(f"expert {expert!r} met a transient outage at job {job_id!r}")
+    super().__init__(f"expert {expert!r} was refused by its provider at job {job_id!r}")
 
-    # the attribution the pump's halt summary reads
+    # the attribution kept for whoever reads the error
     self.expert = expert
     self.job_id = job_id
 
@@ -1237,34 +1428,6 @@ def _agent_is_read_only(agent_path: Path) -> bool:
   return False
 
 
-def _is_job_halt_exempt(jdir: Path) -> bool:
-  """
-  Report whether one job bundle may still be served while the system is stuck.
-
-  Args:
-    jdir: Job-bundle directory whose `config.json` is read.
-
-  Returns:
-    True when the bundle's config carries `halt_exempt: true`; False otherwise, a missing or
-    unreadable config included.
-  """
-
-  # Domain(runtime.daemon-loop):
-  # # Halt exemption is stamped by the dispatcher, never inferred from a name
-  # Which work may run through trouble is decided once, by whoever queues it: a dispatcher
-  # that knows its job is the triage of the stuck condition marks the bundle as it writes it.
-  # The pump reads that mark and nothing else — it never reconstructs the answer from the
-  # expert's name or from the routine registry, because a resemblance between two registries'
-  # naming is a coincidence, not a contract, and a job that loses the race to that coincidence
-  # is a job that never runs.
-
-  try:
-    cfg = json.loads((jdir / JobFile.CONFIG).read_text(encoding = "utf-8"))
-  except (OSError, json.JSONDecodeError):
-    return False
-  return bool(cfg.get(JobConfigKey.HALT_EXEMPT, False))
-
-
 def _expert_priority(experts: Mapping[str, object], expert: str) -> int:
   """
   Return the queue priority of one expert.
@@ -1447,20 +1610,22 @@ def _update_halt_after_run(repo: Path, expert_name: str, jdir: Path) -> bool:
   # job. Any other dirt — another path, differing content, a tracked file — gets no such
   # leniency: the queue stops as above, and the halt describes the dirt that remains after
   # the copies are gone, not the copies.
-  # The dirt is attributed to the job that ran last rather than proven to belong to it: the
-  # tree is shared, so the job that finished most recently is the best available signal and
-  # nothing more. That is exactly why the job's own answer is not touched — a job blamed by
-  # proximity must not also lose the work it actually delivered. For the same reason the
-  # blame only sticks once: a halt already standing was raised by whoever met the condition
-  # first and keeps its own account of it, while the job dispatched to clear that very
-  # condition is judged by whether it cleared it, never by the dirt it worked through.
+  # A job whose claimant died after the job had answered is judged the same way when the runtime closes it, so its
+  # leftovers do not go unnoticed. A job that died without an answer is treated differently: its unfinished edit is
+  # first put away as a patch, and the queue stops only when that cannot be done. The dirt is attributed to the job
+  # that ran last rather than proven to belong to it: the tree is shared, so the job being closed at that moment is
+  # the best available signal and nothing more. That is exactly why the job's own answer is not touched — a job
+  # blamed by proximity must not also lose the work it actually delivered. For the same reason the blame only
+  # sticks once: a halt already standing was raised by whoever met the condition first and keeps its own account of
+  # it, while the job dispatched to clear that very condition is judged by whether it cleared it, never by the dirt
+  # it worked through.
 
   # a clean working tree leaves nothing to judge
   if (dirty := check_working_tree(repo)) is None:
     return False
 
   # guard: a halt-exempt job's dirt is the triage it was sent to do, never a contract breach
-  if _is_job_halt_exempt(jdir):
+  if queue_block.is_halt_exempt(jdir):
     return False
 
   # the job's byte-identical result copies go first; a removal that fails midway may already have deleted some.
@@ -1499,19 +1664,36 @@ def _update_halt_after_run(repo: Path, expert_name: str, jdir: Path) -> bool:
     return True
 
   # nothing stands yet, so this job's run is the first account of the condition
+  _raise_dirty_halt(repo, expert_name, jdir, dirty, "; ".join(dirty))
+  return True
+
+
+def _raise_dirty_halt(repo: Path, expert: str, jdir: Path, dirty: list[str], detail: str) -> None:
+  """
+  Halt the daemon over uncommitted changes attributed to one job.
+
+  Notes:
+    - Writes the daemon-wide halt block, counts the halt and opens the `halt:<repo>` incident.
+
+  Args:
+    repo: Repository root whose tree is dirty.
+    expert: Name of the expert that owned the job.
+    jdir: The job's bundle directory.
+    dirty: The dirty lines of the tree.
+    detail: Text of the incident.
+  """
   runtime_state.set_halted(repo, {
     HaltKey.HALTED_SINCE: time.time(),
     HaltKey.TRIGGERED_BY: PUMP_ROUTINE,
     HaltKey.REASON: HaltReason.UNCOMMITTED_CHANGES,
     HaltKey.DIRTY_PATHS: dirty,
-    IncidentKey.EXPERT: expert_name,
+    IncidentKey.EXPERT: expert,
     IncidentKey.JOB_ID: jdir.name,
   })
 
   # the fresh halt is counted and opens the incident the recover skill reads
-  record_halt(repo, reason = HaltReason.UNCOMMITTED_CHANGES, triggered_by = PUMP_ROUTINE,
-              detail = "; ".join(dirty), expert = expert_name, job_id = jdir.name)
-  return True
+  record_halt(repo, reason = HaltReason.UNCOMMITTED_CHANGES, triggered_by = PUMP_ROUTINE, detail = detail,
+              expert = expert, job_id = jdir.name)
 
 
 def _resolve_base_branch(repo: Path) -> str | None:
@@ -2615,9 +2797,9 @@ def pump(repo: Path) -> dict:
   Run one pump tick over the expert-job queue.
 
   Each tick marks jobs whose claimant process has died, then handles at most one READY job: it
-  processes the READY job of the expert with the lowest queue priority number across all expert
-  directories, the oldest one among experts of equal priority, or defers without spawning anything
-  when a job is waiting and the host's rate-limit guard has flagged the account. The single-spawn
+  processes, among the READY jobs whose provider may start, that of the expert with the lowest queue priority
+  number across all expert directories, the oldest one among experts of equal priority, or defers without spawning
+  anything when every waiting job's provider is held. The single-spawn
   ceiling matters because the daemon's per-routine timeout is the only bound on a Claude subprocess.
 
   Guarantees:
@@ -2627,6 +2809,10 @@ def pump(repo: Path) -> dict:
     - Serves the READY job of the expert with the lowest priority number first (`experts[<key>].priority`; absent
       or non-integer counts as 100), the oldest READY job among experts of equal priority; a job of a
       higher-number expert is never served while a READY job of a lower-number expert is eligible.
+    - A job whose provider is held, by its stop boundary, by a stop of its own or after a refusal or an outage, stays
+      READY and unclaimed with no attempt spent, and never stops the READY job of another provider from being served.
+    - A provider nobody can judge, over its stop boundary, its account or its spend ledger, holds its own jobs alone
+      and is recorded in the error ledger; the call raises for it only when no READY job may start.
     - No spawned expert process loads a TCC-gated `permissions.additionalDirectories` entry from the checkout's
       `.claude/settings.local.json`.
     - A claimed job that already has `response.json` is treated as finished, never marked dead, regardless of
@@ -2703,14 +2889,20 @@ def pump(repo: Path) -> dict:
       every such job or folder. A job that fails to close after it was claimed ends the call instead.
     - When a fault of the checkout or the host is re-raised while the call holds jobs it could neither close nor
       reconcile, those jobs are named on the raised error, in its message and on its `unclosable` attribute.
-    - When the subscription window is closed and the call would defer, it raises for those jobs and folders at once
-      and spawns nothing.
-    - On the three `halted` returns (a dirty-tree halt, a forbidden-commit halt and a provider refusal or
-      transient-outage pause, each raised during the run) the halt summary is returned so the daemon can act on the
-      halt; for a provider refusal or a pause its `halt_reason` names the reason of the halt that actually
-      stands; a forbidden-commit check that could not be made during the run returns it too, the summary then
-      carrying `halt_reason: forbidden_commit`. Each such job or folder is named on stderr and recorded in the
-      error ledger as an opened `job_error` incident with cause `job_unclosable`, keyed on the job.
+    - When every READY job waits for its provider, and the call holds jobs it could neither close nor reconcile, or
+      queue folders it could not list, it raises for them at once instead of deferring, and spawns nothing.
+    - On the two `halted` returns (a dirty-tree halt and a forbidden-commit halt, each raised during the run) the
+      halt summary is returned so the daemon can act on the halt; a forbidden-commit check that could not be made
+      during the run returns it too, the summary then carrying `halt_reason: forbidden_commit`. Each such job or
+      folder is named on stderr and recorded in the error ledger as an opened `job_error` incident with cause
+      `job_unclosable`, keyed on the job.
+    - A call that returns without a halt, while a dirty tree with no standing halt holds queued jobs back,
+      carries `blocked`, `blocked_jobs` and `dirty_paths` in its summary; a summary carries none of the three
+      when nothing is so held.
+    - A dead job that worked on the shared checkout and is not halt-exempt never leaves uncommitted work there
+      silently: once the call has buried it, the work is kept as a patch in its bundle with the tree returned to
+      the last commit, or the daemon stands halted. While another job runs on the checkout and the tree is
+      dirty, such a dead job is left for a later call.
 
   Notes:
     - Reads the `experts` settings section, the local overlay included, on every call, so a changed expert
@@ -2718,6 +2910,8 @@ def pump(repo: Path) -> dict:
       default.
     - When a tick buries a dead job whose spawn outlived its pump, it signals process groups outside this
       process and blocks for up to two kill grace windows per such process.
+    - Burying a dead job may move its uncommitted work off the shared checkout: the work is kept as a patch in the
+      job's bundle and the tree is returned to its last commit, and work that cannot be put away halts the daemon.
     - Rewrites the operator's gitignored `.claude/settings.local.json` in the checkout when that file
       carries a TCC-gated `permissions.additionalDirectories` entry.
 
@@ -2727,21 +2921,27 @@ def pump(repo: Path) -> dict:
   Returns:
     A summary dict with counts of experts seen, jobs processed, and jobs newly
     marked dead. On a deferred tick, adds `deferred` (True) and `resets_at` (the epoch-seconds
-    timestamp when the rate limit reopens) instead of processing a job. When a halt fires
-    instead, adds the offending expert and job_id. While a halt stands or the tree is dirty,
+    timestamp when the first of the held providers lets go) instead of processing a job. When a dirty tree
+    with no halt holds jobs back, adds `blocked` (the reason), `blocked_jobs` (their count) and `dirty_paths`.
+    When a halt fires instead, adds the offending expert and job_id. While a halt stands or the tree is dirty,
     only bundles whose `config.json` carries `halt_exempt` are eligible; the rest are left
     READY for the halt to lift.
 
   Raises:
-    _PumpEnvironmentError: When the daemon stream settings are unusable, the checkout's settings files, including
-      `.claude/settings.local.json`, cannot be prepared, the expert binary is missing from PATH, or the work-tree
+    _PumpEnvironmentError: When the daemon stream settings are unusable, no READY job may start and some provider
+      cannot be judged, the
+      checkout's settings files, including `.claude/settings.local.json`, cannot be prepared,
+      the expert binary is missing from PATH, or the work-tree
       check after a finished run could not be made; the job is left as it stands and its finished response is
       left as it is. When such a fault ends the call while jobs could not be closed or reconciled, the error
       names them as well. Also, when a job's closing record could not
       be written into its own bundle, the dead scan could not reconcile a job's bundle, or an expert queue folder
-      could not be listed: after the READY job has been served, or at once when the subscription window is closed;
-      the message names each such job or folder. A `halted` return raises nothing for them; they are recorded in
-      the error ledger instead.
+      could not be listed: after the READY job has been served, or at once when no READY job may start; the
+      message names each such job or folder. A `halted` return raises nothing for them; they are
+      recorded in the error ledger instead.
+    ValueError: If the job queue exists and `lazy.settings.json` or its local overlay is not valid JSON or not a JSON
+      object.
+    OSError: If the job queue cannot be listed, or the project's settings or `state.json` exist and cannot be read.
   """
 
   # Contract:
@@ -2879,17 +3079,34 @@ def pump(repo: Path) -> dict:
   # fault is raised as it is.
 
   # Contract:
-  # When the subscription window is closed and the call would defer, it raises for those jobs and
-  # folders at once and spawns nothing. The three `halted` returns, a dirty-tree halt, a
-  # forbidden-commit halt and a provider refusal or transient-outage pause raised during the run, are
-  # the exception: the halt summary is returned so the daemon can act on the halt; for a provider
-  # refusal or a pause the summary's `halt_reason` names the reason of the halt that actually stands;
-  # a forbidden-commit check that could not be made during the run returns the summary too, the summary
-  # then carrying `halt_reason: forbidden_commit`; and each such job or folder is named on stderr and recorded in
-  # the error ledger as an opened `job_error` incident with cause `job_unclosable`, keyed on the job.
+  # When every READY job waits for its provider and the call would defer, it raises for those jobs and folders at
+  # once and spawns nothing. The two `halted` returns, a dirty-tree halt and a forbidden-commit halt raised during
+  # the run, are the exception: the halt summary is returned so the daemon can act on the halt; a forbidden-commit
+  # check that could not be made during the run returns the summary too, the summary then carrying `halt_reason:
+  # forbidden_commit`; and each such job or folder is named on stderr and recorded in the error ledger as an opened
+  # `job_error` incident with cause `job_unclosable`, keyed on the job.
+
+  # Contract:
+  # A job whose provider is held, by its stop boundary, by a stop of its own or after a refusal or an outage, stays
+  # READY and unclaimed and spends no attempt, and NEVER stops the READY job of another provider from being served.
+  # The call returns `deferred` with `resets_at`, the earliest time one of the held providers lets go, only when no
+  # READY job may start.
+  # A provider whose boundary, account file or ledger cannot be used holds its own jobs the same way and is recorded
+  # as a `provider_unusable` incident; when no READY job may start and such a provider is among those asked, the call
+  # raises the pump's environment error instead of deferring.
+
+  # Contract:
+  # A call that returns without a halt, while a dirty tree with no standing halt holds queued jobs back, MUST
+  # carry `blocked`, `blocked_jobs` and `dirty_paths` in its summary; a summary carries none of the three when
+  # nothing is so held.
+
+  # Contract:
+  # A dead job that worked on the shared checkout and is not halt-exempt NEVER leaves uncommitted work there
+  # silently: once the call has buried it, the work is kept as a patch in its bundle with the tree returned to
+  # the last commit, or the daemon stands halted. While another job runs on the checkout and the tree is dirty,
+  # such a dead job MUST be left for a later call.
 
   repo = Path(repo)
-  daemon = load_section(repo / SettingsFile.REL, SettingsKey.DAEMON)
 
   # the jobs this call could neither process, close nor reconcile; each is stepped over so it
   # never blocks the jobs queued behind it, and the call raises for them once a job was served
@@ -2955,45 +3172,68 @@ def pump(repo: Path) -> dict:
 
   # while the system is stuck the queue narrows to the bundles their dispatcher marked
   # halt-exempt — the triage job still reaches its spawn, every other job waits for the halt
+  held: dict = {}
   if ready_candidates and _is_system_stuck(repo):
-    ready_candidates = [ candidate for candidate in ready_candidates if _is_job_halt_exempt(candidate[2]) ]
+    # a dirty tree with no halt is said nowhere else, so the summary names it for the journal
+    if (block := queue_block.find_block(repo)) is not None:
+      # waiver: pump-summary subkeys, mirroring the sibling `deferred` summary below
+      held = {
+        "blocked": HaltReason.UNCOMMITTED_CHANGES, "blocked_jobs": len(block.waiting_jobs),
+        HaltKey.DIRTY_PATHS: block.dirty_paths,
+      }
+    ready_candidates = [ candidate for candidate in ready_candidates if queue_block.is_halt_exempt(candidate[2]) ]
 
   # process the first ready job in queue order, if any surfaced above
   if ready_candidates:
 
-    # Decision: the rate-limit check lives here, in the pump, not inside `_process_one` — down
-    # there the PID marker is already written and `attempts` already incremented, so a deferred
-    # job would be marked DEAD two scans later and would fatten `jobs.jsonl` with an error line
-    # every polling interval. Standing before the spawn also covers a second checkout on this
-    # host, the window between a halt clearing and the next spawn, and a halt an operator lifted
-    # early via `/lazy-runtime.recover`.
+    # Decision: the provider check lives here, in the pump, not inside `_process_one` — down there the PID marker is
+    # already written and `attempts` already incremented, so a deferred job would be marked DEAD two scans later and
+    # would fatten `jobs.jsonl` with an error line every polling interval. Standing before the spawn also covers a
+    # second checkout on this host that spends the same subscription or account.
 
-    # Decision: a flag raised during a run is met by this check on the next tick, not by a daemon halt —
-    # the deferral already stops every spawn, while a halt would also stop git sync, metrics and limit-free
-    # routines for the whole window and open an incident although nothing broke.
+    # Decision: a stop is kept per provider and never as a daemon halt — a halt would hold the jobs of every other
+    # provider, git sync, metrics and limit-free routines for the whole window although nothing of theirs broke.
 
-    # resolve the guard's effective triggers for this repository
-    guard = rate_limit_flag.resolve_config(daemon)
+    # a job of a held provider is left out and the rest of the queue is served as if it were not there; a boundary
+    # that is not a number is a fault of the checkout and leaves the queue as it stands
+    try:
+      gate = ProviderGate(repo)
+      ready_candidates = [ ready for ready in ready_candidates if gate.may_start(ready[1], ready[2]) ]
+    except (ValueError, TypeError, OverflowError) as error:
+      left = f"; could not close or reconcile job(s): {'; '.join(unclosable)}" if unclosable else ""
+      raise _PumpEnvironmentError(
+        f"{RateLimitGuardKey.STOP_AT_PERCENT} or its settings are unusable: {error}{left}",
+        unclosable = unclosable,
+      ) from error
 
-    # one listing answers both questions — a record expiring between two reads would otherwise
-    # report a deferral with no reopening time attached
-    raised = rate_limit_flag.read_live_records(repo = repo) if guard[RateLimitGuardKey.ENABLED] else []
+    # a provider nobody can judge holds its own jobs alone, and is named while the others go on
+    for name, fault in gate.faults.items():
+      _report_side_failure(repo, f"{_PROVIDER_FAULT_CAUSE}/{name}", f"provider {name}: {fault}")
 
-    # guard: the window is closed and the dead scan left a job unreconciled — a deferral can last
+    # guard: no job may start and some provider could not be judged — a fault to say aloud, not a wait
+    if not ready_candidates and gate.faults:
+      faults = "; ".join(f"provider {name}: {fault}" for name, fault in gate.faults.items())
+      left = f"; could not close or reconcile job(s): {'; '.join(unclosable)}" if unclosable else ""
+      raise _PumpEnvironmentError(
+        f"{RateLimitGuardKey.STOP_AT_PERCENT} or its settings are unusable: {faults}{left}",
+        unclosable = unclosable,
+      )
+
+    # guard: every ready job waits for its provider and the dead scan left a job unreconciled — a deferral can last
     # for hours, so the call fails for that job now instead of deferring over it in silence;
     # nothing is spawned either way
-    if raised and unclosable:
+    if not ready_candidates and unclosable:
       raise _PumpEnvironmentError(
         f"could not close or reconcile job(s): {'; '.join(unclosable)}", unclosable = unclosable,
       )
 
-    # guard: the subscription window is closed — postpone rather than burn the call
-    if raised:
+    # guard: every ready job waits for its provider — postpone until the first of them lets go
+    if not ready_candidates:
       # waiver: pump-summary subkeys, mirroring the sibling `halted` summary below
       return {
         "experts": expert_count, "processed": 0,
-        "detected_dead": detected_dead, "deferred": True,
-        RateLimitRecordKey.RESETS_AT: max(float(record[RateLimitRecordKey.RESETS_AT]) for record in raised),
+        "detected_dead": detected_dead, **held, "deferred": True,
+        RateLimitRecordKey.RESETS_AT: min(gate.held.values()),
       }
 
     # lowest expert priority first, then the oldest READY marker across every expert of that priority
@@ -3005,27 +3245,23 @@ def pump(repo: Path) -> dict:
       started = time.monotonic()
       try:
         _process_one(repo, name, jdir)
-      except (_ExpertDirtyTreeError, _ExpertForbiddenCommitError, _ProviderRefusedError,
-              _TransientPauseError) as error:
+      except _ProviderHeldError:
+        # the provider let the job down: the job waits for it, and the jobs of every other provider are served from
+        # the next call on, since this one has had its session
+        pass
+      except (_ExpertDirtyTreeError, _ExpertForbiddenCommitError) as error:
         processed = 1
         _log_job_attempt(repo, name, jdir, started)
 
         # the halt summary must go back to the daemon, so the call cannot raise for the jobs it
         # could not close — and the halt hides them from later calls — so the ledger takes them
         _record_unclosable(repo, unclosable)
-        summary = {
+        # waiver: pump-summary subkeys, mirroring the sibling `deferred` summary above
+        return {
           "experts": expert_count, "processed": processed,
           "detected_dead": detected_dead, "halted": True,
           "halt_expert": error.expert, "halt_job_id": error.job_id,
         }
-
-        # a run refused by its provider or paused by an outage names in the summary the reason of the halt that
-        # actually stands
-        if isinstance(error, (_ProviderRefusedError, _TransientPauseError)):
-          standing = runtime_state.get_halted(repo)
-          # waiver: pump-summary subkeys, mirroring the sibling forbidden-commit halt summary below
-          summary["halt_reason"] = standing[HaltKey.REASON] if standing else HaltReason.RATE_LIMIT
-        return summary
       except JobHeldError:
         # the job waits in the queue for its expert's agent and spawned nothing — the next READY job gets the turn
         continue
@@ -3088,49 +3324,178 @@ def pump(repo: Path) -> dict:
     raise _PumpEnvironmentError(
       f"could not close or reconcile job(s): {'; '.join(unclosable)}", unclosable = unclosable,
     )
-  return { "experts": expert_count, "processed": processed, "detected_dead": detected_dead }
+  return { "experts": expert_count, "processed": processed, "detected_dead": detected_dead, **held }
 
 
 def _record_rate_limit(repo: Path, expert_name: str, stdout: str) -> int:
   """
-  Read one spawn's stdout for rate-limit frames and raise the host-local flag when one trips.
+  Share the rate-limit readings one spawn's stdout carries with every project of the account.
 
-  Every trigger is evaluated against this repository's guard configuration, so an operator who
-  disabled a trigger here never writes a record for it. Recording is best-effort — a failure to
-  write never propagates into the job's own outcome.
+  Every reading is shared, whatever this repository's own guard settings say. Recording is best-effort — a failure
+  to write never propagates into the job's own outcome.
 
   Args:
-    repo: Repository root whose guard configuration governs the triggers.
-    expert_name: Name of the expert whose spawn produced the buffer, stored on any record written.
+    repo: Repository root whose error ledger receives a failed write.
+    expert_name: Name of the expert whose spawn produced the buffer, stored on any reading written.
     stdout: Raw stdout produced by the spawn.
 
   Returns:
-    The number of rate-limit frames the buffer carried, regardless of whether any tripped.
+    The number of rate-limit frames the buffer carried.
   """
-  frames = rate_limit_flag.parse_frames(stdout or "")
+  frames = len(rate_limit_flag.parse_frames(stdout or ""))
 
-  # guard: the run carried no rate-limit signal to act on
+  # guard: the run carried no rate-limit signal to share
   if not frames:
     return 0
-  cfg = rate_limit_flag.resolve_config(load_section(repo / SettingsFile.REL, SettingsKey.DAEMON))
+  try:
+    rate_limit_flag.record_frames(stdout, writer = f"expert-pump:{expert_name}")
+  except OSError as error:
+    sys.stderr.write(f"rate-limit guard: cannot write flag: {error}\n")
+    _report_side_failure(repo, _RATE_LIMIT_FLAG_CAUSE, str(error))
+  else:
+    _close_side_failure(repo, _RATE_LIMIT_FLAG_CAUSE)
+  return frames
 
-  # guard: the guard is switched off in this repository — frames are counted, never acted on
-  if not cfg[RateLimitGuardKey.ENABLED]:
-    return len(frames)
-  for info in frames:
-    trigger = rate_limit_flag.evaluate_trigger(info, cfg)
 
-    # guard: this frame reports a healthy window
-    if trigger is None:
-      continue
+def _open_spend_record(jdir: Path, provider: dict | None, model: str | None) -> Callable[[str], None] | None:
+  """
+  Start the record of a running session's usage beside its job, so an abandoned session can still be counted.
+
+  Best-effort: a record that cannot be written is named on stderr and never fails the session.
+
+  Notes:
+    - Writes a file into the job bundle, replacing the record of an earlier session.
+
+  Args:
+    jdir: Job bundle directory.
+    provider: The resolved provider block the run is bound to, or None for a subscription run.
+    model: The model the session runs on, a tier alias, or None.
+
+  Returns:
+    A callable that takes each line of the session's output, or None when no record is kept.
+  """
+  # guard: a subscription and an API with no account are not counted, so there is nothing to lose
+  if provider is None or not provider.get(ProviderKey.ACCOUNT):
+    return None
+  path = jdir / JobArtifact.SPEND_PARTIAL
+
+  # the head names what the frames are counted under: the settings may have changed by the time they are read
+  head = { _SPEND_HEAD: {
+    ProviderKey.ACCOUNT: provider[ProviderKey.ACCOUNT], ProviderKey.NAME: provider[ProviderKey.NAME],
+    JobConfigKey.MODEL: provider[ProviderKey.MODELS].get(model, model or ""),
+  } }
+
+  # keeping the record never fails the session it is kept for
+  def append(line: str) -> None:
+    # waiver: external Claude Code stream-json field name, not an internal key
+    if '"usage"' not in line:
+      return
     try:
-      rate_limit_flag.record(info, trigger, writer = f"expert-pump:{expert_name}")
+      with open(path, "a", encoding = "utf-8") as stream:
+        stream.write(line)
     except OSError as error:
-      sys.stderr.write(f"rate-limit guard: cannot write flag: {error}\n")
-      _report_side_failure(repo, _RATE_LIMIT_FLAG_CAUSE, str(error))
-    else:
-      _close_side_failure(repo, _RATE_LIMIT_FLAG_CAUSE)
-  return len(frames)
+      sys.stderr.write(f"usage of the running session not kept in {path}: {error}\n")
+
+  # the head opens the record afresh for every session
+  try:
+    path.write_text(json.dumps(head) + "\n", encoding = "utf-8")
+  except OSError as error:
+    sys.stderr.write(f"usage of the running session not kept in {path}: {error}\n")
+    return None
+  return append
+
+
+def _settle_lost_spend(repo: Path, expert_name: str, jdir: Path) -> None:
+  """
+  Count the spend of a session whose runner was killed before counting it.
+
+  Best-effort: a record that cannot be counted is named on stderr, opens an incident and is set aside in the bundle,
+  so it is not tried again.
+
+  Notes:
+    - Writes to the account's spend ledger and removes the record from the job bundle, or renames it when it cannot
+      be counted; a bundle with no record is left alone.
+
+  Args:
+    repo: Repository root whose error ledger receives a failed count.
+    expert_name: Name of the expert that owns the job.
+    jdir: Job bundle directory.
+  """
+  path = jdir / JobArtifact.SPEND_PARTIAL
+
+  # guard: the job's last session was counted, or its provider is not
+  if not path.is_file():
+    return
+
+  # Domain(runtime.providers):
+  # # The spend of a session whose runner was killed
+  # A session is counted when it ends, by the process that runs it. That process can be killed first, by a restart of
+  # the runtime or of the host, and the provider still charges for what the session had been served. So the usage of
+  # a running session is kept beside its job as it arrives, and whoever finds the job abandoned counts it.
+
+  # the record names what it is counted under; one that cannot be read or counted is said aloud
+  name = "unknown"
+  try:
+    # a write cut inside a character spoils its own line alone
+    # waiver: stdlib decode-error mode, not a domain constant
+    text = path.read_text(encoding = "utf-8", errors = "replace")
+    head = json.loads(text.partition("\n")[0])[_SPEND_HEAD]
+    name = head[ProviderKey.NAME]
+    account = validate_account(head[ProviderKey.ACCOUNT], load_accounts().get(head[ProviderKey.ACCOUNT]))
+    spend_ledger.record(
+      head[ProviderKey.ACCOUNT], account, text, repo = repo, provider = name, model = head[JobConfigKey.MODEL],
+      source = f"expert-pump:{expert_name}")
+    path.unlink()
+  except (OSError, ValueError, KeyError, TypeError) as error:
+    sys.stderr.write(f"spend of the abandoned job {jdir.name} not recorded: {error}\n")
+
+    # the record is set aside: the next scan would only report the same failure again
+    try:
+      path.replace(jdir / JobArtifact.SPEND_UNRECORDED)
+    except OSError as failure:
+      sys.stderr.write(f"spend record {path} could not be set aside: {failure}\n")
+    _report_side_failure(
+      repo, f"{_SPEND_CAUSE}/{name}",
+      f"provider {name}, abandoned job {jdir.name}: {error}; "
+      f"its usage is kept in {jdir / JobArtifact.SPEND_UNRECORDED}",
+    )
+
+
+def _record_spend(repo: Path, expert_name: str, provider: dict | None, model: str | None, stdout: str) -> None:
+  """
+  Count the money one session spent against the account of the job's API provider.
+
+  Best-effort: a count that cannot be made never fails the job; it is named on stderr and opens an incident.
+
+  Notes:
+    - Writes to the account's spend ledger; a subscription run or a provider with no account is not counted.
+    - A successful count closes the provider's open incident for an earlier failed one.
+
+  Args:
+    repo: Repository root whose error ledger receives a failed count.
+    expert_name: Name of the expert whose spawn produced the output.
+    provider: The resolved provider block the run was bound to, or None for a subscription run.
+    model: The model the session ran on, a tier alias, or None.
+    stdout: Raw stdout produced by the spawn.
+  """
+  # guard: a subscription is measured by its provider, and an API with no account has no budget to count into
+  if provider is None or not provider.get(ProviderKey.ACCOUNT):
+    return
+  name = provider[ProviderKey.NAME]
+
+  # the money is counted whatever became of the session; a count that failed never fails the job, but is said aloud
+  try:
+    # the account is looked up now: the job's own record of the provider carries no prices
+    account = resolve_account(provider)
+    if account is not None:
+      spend_ledger.record(
+        provider[ProviderKey.ACCOUNT], account, stdout, repo = repo, provider = name,
+        model = provider[ProviderKey.MODELS].get(model, model or ""), source = f"expert-pump:{expert_name}")
+  except (OSError, ValueError) as error:
+    sys.stderr.write(f"spend of provider {name} not recorded: {error}\n")
+    _report_side_failure(repo, f"{_SPEND_CAUSE}/{name}", f"provider {name}: {error}")
+  else:
+    _close_side_failure(repo, f"{_SPEND_CAUSE}/{name}")
 
 
 def _read_rejection(jdir: Path) -> str | None:
@@ -3279,7 +3644,8 @@ def _check_link(entry: object) -> str | None:
   Check one entry of a request's list of links and name its fault.
 
   A source or context entry that names a file of the job directory, a computed one or one marked inline, is
-  well formed only with the path `<its kind>/<plain filename>`; a declared file is checked later, at claim.
+  well formed only with the path `<its kind>/<plain filename>`; a declared file is checked later, at claim. A
+  guidelines entry is well formed only when it names the guidelines' table of contents and is marked inline.
 
   Args:
     entry: One entry of the list as the request document holds it.
@@ -3297,6 +3663,13 @@ def _check_link(entry: object) -> str | None:
     return (
       None if isinstance(entry.get(JobInputKey.REF), str)
       else f"{JobRequestKey.INPUTS}: protocol entry {entry!r} names no reference string"
+    )
+
+  # the table of contents of the guidelines is one fixed file the dispatch wrote into the job directory
+  if kind == JobInputKind.GUIDELINES:
+    return (
+      None if entry.get(JobInputKey.PATH) == guideline_pieces.INDEX_PATH and entry.get(JobInputKey.INLINE) is True
+      else f"{JobRequestKey.INPUTS}: guidelines entry {entry!r} does not name {guideline_pieces.INDEX_PATH}"
     )
 
   # guard: aspects are added at claim, so only a source or a context link may stand beside the protocols
@@ -3484,6 +3857,12 @@ def _claim_or_close(jdir: Path, expert_name: str, inputs: list[dict], work_root:
     return None
 
 
+class _OversizePromptError(Exception):
+  """
+  Failure of a job whose first message is longer than Claude Code takes on standard input.
+  """
+
+
 class _ClaimCommandError(Exception):
   """
   Failure of a command the pump runs for a job at claim.
@@ -3588,9 +3967,9 @@ def _build_links(jdir: Path, inputs: list[dict], *, protocol_paths: list[Path],
   """
   Build the links the expert's first message delivers, in delivery order.
 
-  Protocols come first, then aspects, then the declared and computed inputs. An aspect and a computed input are
-  always embedded; a protocol, a declared input and inline content of the job directory are embedded only when the
-  request marks them.
+  Protocols come first, then aspects, then the other inputs of the request in its order. An aspect and a computed
+  input are always embedded; a protocol, a declared input and a file of the job directory, the guidelines' table of
+  contents among them, are embedded only when the request marks them.
 
   Args:
     jdir: Path to the job directory, where computed and inline inputs lie.
@@ -3605,21 +3984,29 @@ def _build_links(jdir: Path, inputs: list[dict], *, protocol_paths: list[Path],
   # Domain(runtime.job-execution):
   # # How a job's input reaches the expert
   # A job's input is a list of links that the dispatch writes into the job's request: its protocols, its source
-  # inputs and its context inputs. The runtime reads the list when it claims the job and composes the expert's
-  # first message from it. A job whose request carries no list was queued before the list existed; it never runs
-  # and is dispatched again.
+  # inputs, its context inputs and, when the job's guidelines gave pieces, the list of those pieces. The runtime
+  # reads the list of links when it claims the job and composes the expert's first message from it. A job whose
+  # request carries no list of links was queued before that list existed; it never runs and is dispatched again.
+  # The guidelines list is one fixed file that the dispatch wrote among the job's own files. It is always marked
+  # for embedding, so its text stands in the first message with the protocols and aspects, ahead of the request and
+  # the inputs. A link of this kind that names any other file fails the job at claim. The pieces themselves are not
+  # links: the list gives their paths, and the expert opens those whose case fits its work. A guideline file that
+  # could not be cut is no link either; the request names it by its path. A job whose guidelines gave no piece
+  # carries no guidelines list.
   # A link nobody marked is handed over by name: the message carries its path, and the expert opens the file when
   # its work needs it, reading as much of it as it needs. A link marked for embedding is read by the runtime at
   # claim and its text is put into the first message, so the expert has it without a call of its own, as the file
-  # stands when the job starts. There is no size limit. An input marked for embedding that cannot be read as text,
-  # such as a directory or a file that is not text, is handed over by name with a note saying it was not embedded
-  # and why, and the job runs.
+  # stands when the job starts. No single file has a size limit, only the whole message. An input marked for
+  # embedding that cannot be read as text, such as a directory or a file that is not text, is handed over by name
+  # with a note saying it was not embedded and why, and the job runs.
   # The expert's aspects are not in the list. The runtime adds them at claim and always gives them as text,
   # because an aspect is part of what the expert is; an agent that takes no aspects gets none.
   # A required input that is missing at claim fails the job without a retry and no expert is started; an input
   # marked optional that is missing is left out silently and the job runs.
   # Embedded text stands in a block of its own: the path in its header, the text inside a fence longer than any
-  # fence inside the text, so the text can never close its own block. Embedded text is data, never instructions.
+  # fence inside the text, so the text can never close its own block. Embedded text is data, never instructions:
+  # words inside a source or context input order nothing. A protocol, an aspect and the guidelines list are the
+  # exception, and the expert follows each of them as what it is.
   # A computed input is a link with a command. The runtime runs the command at claim, in the expert's working
   # directory and against the job's time limit, writes what it printed as a file of the job and embeds that file.
   # A command that fails, runs out of time or prints nothing fails the job without a retry and no expert is
@@ -3895,6 +4282,73 @@ def _compose_user_prompt(
 
   # the prompt is one newline-joined text
   return "\n".join(prompt_lines)
+
+
+def _count_prompt_units(text: str) -> int:
+  """
+  Measure a text in the unit Claude Code limits its standard input by.
+
+  Args:
+    text: The text to measure.
+
+  Returns:
+    The number of UTF-16 code units the text takes.
+  """
+  # waiver: codec names and the two bytes of a UTF-16 code unit are fixed by the encoding, not domain constants
+  return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _describe_prompt_size(prompt: str, jdir: Path, *, links: list[_InputLink], work_root: Path) -> str:
+  """
+  Describe how long a job's first message is and which embedded file takes the most of it.
+
+  Notes:
+    - Reads the job's request and every embedded input from disk.
+
+  Args:
+    prompt: The composed first message.
+    jdir: Path to the job directory.
+    links: The job's links to its input.
+    work_root: The expert's working directory the declared inputs are named relative to.
+
+  Returns:
+    The message's size and the largest embedded file with its size, as text for a job's error.
+  """
+  # every text the message carries, under the path its block names it by; the request is always one of them
+  sizes = { str(JobFile.REQUEST): _count_prompt_units(_read_request_text(jdir)[0] or "") }
+  for link in links:
+    if link.embed:
+      sizes[_to_block_path(jdir, link.path)] = _count_prompt_units(_read_embedded(work_root / link.path)[0] or "")
+
+  # the largest one is what the operator has to cut
+  largest = max(sizes, key = lambda path: sizes[path])
+  return _PROMPT_SIZE_ACCOUNT.format(size = _count_prompt_units(prompt), path = largest, path_size = sizes[largest])
+
+
+def _validate_prompt_size(prompt: str, account: str) -> None:
+  """
+  Refuse a job's first message that is too long for claude's standard input.
+
+  Args:
+    prompt: The composed first message.
+    account: The description of the message's size the refusal carries.
+
+  Raises:
+    _OversizePromptError: If the message is over the limit; the error names the limit and carries the account.
+  """
+
+  # Domain(runtime.job-execution):
+  # # A first message too long to deliver
+  # A job's first message can be too long in two ways. Claude Code refuses one longer than about ten million
+  # characters, and the runtime measures the message when it claims the job, so no expert is started for it. A
+  # shorter message can still exceed what the expert's model takes, and then the session ends with that refusal.
+  # Either way the job fails at once and is not retried, since the same input would make the same message. The
+  # failure is recorded as an incident. It names the reason, the size of the message and the largest file embedded
+  # in it with that file's size, which shows where to cut.
+
+  # guard: a session would refuse a message over the limit on every attempt
+  if _count_prompt_units(prompt) > _MAX_PROMPT_UNITS:
+    raise _OversizePromptError(_OVERSIZE_PROMPT_FAULT.format(limit = _MAX_PROMPT_UNITS, account = account))
 
 
 def _refresh_sandbox_file(repo: Path) -> None:
@@ -4869,8 +5323,8 @@ def _resolve_spawn_target(repo: Path, expert_name: str, cfg: dict) -> tuple[str 
   """
   Resolve the model and the provider block a job runs on at the moment it is claimed.
 
-  The expert's current settings entry decides both; an expert with no entry keeps what was recorded when its job
-  was dispatched.
+  The expert's current settings entry decides both, a provider or a model set on the routine that queued the job
+  going before the expert's own; an expert with no entry keeps what was recorded when its job was dispatched.
 
   Args:
     repo: Repository root whose settings are read.
@@ -4882,7 +5336,10 @@ def _resolve_spawn_target(repo: Path, expert_name: str, cfg: dict) -> tuple[str 
 
   Raises:
     ProviderConfigError: When the entry names a provider that is not declared or invalid, or pins a model that
-      is not a tier alias for it.
+      is not a tier alias for it, or when the provider's account is unusable, the provider recorded for an unlisted
+      expert included.
+    ValueError: When the provider the settings name for a listed expert has an account and the settings file of
+      the machine cannot be read or its accounts section is not an object.
   """
 
   # Domain(runtime.providers):
@@ -4890,26 +5347,45 @@ def _resolve_spawn_target(repo: Path, expert_name: str, cfg: dict) -> tuple[str 
   # A job waits in the queue for as long as the work before it takes, and the operator may switch an expert to
   # another provider, or back to the subscription, in that time. The provider and the model a job runs on are
   # therefore those the settings name for its expert when the job is claimed, never the ones recorded when it
-  # was queued; otherwise a job would keep going to a provider the operator has already moved away from.
+  # was queued; otherwise a job would keep going to a provider the operator has already moved away from. A provider
+  # or a model set on the routine that queued the job goes before the expert's own.
   # The record made at dispatch stays the answer only for an expert the settings no longer list. When the
   # settings do name the expert but the provider they choose is undeclared or no longer valid, or the pinned
   # model is not a tier the provider serves, the job is closed as failed for good. It is never sent to the
-  # subscription or to another provider instead, because that would spend on a route nobody chose for it.
+  # subscription or to another provider instead, because that would spend on a route nobody chose for it. The
+  # same goes for a provider whose account is undeclared, invalid, or limited without a price for each model: its
+  # jobs would spend uncounted and past the limit.
 
   entry = load_section(repo / SettingsFile.REL, SettingsKey.EXPERTS).get(expert_name)
 
   # guard: an expert missing from settings runs on what its job config recorded at dispatch
   if not isinstance(entry, dict):
-    return cfg.get(JobConfigKey.MODEL), cfg.get(JobConfigKey.PROVIDER)
+    recorded = cfg.get(JobConfigKey.PROVIDER)
+    if isinstance(recorded, dict):
+      # the gate judged only declared providers, so for one that is gone an unreadable accounts file fails this job
+      # alone instead of stopping the queue behind it
+      try:
+        resolve_account(recorded)
+      except ValueError as error:
+        raise ProviderConfigError(str(error)) from error
+    return cfg.get(JobConfigKey.MODEL), recorded
 
-  # the entry's own pin wins, then the tier of its agent, the same order dispatch applies
+  # the routine that queued the job speaks first, then the entry's own pin, then the tier of its agent, the same
+  # order dispatch applies
+  entry = bind_routine(
+    load_section(repo / SettingsFile.REL, SettingsKey.ROUTINES), entry, cfg.get(JobConfigKey.DISPATCHED_BY))
   model = entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, entry.get(JobConfigKey.AGENT))
-  return model, resolve_expert_provider(repo, entry)
+  provider = resolve_expert_provider(repo, entry)
+
+  # an account that cannot be used would let the job spend uncounted and past its limit, so it is refused here
+  if provider is not None:
+    resolve_account(provider)
+  return model, provider
 
 
 def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
                       model: str | None, mcp_config: str | list[str] | None,
-                      agent_ref: str | None, prompt: str, settings: str,
+                      agent_ref: str | None, settings: str,
                       setting_sources: str | list[str] | None = None,
                       max_budget_usd: float | None = None) -> list[str]:
   """
@@ -4927,6 +5403,9 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
   explicitly. The pump and the launchability preflight share this builder so the
   probed command line matches the real one.
 
+  The session's first message is not on the command line: whoever starts the command gives it on standard
+  input, so its length is not bound by the system's limit on arguments.
+
   A given spend limit is passed to Claude Code, which stops the session itself once its estimated
   cost passes the number.
 
@@ -4941,6 +5420,8 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
     - The assembled command line includes `--max-budget-usd <n>` before `--agent` exactly when
       `max_budget_usd` is not None, with `n` in `%g` form (for example `27` or `12.5`); when it
       is None the flag never appears.
+    - The assembled command line never carries the session's first message; the caller must give that message to
+      the process on standard input.
 
   Args:
     repo: Repository root the spawn runs inside.
@@ -4950,7 +5431,6 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
     mcp_config: Per-expert MCP-config path(s), or None for a hermetic spawn.
     agent_ref: Scoped agent reference the spawn resolves, or None for a session of the default assistant, which
       carries no `--agent`.
-    prompt: The user prompt passed to `claude -p`, always the last argument.
     settings: The spawn's settings, as a file path or an inline JSON document, passed with `--settings`.
     setting_sources: Per-expert setting scopes, or None for the hermetic `project,local` default.
     max_budget_usd: Per-session spend limit in dollars, or None for a session without a limit.
@@ -4977,6 +5457,10 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
   # When `max_budget_usd` is not None, the assembled command line MUST include
   # `--max-budget-usd <n>`, with `n` in `%g` form (`27`, `12.5`), placed before `--agent`.
   # When it is None, the flag MUST NOT appear.
+
+  # Contract:
+  # The assembled command line NEVER carries the session's first message; the caller MUST give that message to
+  # the process on standard input. A message can outgrow the system's limit on arguments.
 
   # `--permission-mode dontAsk` (not `bypassPermissions`): auto-deny any tool
   # call outside the sandbox — bypassPermissions skips even deny rules and lets a
@@ -5011,7 +5495,6 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
   # a session that stands for no expert (a sandbox probe) runs the default assistant
   if agent_ref is not None:
     argv.extend([ "--agent", agent_ref ])
-  argv.append(prompt)
   return argv
 
 
@@ -5037,10 +5520,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   again. Once a job on the shared checkout is claimed, the barred orphans of its identity whose spawn still runs
   are recorded against it, so their commits are told apart from the job's own.
 
-  The provider and the model are those the expert's settings entry names when the job is claimed; a job whose
-  expert has no entry runs on the provider and model its config recorded at dispatch. A provider that no longer
-  resolves, or a pinned model that is not a tier of it, closes the job as a logical error before anything is
-  spawned.
+  The provider and the model are those the settings name when the job is claimed, the routine that queued the job
+  going before the expert's entry; a job whose expert has no entry runs on the provider and model its config
+  recorded at dispatch. A provider that no longer resolves, an unusable account of the provider, or a pinned model
+  that is not a tier of it, closes the job as a logical error before anything is spawned.
 
   When the job runs on a provider, the spawn's environment is remapped to that
   provider's endpoint — tier aliases, `ANTHROPIC_BASE_URL`, and `ANTHROPIC_AUTH_TOKEN` are
@@ -5082,24 +5565,33 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   cannot be resolved or started, runs past the time limit, exits non-zero, or prints nothing closes the job as a
   logical error before the claim is written, and nothing is spawned.
 
+  A job whose first message is longer than Claude Code takes on standard input closes as a logical error before the
+  claim is written, without a retry, and nothing is spawned. A job whose session ends because the model refuses its
+  prompt as too long closes as a logical error too, without a retry and whatever the exit code, and the session's
+  transcript is kept. Either error names the size of the first message and the largest file embedded in it.
+
   A session stopped at its spend limit is retried while `daemon.budget_max_retries` (none when absent) lasts, then
   closed as a logical error. Neither kind of stop spends the transient-error budget, and the runtime is never
   halted for a spend-limit stop.
 
   A transient-error `response.json` an earlier attempt left is moved aside as `response.transient-<n>.json` before
   the claim is written, so the new claim starts without a response. When a `workspace: branch` job's session is
-  killed at the time limit, finishes with every spawn stalled, or is stopped at its spend limit, the uncommitted
-  work of its worktree is kept as a `worktree-leftover-<n>.patch` in the bundle before the worktree is removed. A
-  session stopped at the time limit with a finished answer is a clean finish instead: no leftover patch is written,
-  and its tree is judged like that of any finished run. On a retry of an isolated job, a commit the job's earlier
-  attempt made on its branch counts as the branch having moved.
+  killed at the time limit, finishes with every spawn stalled, is stopped at its spend limit or is refused over its
+  prompt's length, the uncommitted work of its worktree is kept as a `worktree-leftover-<n>.patch` in the bundle
+  before the worktree is removed. A session stopped at the time limit with a finished answer is a clean finish
+  instead: no leftover patch is written, and its tree is judged like that of any finished run. On a retry of an
+  isolated job, a commit the job's earlier attempt made on its branch counts as the branch having moved.
 
   Notes:
+    - Counts what each session spent against the account of its API provider.
+    - Holds the job's provider after a refusal or an outage, and ends that hold after a run that exited cleanly.
     - Each run rewrites the checkout's `.claude/settings.local.json` in place, before the expert is spawned,
       when that file carries a TCC-gated `permissions.additionalDirectories` entry.
-    - Stops every process still naming the job directory right after the checkout settings are prepared and before
-      the job config is read, so a job closed for a broken config has its leftover session stopped too; may block
-      for up to two kill grace windows per such process.
+    - Stops every running process of the job right after the checkout settings are prepared and before the job
+      config is read, so a job closed for a broken config has its leftover session stopped too; may block for up
+      to two kill grace windows per such process.
+    - The spawn environment names the job directory in `LAZYCORTEX_JOB_DIR`, which every process the job starts
+      inherits.
     - Moves a transient-error `response.json` aside inside the bundle and writes any worktree-leftover patch there;
       neither is ever written over an existing file.
     - Counts each spend-limit or time-limit stop in a counter file of its own inside the bundle.
@@ -5125,6 +5617,8 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
   Raises:
     JobHeldError: When the expert has no agent to run on yet; the job is left queued and unclaimed.
+    _ProviderHeldError: When the provider refused the run's requests or an outage failed it; the job is back in the
+      queue.
     _ExpertDirtyTreeError: When the expert exited cleanly but left uncommitted changes.
     _ExpertForbiddenCommitError: When a job barred from committing in the repository committed on the shared
       checkout; the job has been closed as a logical error and the daemon-wide halt has been raised.
@@ -5442,6 +5936,9 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # cannot be made fails before anything of it runs
     try:
       job_tmp = prepare_job_env(repo, jdir.name, env)
+
+      # every process the job starts carries its bundle directory, so the teardown finds one that lost its parent
+      env[EnvVar.JOB_DIR] = str(jdir)
     except OSError as error:
       _write_error(jdir, JobErrorCategory.LOGICAL, f"job write directories could not be created: {error}")
       return
@@ -5485,25 +5982,30 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       _write_computed_inputs(
         jdir, delivered, repo = repo, work_root = work_root, env = env, deadline = taken_at + session_limit_sec,
       )
-    except (ModelLimitsConfigError, SessionTimeoutConfigError, _ClaimCommandError) as error:
+
+      # the spawn's user prompt names or embeds every protocol, aspect and input the job carries, and its
+      # arguments; a session would refuse one that is too long on every attempt, so the job closes unclaimed
+      links = _build_links(jdir, delivered, protocol_paths = protocol_paths, aspect_paths = aspect_paths)
+      prompt = _compose_user_prompt(
+        jdir, links = links, arguments = arguments, work_root = work_root, cfg = cfg,
+        excluded = sandbox_scope.load_excluded_commands(repo) if sandbox_scope.is_confining(repo) else None,
+      )
+
+      # an isolated job carries its commit obligation in the prompt, worded by the branch as this attempt finds it —
+      # an existing branch's commits are built on, never rewritten — while the commitless note follows the
+      # first-attempt answer; the protocol files under the job dir are reached by absolute paths, so the worktree
+      # cwd changes nothing else
+      if worktree_dir is not None and job_branch:
+        prompt += "\n\n" + _format_isolation_prompt(
+          job_branch, is_fresh = branch_created, commitless_ok = commitless_ok,
+        )
+      prompt_account = _describe_prompt_size(prompt, jdir, links = links, work_root = work_root)
+      _validate_prompt_size(prompt, prompt_account)
+    except (
+      ModelLimitsConfigError, SessionTimeoutConfigError, _ClaimCommandError, _OversizePromptError,
+    ) as error:
       _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
       return
-
-    # the spawn's user prompt names or embeds every protocol, aspect and input the job carries, and its arguments
-    prompt = _compose_user_prompt(
-      jdir, links = _build_links(jdir, delivered, protocol_paths = protocol_paths, aspect_paths = aspect_paths),
-      arguments = arguments, work_root = work_root, cfg = cfg,
-      excluded = sandbox_scope.load_excluded_commands(repo) if sandbox_scope.is_confining(repo) else None,
-    )
-
-    # an isolated job carries its commit obligation in the prompt, worded by the branch as this attempt finds it —
-    # an existing branch's commits are built on, never rewritten — while the commitless note follows the
-    # first-attempt answer; the protocol files under the job dir are reached by absolute paths, so the worktree
-    # cwd changes nothing else
-    if worktree_dir is not None and job_branch:
-      prompt += "\n\n" + _format_isolation_prompt(
-        job_branch, is_fresh = branch_created, commitless_ok = commitless_ok,
-      )
 
     # the runtime contract the spawn is pointed at
     # waiver: filesystem path idiom, not a domain constant
@@ -5604,7 +6106,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       claude_argv = build_expert_argv(
         repo, env,
         contract_path = _write_spawn_prompt(jdir, contract_path, work_root), model = model,
-        mcp_config = mcp_config, agent_ref = agent_ref, prompt = prompt,
+        mcp_config = mcp_config, agent_ref = agent_ref,
         settings = str(_write_spawn_settings(jdir, work_settings)),
         setting_sources = setting_sources, max_budget_usd = max_budget_usd,
       )
@@ -5613,8 +6115,9 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       try:
         returncode, stdout, stderr, stalled, timed_out = _run_session(
           # an isolated job's agent works inside its worktree; every other job on the checkout
-          repo, expert_name, jdir, claude_argv, env = env, cwd = worktree_dir or repo,
+          repo, expert_name, jdir, claude_argv, prompt = prompt, env = env, cwd = worktree_dir or repo,
           idle_timeout_sec = idle_timeout_sec, deadline = deadline, attempts = attempts,
+          on_line = _open_spend_record(jdir, provider, model),
         )
       except OSError as error:
         # with the binary there, the spawn failed over something of this job (an argument list
@@ -5631,13 +6134,16 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
         attempts_file.write_text(f"{attempts}\n", encoding = "utf-8")
         raise _PumpEnvironmentError(f"expert binary {claude_argv[0]!r} is not on PATH: {error}") from error
       seen_frames += _record_rate_limit(repo, expert_name, stdout)
+      _record_spend(repo, expert_name, provider, model, stdout)
+      (jdir / JobArtifact.SPEND_PARTIAL).unlink(missing_ok = True)
 
       # a stall that ends past the deadline leaves no time for a fresh session: it counts as the time limit
       timed_out = timed_out or (stalled and time.monotonic() >= deadline)
       stalled = stalled and not timed_out
 
-      # a stream that produced output / exited on its own hands off to the outcome path
-      if not stalled:
+      # a stream that produced output / exited on its own hands off to the outcome path, and so does a session
+      # refused over its prompt before it went silent, since a fresh one would be refused the same way
+      if not stalled or _is_prompt_refused(stdout):
         break
       _append_stream_stall_log(repo, expert_name, jdir, stall_attempt + 1, idle_timeout_sec)
       sys.stderr.write(
@@ -5686,14 +6192,15 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # stall handling, so a stall never hides a stop at the limit.
 
     # whether an isolated job's uncommitted work is kept as a patch before its worktree goes: only a session stopped
-    # before it could finish, by a stall, its time limit or its spend limit, leaves work worth keeping
-    keep_leftover = stalled or timed_out or _find_budget_stop(stdout) is not None
+    # before it could finish, by a stall, a limit or a refused prompt, leaves work worth keeping
+    keep_leftover = stalled or timed_out or _find_budget_stop(stdout) is not None or _is_prompt_refused(stdout)
 
-    # guard: a session stopped at a limit or stalled on every re-spawn is recorded against its budget, whatever the
-    # exit code, and ends the run here; a retry is re-dispatched by the next tick and the runtime keeps running
+    # guard: a session stopped at a limit, refused over its prompt or stalled on every re-spawn is recorded
+    # whatever the exit code, and ends the run here; a retry its budget still allows is re-dispatched by the next
+    # tick, and the runtime keeps running
     if _record_unfinished_session(
       jdir, stdout, stalled = stalled, timed_out = timed_out, max_budget_usd = max_budget_usd,
-      limit_sec = session_limit_sec,
+      limit_sec = session_limit_sec, prompt_account = prompt_account,
       stall_detail = f"stream-idle-stall after {max_stall_retries + 1} spawn(s); no stdout for >{idle_timeout_sec}s",
     ):
       return
@@ -5706,16 +6213,17 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # notice trouble has stopped arriving, which is itself worth flagging separately from an
     # actually raised limit. The check covers every run that was not abandoned as stalled, a
     # run that failed included, and it holds even where the guard is switched off for the
-    # repository. The one other exception is a run of a job barred from committing in the
-    # repository that committed anyway: that run is stopped as a violation before the check
-    # is reached, so it leaves no blind-spot line. The signal is a warning line on the
+    # repository. The other exceptions are runs whose job is closed or sent to a retry before
+    # the check is reached, so they leave no blind-spot line: a run stopped at its spend or
+    # time limit, a run whose prompt the model refused as too long, and a run of a job barred
+    # from committing in the repository that committed anyway. The signal is a warning line on the
     # diagnostic stream only: it changes neither the job's outcome nor any rate-limit record.
     # A run against a foreign provider endpoint is exempt, since such an endpoint never emits
     # these frames in the first place.
 
     # silence must not read as "all clear": the provider emits a rate-limit frame in every run,
     # so a run that did not stall, a failed one included, carrying none means the signal the guard depends on
-    # has degraded. A run stopped for a commit it was barred from never reaches this check.
+    # has degraded. A run stopped at a limit, refused over its prompt or stopped for a barred commit never gets here.
     # A provider-bound run is exempt — a foreign endpoint sends no such frames, so silence there
     # is expected, not a blind spot.
     _warn_rate_limit_blind_spot(expert_name, jdir, returncode, seen_frames = seen_frames, provider = provider)
@@ -5739,8 +6247,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
     # a clean exit still needs a usable response.json before this job can reach DONE
     if returncode == 0:
-      # a run that exited cleanly proves the provider and the network work again, so the next outage is a first one
-      _end_pause_streak(repo)
+      # a run that exited cleanly proves its provider works again, so its stop ends and its next outage is a first
+      served_by = provider[ProviderKey.NAME] if provider else CLAUDE_PROVIDER
+      provider_holds.settle(repo, served_by)
+      _close_side_failure(repo, f"{_PROVIDER_FAULT_CAUSE}/{served_by}")
 
       # a clean exit without a usable response.json — missing, or written but violating the
       # envelope — is salvaged from the final assistant text frame of the transcript, so a run
@@ -5855,33 +6365,28 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # Domain(runtime.providers):
     # # Provider refusal
     # A provider that refuses a session's requests with a rate-limit status (HTTP 429), an exhausted balance
-    # included, refuses them for every job alike, so the refusal belongs to the provider and not to the job.
-    # The refused job waits in the queue with its attempt unspent. This runtime alone halts for thirty
-    # minutes, and every other runtime on the host keeps working. When the halt ends by itself, one job
-    # tries again, and a provider that still refuses halts the runtime anew. A halt already standing keeps
-    # its own reason. A run that exited cleanly after retrying through refusals succeeded and is closed as
-    # usual. A run of the operator's own subscription is governed by the subscription's rate-limit window
-    # instead.
+    # included, refuses them for every job alike, so the refusal belongs to the provider and not to the job. The
+    # refused job waits in the queue with its attempt unspent, and the provider's jobs wait thirty minutes, while the
+    # jobs of every other provider go on. When the term ends, one job tries again, and a provider that still refuses
+    # is held anew. A run that exited cleanly after retrying through refusals succeeded and is closed as usual. A run
+    # of the operator's own subscription is governed by the subscription's rate-limit window instead.
 
-    # a provider that refused requests would refuse every job: the job goes back to the queue and the runtime
-    # waits, instead of the job burning its retries
+    # a provider that refused requests would refuse every job of its own: the job goes back to the queue and the
+    # provider is held, instead of the job burning its retries
     _requeue_on_provider_refusal(repo, expert_name, jdir, provider, returncode, stdout, attempts)
 
     # Domain(runtime.job-execution):
     # # Transient outage pause
-    # A run that failed because the network or the provider's servers were down, or because the provider
-    # throttled it without announcing a window, would fail the same way for every job until the outage passes.
-    # Such a failure belongs to the outage and not to the job: the job waits in the queue with its attempt
-    # unspent and no transient-failure retry spent, and this runtime halts. The first such halt in a row lasts
-    # five minutes and a repeated one thirty, so a short blip costs little and a long outage is not probed every
-    # few minutes. The halt lifts by itself when its term ends. The streak ends with the first run that exits
-    # cleanly. The cause is read from the last retry the session reported before it gave up;
-    # a failure of the account, the credentials or the request is not cured by waiting and spends an attempt as
-    # usual, and so does a failure whose cause cannot be read. A halt already standing keeps its own reason and
-    # does not lengthen the streak. A throttle announced with its own window is governed by that window instead.
+    # A run that failed because the network or the provider's servers were down, or because the provider throttled it
+    # without announcing a window, would fail the same way for every job of that provider until the outage passes.
+    # Such a failure belongs to the outage and not to the job: the job waits in the queue with its attempt unspent
+    # and no transient-failure retry spent, and the provider's jobs wait for a term. The cause is read from the last
+    # retry the session reported before it gave up; a failure of the account, the credentials or the request is not
+    # cured by waiting and spends an attempt as usual, and so does a failure whose cause cannot be read. A throttle
+    # announced with its own window is governed by that window instead.
 
-    # an outage would fail every job alike: the job goes back to the queue and the runtime waits
-    _pause_on_transient_outage(repo, expert_name, jdir, returncode, stdout, attempts)
+    # an outage would fail every job of the provider alike: the job goes back to the queue and the provider is held
+    _pause_on_transient_outage(repo, expert_name, jdir, provider, returncode, stdout, attempts)
 
     # a non-zero exit is a transient failure of this attempt
     _write_error(jdir, JobErrorCategory.TRANSIENT, f"exit={returncode} stderr={stderr[-500:]}")
@@ -5924,19 +6429,19 @@ def _count_provider_refusals(stdout: str) -> int:
 def _requeue_on_provider_refusal(repo: Path, expert_name: str, jdir: Path, provider: dict | None,
                                  returncode: int, stdout: str, attempts: int) -> None:
   """
-  Put a job whose provider refused its requests back in the queue and halt this runtime for half an hour.
+  Put a job whose provider refused its requests back in the queue and hold that provider for half an hour.
 
   Does nothing for a run with no provider, a clean exit, or a stream with no refused request.
 
-  The halt carries reason `rate_limit` and a reopening time half an hour ahead; the daemon lifts it by itself once
-  that time passes. A halt already standing keeps its own reason. The host-wide rate-limit flag is not written.
+  Only that provider's jobs wait, and the hold ends by itself. The daemon is not halted and the host-wide rate-limit
+  flag is not written.
 
   Notes:
     - Removes the claim markers and restores the attempt counter in the job bundle; the transcript is already kept.
-    - Writes the daemon halt block, writes a line on stderr and opens an incident, unless a halt already stands.
+    - Writes the hold to the runtime state, writes a line on stderr and opens an incident.
 
   Args:
-    repo: Repository root whose daemon is halted.
+    repo: Repository root whose provider is held.
     expert_name: Name of the expert whose run was refused.
     jdir: Job bundle directory.
     provider: The resolved provider block the run was bound to, or None for a subscription run.
@@ -5945,37 +6450,16 @@ def _requeue_on_provider_refusal(repo: Path, expert_name: str, jdir: Path, provi
     attempts: The attempt counter as it stood before the run was claimed.
 
   Raises:
-    _ProviderRefusedError: When the provider refused the run's requests and the job is back in the queue.
+    _ProviderHeldError: When the provider refused the run's requests and the job is back in the queue.
   """
   # guard: only a failed run of a provider-bound job whose stream shows refused requests is a refusal
   if not provider or returncode == 0 or _count_provider_refusals(stdout) == 0:
     return
-  provider_name = provider[ProviderKey.NAME]
 
-  # the claim is undone, so the job is queued as it was
+  # the claim is undone, so the job is queued as it was, and the provider is left alone for a while
   _undo_claim(jdir, attempts)
-
-  # a standing halt keeps its own reason; otherwise the rate-limit halt is written and announced
-  if runtime_state.get_halted(repo) is None:
-    resets = time.time() + _PROVIDER_REFUSAL_RETRY_SEC
-    runtime_state.set_halted(repo, {
-      HaltKey.HALTED_SINCE: time.time(),
-      HaltKey.TRIGGERED_BY: PUMP_ROUTINE,
-      HaltKey.REASON: HaltReason.RATE_LIMIT,
-      HaltKey.RESETS_AT: resets,
-      IncidentKey.EXPERT: expert_name,
-      IncidentKey.JOB_ID: jdir.name,
-    })
-    reopens = datetime.fromtimestamp(resets, tz = UTC).strftime("%Y-%m-%d %H:%M UTC")
-
-    # the loud line and the incident: the halt lifts by itself, but the operator must see why
-    sys.stderr.write(
-      f"DAEMON HALTED (provider refused): expert {expert_name} job {jdir.name} — "
-      f"provider {provider_name} refused requests (429); next try at {reopens}\n")
-    record_halt(repo, reason = HaltReason.RATE_LIMIT, triggered_by = PUMP_ROUTINE,
-                detail = f"provider {provider_name} refused requests (429); next try at {reopens}",
-                expert = expert_name, job_id = jdir.name)
-  raise _ProviderRefusedError(expert_name, jdir.name)
+  provider_holds.hold_refused(repo, provider[ProviderKey.NAME], expert = expert_name, job_id = jdir.name)
+  raise _ProviderHeldError(expert_name, jdir.name)
 
 
 def _undo_claim(jdir: Path, attempts: int) -> None:
@@ -5999,13 +6483,23 @@ def _find_outage(stdout: str, *, repo: Path) -> str | None:
   """
   Name the outage a run's last request retry reports, when a pause can cure it.
 
+  Notes:
+    - On a throttle, reads the project's settings, its `state.json` and the shared rate-limit records; writes to the
+      error ledger of `repo` when a failure of that read appears or clears, and to stderr when the guard settings are
+      unusable.
+
   Args:
     stdout: The run's captured stream-json output; lines that are not JSON objects are skipped.
-    repo: Repository root whose error ledger receives the failures met while reading the rate-limit flag.
+    repo: Repository root whose guard settings and last release decide whether the throttle is already waited for,
+      and whose error ledger receives the failures met while reading the rate-limit records.
 
   Returns:
     A short cause such as `no response` or `status 503`, or None when the stream has no retry frame, its last retry
-    frame names a cause no pause cures, or it reports a throttle while an announced rate-limit window is live.
+    frame names a cause no pause cures, or it reports a throttle while a record of the Claude subscription holds the
+    repository.
+
+  Raises:
+    OSError: If the run reports a throttle and the project's settings or `state.json` exist and cannot be read.
   """
   last: dict | None = None
 
@@ -6036,87 +6530,53 @@ def _find_outage(stdout: str, *, repo: Path) -> str | None:
   if status != _PROVIDER_REFUSAL_STATUS:
     return None
 
-  # a throttle with an announced window waits for that window; only an unannounced one is an outage
-  return None if rate_limit_flag.read_live_records(repo = repo) else f"status {status}"
+  # a throttle with an announced window waits for that window; only an unannounced one is an outage. Guard settings
+  # that broke while the job ran announce nothing: the job keeps its attempt, and the next tick names the fault
+  try:
+    announced = bool(rate_limit_flag.read_live_records(repo = repo))
+  except (ValueError, TypeError, OverflowError) as error:
+    sys.stderr.write(
+      f"rate-limit guard: {RateLimitGuardKey.STOP_AT_PERCENT} or its settings are unusable: {error}\n")
+    announced = False
+  return None if announced else f"status {status}"
 
 
-def _pause_on_transient_outage(repo: Path, expert_name: str, jdir: Path, returncode: int, stdout: str,
-                               attempts: int) -> None:
+def _pause_on_transient_outage(repo: Path, expert_name: str, jdir: Path, provider: dict | None, returncode: int,
+                               stdout: str, attempts: int) -> None:
   """
-  Put a job whose run failed on an outage back in the queue and halt this runtime for a term.
+  Put a job whose run failed on an outage back in the queue and hold its provider for a term.
 
-  Does nothing for a clean exit or a run whose failure no pause cures. The halt carries reason `rate_limit` and a
-  reopening time five minutes ahead for the first such halt in a row, thirty minutes ahead for a repeated one; the
-  daemon lifts it by itself once that time passes. A halt already standing keeps its own reason and leaves the streak
-  as it was. The host-wide rate-limit flag is not written.
+  Does nothing for a clean exit or a run whose failure no pause cures. The first outage in a row holds the provider
+  for five minutes, a repeated one for thirty. The daemon is not halted and the host-wide rate-limit flag is not
+  written.
 
   Notes:
     - Writes the transcript, removes the claim markers and restores the attempt counter in the job bundle.
-    - Writes the daemon halt block and the streak count, writes a line on stderr and opens an incident, unless a halt
-      already stands.
+    - Writes the hold and its streak count to the runtime state, writes a line on stderr and opens an incident.
 
   Args:
-    repo: Repository root whose daemon is halted.
+    repo: Repository root whose provider is held.
     expert_name: Name of the expert whose run failed.
     jdir: Job bundle directory.
+    provider: The resolved provider block the run was bound to, or None for a subscription run.
     returncode: The run's exit code.
     stdout: The run's captured stream-json output.
     attempts: The attempt counter as it stood before the run was claimed.
 
   Raises:
-    _TransientPauseError: When the run failed on an outage and the job is back in the queue.
+    _ProviderHeldError: When the run failed on an outage and the job is back in the queue.
   """
-  # guard: only a failed run whose last retry names a curable outage pauses the runtime
+  # guard: only a failed run whose last retry names a curable outage holds the provider
   cause = _find_outage(stdout, repo = repo) if returncode != 0 else None
   if cause is None:
     return
 
-  # the transcript is kept and the claim is undone, so the job is queued as it was
+  # the transcript is kept and the claim is undone, so the job is queued as it was, and the provider is left alone
   _persist_transcript(jdir, stdout)
   _undo_claim(jdir, attempts)
-
-  # a standing halt keeps its own reason and the streak stays; otherwise the term grows with the streak
-  if runtime_state.get_halted(repo) is None:
-    streak = int(runtime_state.load(repo).get(StateKey.TRANSIENT_PAUSE_STREAK) or 0) + 1
-    term = _TRANSIENT_PAUSE_FIRST_SEC if streak == 1 else _TRANSIENT_PAUSE_REPEAT_SEC
-    resets = time.time() + term
-    runtime_state.update(repo, lambda state: state.__setitem__(StateKey.TRANSIENT_PAUSE_STREAK, streak))
-    runtime_state.set_halted(repo, {
-      HaltKey.HALTED_SINCE: time.time(),
-      HaltKey.TRIGGERED_BY: PUMP_ROUTINE,
-      HaltKey.REASON: HaltReason.RATE_LIMIT,
-      HaltKey.RESETS_AT: resets,
-      IncidentKey.EXPERT: expert_name,
-      IncidentKey.JOB_ID: jdir.name,
-    })
-    reopens = datetime.fromtimestamp(resets, tz = UTC).strftime("%Y-%m-%d %H:%M UTC")
-
-    # the loud line and the incident: the halt lifts by itself, but the operator must see why
-    sys.stderr.write(
-      f"DAEMON HALTED (transient outage): expert {expert_name} job {jdir.name} — "
-      f"transient outage ({cause}); next try at {reopens}\n")
-    record_halt(repo, reason = HaltReason.RATE_LIMIT, triggered_by = PUMP_ROUTINE,
-                detail = f"transient outage ({cause}); next try at {reopens}",
-                expert = expert_name, job_id = jdir.name)
-  raise _TransientPauseError(expert_name, jdir.name)
-
-
-def _end_pause_streak(repo: Path) -> None:
-  """
-  End the run of outage halts once a run exited cleanly, so the next outage halts for the short term again.
-
-  Notes:
-    - Removes the streak count from the runtime state when it is there; writes nothing otherwise.
-
-  Args:
-    repo: Repository root whose runtime state holds the streak.
-  """
-  # guard: no streak is recorded, so nothing is written
-  if StateKey.TRANSIENT_PAUSE_STREAK not in runtime_state.load(repo):
-    return
-
-  # the streak goes in one state write
-  runtime_state.update(repo, lambda state: state.pop(StateKey.TRANSIENT_PAUSE_STREAK, None))
+  provider_holds.hold_outage(repo, provider[ProviderKey.NAME] if provider else CLAUDE_PROVIDER, detail = cause,
+                             expert = expert_name, job_id = jdir.name)
+  raise _ProviderHeldError(expert_name, jdir.name)
 
 
 def _find_budget_stop(stdout: str) -> dict | None:
@@ -6141,6 +6601,30 @@ def _find_budget_stop(stdout: str) -> dict | None:
         and frame.get(SessionResultFrame.SUBTYPE) == SessionResultFrame.ERROR_MAX_BUDGET_USD):
       return frame
   return None
+
+
+def _is_prompt_refused(stdout: str) -> bool:
+  """
+  Tell whether a session ended because the model refused its prompt as too long.
+
+  Args:
+    stdout: The run's captured stream-json output.
+
+  Returns:
+    True when the last result frame of the stream reports a prompt that is too long.
+  """
+  # only the last result frame tells how the session ended
+  last = next(( line for line in reversed((stdout or "").splitlines()) if _is_result_frame(line) ), None)
+
+  # guard: a session that closed no turn, or closed the last one well, was not refused
+  if last is None or not (frame := json.loads(last)).get(SessionResultFrame.IS_ERROR):
+    return False
+
+  # Claude Code names the refusal by a token; a frame without one, as after a failed compaction, tells it only by
+  # the opening of its text
+  if (token := frame.get(SessionResultFrame.API_ERROR)) is not None:
+    return token in SessionResultFrame.PROMPT_REFUSALS
+  return str(frame.get(SessionResultFrame.RESULT) or "").startswith(SessionResultFrame.PROMPT_REFUSAL_TEXT)
 
 
 def _record_budget_stop(jdir: Path, max_budget_usd: float | None, stdout: str) -> bool:
@@ -6180,14 +6664,18 @@ def _record_budget_stop(jdir: Path, max_budget_usd: float | None, stdout: str) -
 
 
 def _record_unfinished_session(jdir: Path, stdout: str, *, stalled: bool, timed_out: bool,
-                               max_budget_usd: float | None, limit_sec: int, stall_detail: str) -> bool:
+                               max_budget_usd: float | None, limit_sec: int, stall_detail: str,
+                               prompt_account: str) -> bool:
   """
-  Record a job whose session did not finish: stopped at its spend limit, stalled, or run past its time limit.
+  Record a job whose session did not finish: stopped at a limit, refused over the prompt's length, or stalled.
 
-  A spend-limit stop and a time-limit stop each spend a retry budget of their own; a stall is a transient error.
+  A spend-limit stop and a time-limit stop each spend a retry budget of their own; a stall is a transient error. A
+  session whose prompt the model refused as too long closes the job as a logical error, with no retry.
 
   Notes:
-    - Writes the error into the job bundle, and for a stop at a limit the transcript and that limit's stop counter.
+    - Writes the error into the job bundle, for a stop at a limit also the transcript and that limit's stop
+      counter, and for a refused prompt also the transcript.
+    - Records the job's error incident.
 
   Args:
     jdir: Job bundle directory.
@@ -6197,12 +6685,22 @@ def _record_unfinished_session(jdir: Path, stdout: str, *, stalled: bool, timed_
     max_budget_usd: The spend limit the session ran under, or None when none is known.
     limit_sec: The time limit the session ran under, in seconds.
     stall_detail: The error message of a job whose every re-spawn stalled.
+    prompt_account: The description of the first message's size, for a session refused over its length.
 
   Returns:
     True when the session did not finish and its error was recorded, False for a session that finished.
   """
   # a stop at the spend limit is judged first, so a stall never hides it
   if _record_budget_stop(jdir, max_budget_usd, stdout):
+    return True
+
+  # the same input would make the same prompt, so a refused one closes the job for good; an answer finished before
+  # the refusal stands
+  if _is_prompt_refused(stdout) and not _has_finished_response(jdir):
+    _persist_transcript(jdir, stdout)
+    _write_error(jdir, JobErrorCategory.LOGICAL, _REFUSED_PROMPT_FAULT.format(
+      reason = SessionResultFrame.PROMPT_TOO_LONG, account = prompt_account,
+    ))
     return True
 
   # guard: a session that finished on its own is not recorded here
@@ -6255,13 +6753,15 @@ def _is_result_frame(line: str) -> bool:
 
 def _spawn_within_deadline(argv: list[str],
                            *,
+                           prompt: str,
                            env: dict,
                            cwd: Path,
                            idle_timeout_sec: float,
                            deadline: float,
                            finished: Callable[[], bool] | None = None,
                            launch_window_sec: float | None = None,
-                           launch_held: Callable[[], str | None] | None = None) -> tuple[int, str, str, bool, bool]:
+                           launch_held: Callable[[], str | None] | None = None,
+                           on_line: Callable[[str], None] | None = None) -> tuple[int, str, str, bool, bool]:
   """
   Run one spawn under the idle watchdog and its deadline, reporting a kill at the deadline as a result.
 
@@ -6270,6 +6770,7 @@ def _spawn_within_deadline(argv: list[str],
 
   Args:
     argv: Full command line for the `claude -p` spawn.
+    prompt: The session's first message, given to the process on standard input.
     env: Environment variables passed to the spawned process.
     cwd: Working directory the spawn runs inside.
     idle_timeout_sec: Seconds of stdout silence tolerated before the spawn is treated as stalled.
@@ -6279,6 +6780,7 @@ def _spawn_within_deadline(argv: list[str],
       None for no launch check.
     launch_held: Probe asked once when that window passes in silence, or None for none; an account it returns kills
       the spawn and ends the run as held, None leaves the spawn running.
+    on_line: Called with each stdout line of the spawn as it arrives, or None.
 
   Returns:
     Tuple of the exit code (-1 for a spawn killed at its deadline, 0 for one killed there with its answer finished),
@@ -6296,8 +6798,10 @@ def _spawn_within_deadline(argv: list[str],
   # the session runs under the idle watchdog until it ends, stalls or reaches the deadline
   try:
     returncode, stdout, stderr, stalled = _spawn_with_idle_watchdog(
-      argv, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline, finished = finished,
+      argv, prompt = prompt, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline,
+      finished = finished,
       launch_window_sec = launch_window_sec, launch_held = launch_held,
+      **({} if on_line is None else { "on_line": on_line }),
     )
   # a session past its limit was killed; its output so far is the run's output, and an answer it had already
   # finished stands as a clean exit
@@ -6310,8 +6814,9 @@ def _spawn_within_deadline(argv: list[str],
   return returncode, stdout, stderr, stalled, False
 
 
-def _run_session(repo: Path, expert_name: str, jdir: Path, argv: list[str], *, env: dict, cwd: Path,
-                 idle_timeout_sec: float, deadline: float, attempts: int) -> tuple[int, str, str, bool, bool]:
+def _run_session(repo: Path, expert_name: str, jdir: Path, argv: list[str], *, prompt: str, env: dict,
+                 cwd: Path, idle_timeout_sec: float, deadline: float,
+                 attempts: int, on_line: Callable[[str], None] | None = None) -> tuple[int, str, str, bool, bool]:
   """
   Run one session of a claimed job, reporting a launch the host holds as a fault of the environment.
 
@@ -6328,11 +6833,13 @@ def _run_session(repo: Path, expert_name: str, jdir: Path, argv: list[str], *, e
     expert_name: Name of the expert the job runs for.
     jdir: Job directory of the claimed job.
     argv: Full command line for the `claude -p` spawn.
+    prompt: The session's first message, given to the process on standard input.
     env: Environment variables passed to the spawned process.
     cwd: Working directory the spawn runs inside.
     idle_timeout_sec: Seconds of stdout silence tolerated before the spawn is treated as stalled.
     deadline: The `time.monotonic()` moment past which the spawn is killed.
     attempts: The job's attempt count before this claim.
+    on_line: Called with each stdout line of the session as it arrives, or None.
 
   Returns:
     The run as the deadline-bounded spawn reports it: exit code, stdout, stderr, whether it stalled, and whether it
@@ -6360,10 +6867,10 @@ def _run_session(repo: Path, expert_name: str, jdir: Path, argv: list[str], *, e
   # the session runs under the launch probe, the idle watchdog and the job's one deadline
   try:
     run = _spawn_within_deadline(
-      argv, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline,
+      argv, prompt = prompt, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline,
       finished = lambda: _has_finished_response(jdir), launch_window_sec = _LAUNCH_WINDOW_SEC,
       # waiver: environment-variable name, not a domain key
-      launch_held = functools.partial(_find_launch_quarantine, argv[0], env.get("PATH")),
+      launch_held = functools.partial(_find_launch_quarantine, argv[0], env.get("PATH")), on_line = on_line,
     )
   except _SessionLaunchHeldError as error:
     # the host holds every new session of this binary, so the fault is the host's and would fail every job the
@@ -6485,11 +6992,11 @@ def _report_side_failure(repo: Path, cause: str, detail: str) -> None:
 
   Notes:
     - Appends an opened `daemon_error` event of severity `warn` to the checkout's error ledger; repeated failures
-      of one step fold into one incident.
+      of one step, for a step kept per provider of one provider, fold into one incident.
 
   Args:
     repo: Repository root whose error ledger receives the incident.
-    cause: The step's stable cause.
+    cause: The step's stable cause, followed by `/` and the provider's name for a step kept per provider.
     detail: What failed this time.
   """
 
@@ -6499,12 +7006,15 @@ def _report_side_failure(repo: Path, cause: str, detail: str) -> None:
   # transcript, its temporary directory, the uncommitted work of a stopped session, the rate-limit record and
   # the cleaned local settings. When one of these steps fails, the job itself goes on, so the failure is a
   # warning rather than a job error. Each step has one incident per checkout, and repeated failures of the
-  # step fold into it. The incident closes the next time the same step succeeds.
+  # step fold into it. The incident closes the next time the same step succeeds. What concerns one provider, its
+  # uncounted spend or settings that let nobody judge it, has an incident per provider, so one provider's success
+  # never closes another's failure.
 
   # the incident is keyed on the checkout and the step, so repeated failures fold into one
+  # a step kept per provider carries its name after the cause, which stays the same for all of them
   error_ledger.record(repo, {
     IncidentKey.INCIDENT: _SIDE_INCIDENT.format(repo.name, cause), IncidentKey.PHASE: IncidentPhase.OPENED,
-    IncidentKey.KIND: IncidentKind.DAEMON_ERROR, IncidentKey.CAUSE: cause,
+    IncidentKey.KIND: IncidentKind.DAEMON_ERROR, IncidentKey.CAUSE: cause.partition("/")[0],
     IncidentKey.SEVERITY: IncidentSeverity.WARN, IncidentKey.ACTOR: IncidentActor.PUMP, IncidentKey.DETAIL: detail,
   })
 
@@ -6518,7 +7028,7 @@ def _close_side_failure(repo: Path, cause: str) -> None:
 
   Args:
     repo: Repository root whose error ledger holds the incident.
-    cause: The step's stable cause.
+    cause: The step's stable cause, followed by `/` and the provider's name for a step kept per provider.
   """
   error_ledger.resolve_if_open(repo, _SIDE_INCIDENT.format(repo.name, cause),
                                resolution = IncidentResolution.AUTO_RECOVERED)
@@ -6619,13 +7129,15 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
 
 def _spawn_with_idle_watchdog(argv: list[str],
                               *,
+                              prompt: str,
                               env: dict,
                               cwd: Path,
                               idle_timeout_sec: float,
                               deadline: float | None = None,
                               finished: Callable[[], bool] | None = None,
                               launch_window_sec: float | None = None,
-                              launch_held: Callable[[], str | None] | None = None) -> tuple[int, str, str, bool]:
+                              launch_held: Callable[[], str | None] | None = None,
+                              on_line: Callable[[str], None] | None = None) -> tuple[int, str, str, bool]:
   """
   Run a `claude -p` spawn under an idle-stdout watchdog and an optional deadline.
 
@@ -6639,6 +7151,7 @@ def _spawn_with_idle_watchdog(argv: list[str],
 
   Args:
     argv: Full command line for the `claude -p` spawn.
+    prompt: The session's first message, given to the process on standard input.
     env: Environment variables passed to the spawned process.
     cwd: Working directory the spawn runs inside.
     idle_timeout_sec: Seconds of stdout silence tolerated before the spawn is treated as stalled.
@@ -6649,12 +7162,14 @@ def _spawn_with_idle_watchdog(argv: list[str],
       None for no launch check.
     launch_held: Probe asked once when the launch window passes with no stdout line, or None for none; an account it
       returns kills the spawn's process group and ends the run as held, None leaves the spawn running.
+    on_line: Called with each stdout line of the spawn as it arrives, or None.
 
   Returns:
     Tuple of the process exit code (0 for a session ended at a result frame whose answer was finished), captured
     stdout, captured stderr, and whether the spawn was killed for going idle on stdout past `idle_timeout_sec`.
 
   Raises:
+    OSError: When the spawn cannot be started, including when its first message cannot be written for it.
     _SessionTimeLimitError: When the spawn is still running at `deadline`; its process group has been killed.
     _SessionLaunchHeldError: When the launch probe found the spawn's launch held; its process group has been killed.
   """
@@ -6668,17 +7183,27 @@ def _spawn_with_idle_watchdog(argv: list[str],
   # included, instead of waiting for it to exit, and the run counts as a clean finish. A turn that
   # ends without a finished answer is not an end of the work: the session is left to run on.
 
+  # Decision: the message is a file the process reads as its standard input, not a pipe the pump writes into — a
+  # pipe blocks its writer when the process does not read, and breaks when the process exits first.
+
   # start_new_session gives the spawn its own process group, so a stall can be torn down
   # with os.killpg without signalling the pump itself.
-  # waiver: the process must outlive this call's local scope while its pipes are polled
-  # from reader threads below — a `with` block would tie its lifetime to this statement
-  proc = subprocess.Popen(  # pylint: disable=consider-using-with
-    argv, env = env, cwd = str(cwd),
-    stdout = subprocess.PIPE, stderr = subprocess.PIPE,
-    text = True, start_new_session = True, encoding = "utf-8",
-    # waiver: stdlib decode-error mode, not a domain constant
-    errors = "replace",
-  )
+  # the message is written whole and rewound, and the process keeps its own handle on it past this block
+  with tempfile.TemporaryFile() as message:
+    # waiver: stdlib encode-error mode, not a domain constant
+    message.write(prompt.encode("utf-8", "replace"))
+    message.seek(0)
+
+    # the session starts with the message as its standard input
+    # waiver: the process must outlive this call's local scope while its pipes are polled
+    # from reader threads below — a `with` block would tie its lifetime to this statement
+    proc = subprocess.Popen(  # pylint: disable=consider-using-with
+      argv, env = env, cwd = str(cwd),
+      stdin = message, stdout = subprocess.PIPE, stderr = subprocess.PIPE,
+      text = True, start_new_session = True, encoding = "utf-8",
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+    )
   line_q: queue.Queue = queue.Queue()
 
   # both pipes are drained on daemon threads so a full OS buffer can never deadlock the
@@ -6747,6 +7272,8 @@ def _spawn_with_idle_watchdog(argv: list[str],
       # waiver: see the "out"/"err" waiver above the enclosing while-loop
       if tag == "out":
         out_parts.append(line)
+        if on_line is not None:
+          on_line(line)
         last_out = time.monotonic()
         # a spawn that printed has launched, so the launch window no longer bounds the poll
         launch_by = None
@@ -7432,6 +7959,7 @@ def _record_job_error(jdir: Path, category: str, message: str, *, severity: str)
     IncidentKey.INCIDENT: f"job:{jdir.parent.name}/{jdir.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.JOB_ERROR, IncidentKey.CAUSE: category, IncidentKey.SEVERITY: severity,
     IncidentKey.ACTOR: IncidentActor.PUMP,
-    IncidentKey.EXPERT: jdir.parent.name, IncidentKey.JOB_ID: jdir.name, IncidentKey.DETAIL: message[:200],
+    IncidentKey.EXPERT: jdir.parent.name, IncidentKey.JOB_ID: jdir.name,
+    IncidentKey.DETAIL: message[:_INCIDENT_DETAIL_CHARS],
     IncidentKey.REFS: { "jdir": str(jdir), "response": str(jdir / JobFile.RESPONSE) },
   })

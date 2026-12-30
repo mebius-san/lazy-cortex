@@ -6,7 +6,7 @@ user-invocable: true
 ---
 # Audit lazycortex-html
 
-Read-only health check of the thirteen invariants the markup surface promises. A check shared with the other language plugins carries the number it has in all of them, so the numbers have gaps. Each check is one call of `bin/html_audit_checks.py`, which prints a `{severity, message}` payload; the skill gathers the payloads into one report. Nothing is changed. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
+Read-only health check of the fourteen invariants the markup surface promises. A check shared with the other language plugins carries the number it has in all of them, so the numbers have gaps. Each check is one call of `bin/html_audit_checks.py`, which prints a `{severity, message}` payload; the skill gathers the payloads into one report. Nothing is changed. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
 
 The run follows the shared audit shape of the core plugin's `references/lazy-core.audit-contract.md` — the severity vocabulary (`PASS`, `INFO`, `WARN`, `FAIL`), the finding shape and the read-only boundary come from there.
 
@@ -14,7 +14,7 @@ A check that reports `FAIL` is a finding, and its exit code stays 0. A file a ch
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 13 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 14 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rule mirror integrity`
@@ -30,6 +30,7 @@ This skill has 13 ordered steps, one per check. The executing agent MUST NOT ski
    - `Check 21 — Seeded checker settings present`
    - `Check 22 — Per-user command wrappers`
    - `Check 23 — Checker settings valid`
+   - `Check 24 — Overlay links`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured a severity for it".
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
@@ -164,6 +165,16 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_check
 
 Outcome: `PASS` / `FAIL` (`chk-html` exits 2 on every run until it is repaired: a key holds a value the checker refuses, and the message names it → correct that key in `project.toml` by hand; `project.toml` cannot be read as TOML → fix the file by hand).
 
+## Check 24: Overlay links
+
+Verify every `<!-- overrides: <heading> -->` marker in the overlays under `<consumer>/docs/guidelines/html/` names exactly one heading of the canon file the overlay refines, so a job receives the project's text together with the canon text it changes. The check asks the core plugin's `guidelines-overlay-check` verb; the marker is defined in `lazycortex-core:lazy-core.guidelines-contract`.
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check24 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (no stale link) / `WARN` (a marker names a heading the canon lacks or repeats; the message names the overlay, its section, the named text and the canon → correct the marker in the overlay by hand, with the enclosing headings as `A > B` when the heading repeats; the verb could not read an overlay, a canon file or the plugin's manifest → fix the project's file by hand, or update or reinstall the lazycortex-html plugin; the core verb cannot be reached, refuses or is missing from an older core, with its reason in the message → install or enable the lazycortex-core plugin, then run `/lazy-html.install`).
+
 ## Report
 
 One line per check in the canonical list, with its severity, its message and the repair route that check's outcome names, in the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the table below. A missing line is a bug. The closing line is the contract's summary; its verdict is the highest severity present, with `INFO` counted as `PASS`.
@@ -182,6 +193,7 @@ Check 17 — Agent model tiers                 [<sev>] <message> | <route>
 Check 21 — Seeded checker settings present   [<sev>] <message> | <route>
 Check 22 — Per-user command wrappers         [<sev>] <message> | <route>
 Check 23 — Checker settings valid            [<sev>] <message> | <route>
+Check 24 — Overlay links                     [<sev>] <message> | <route>
 
 audit: <PASS|WARN|FAIL> (<n> findings)   pass=<n> info=<n> warn=<n> fail=<n>
 ```

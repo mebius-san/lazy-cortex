@@ -11,7 +11,7 @@ the pair its kind gives it — the same pair a fresh scaffold would have written
 The answer is composed from the plugin's own type resolvers, in the product scope the note's path
 falls under: a catalog root from the shipped `catalog` entry, a product from its settings record
 with the shipped `product` entry behind it, an asset's status note from the type it declares, and
-a typed document from its document type. A product's release plan declares nothing about itself, so
+a typed document from its document type, a part of a split document from the type of that document. A product's release plan declares nothing about itself, so
 it is known by its place alone. Anything else is declined.
 
 Any error, unreadable settings, or unrecognized shape returns `{}`. Never raises.
@@ -40,10 +40,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
 # waiver: these imports must follow the sys.path bootstrap above, so they cannot sit with
 # the stdlib block; pcf reads the resulting layout as code between imports
 import asset_types
+import doc_size
 import release_plan
 import resolve_product
 import spec_doc_types
-from spec_keys import ReleasePlanKey
+from spec_keys import AttachmentKey, ReleasePlanKey
 
 
 class Key:
@@ -153,6 +154,11 @@ def type_pair(root: Path, path: str, frontmatter: dict) -> tuple[str, str] | Non
   doc_type = frontmatter.get(Key.DOC_TYPE)
   if doc_type:
     return spec_doc_types.icon_color(root, doc_type, product_key)
+
+  # a part says only whose it is, so it looks like the document it belongs to
+  if frontmatter.get(AttachmentKey.OWNER_DOC):
+    whole_type = spec_doc_types.doc_type_of(doc_size.find_typed(root / path))
+    return spec_doc_types.icon_color(root, whole_type, product_key) if whole_type else None
 
   # the release plan is the operator's plain text and carries no key naming its kind, so only its place tells it
   # from any other file of that name

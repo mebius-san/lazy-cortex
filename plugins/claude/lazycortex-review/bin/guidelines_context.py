@@ -16,9 +16,8 @@ document, inside a product or not.
 
 The coordinator (`lazy-review.dispatch-reference.md` § 4) reaches this module through
 the `guidelines-context` CLI verb before every main or barrier (`validation` / `terminal`)
-writer dispatch — never before `doc_doctor`'s repair dispatch. The writer dispatch folds the
-repo-relative paths into the dispatch's `context` and lists the absolute ones in the payload's
-`guidelines`. The expert reads the real files; nothing is copied here.
+writer dispatch — never before `doc_doctor`'s repair dispatch. The writer dispatch lists every
+path in the payload's `guidelines`; core cuts the files into pieces when it queues the job.
 """
 from __future__ import annotations
 

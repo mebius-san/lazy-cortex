@@ -12,9 +12,19 @@
       "priority": 449
     },
     {
+      "when": { "frontmatter_has": "spec_owner_doc", "callback": "review-awaits-operator" },
+      "resolve": { "iconName": "{{frontmatter.iconize_icon}}", "iconColor": "#fdba74" },
+      "priority": 448
+    },
+    {
       "when": { "frontmatter.review_active": true, "callback": "review-in-process" },
       "resolve": { "iconName": "{{frontmatter.iconize_icon}}", "iconColor": "#93c5fd" },
       "priority": 350
+    },
+    {
+      "when": { "frontmatter_has": "spec_owner_doc", "callback": "review-in-process" },
+      "resolve": { "iconName": "{{frontmatter.iconize_icon}}", "iconColor": "#93c5fd" },
+      "priority": 349
     },
     {
       "when": { "frontmatter.review_result": "approved-with-concerns" },

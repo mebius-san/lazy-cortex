@@ -3,7 +3,7 @@ chapter_type: block
 summary: "The path-scoped rules and canon guidelines that constrain how Claude writes JavaScript - style, documentation blocks, comments, tests and the check pipeline."
 diagram_spec:
   anchor: "How the pieces connect"
-  request: "Flow showing the four path-scoped rules (style, docblocks, tests, failing-tests) each loading when a matching file is touched, pointing to the five canon guidelines they summarise (coding, documenting, comment, testing, checking) via the guidelines index, with the project overlay in docs/guidelines/js read after the canon and winning on conflict."
+  request: "Flow showing the four path-scoped rules (style, docblocks, tests, failing-tests) each loading when a matching file is touched. Rules link directly to canon files, never through the guidelines index: style to the coding, comment, testing and checking canon; docblocks to the documenting and comment canon; tests to the testing canon; failing-tests to no canon file. The guidelines index stands apart from the rules and lists all five canon files. Project overlays in docs/guidelines/js are read after the canon and win on conflict, for the coding, documenting, testing and checking canon only; the comment canon has no overlay."
 source_skills:
   - lazy-js.checking-guidelines
   - lazy-js.coding-guidelines
@@ -15,13 +15,14 @@ source_skills:
   - lazy-js.style
   - lazy-js.testing-guidelines
   - lazy-js.tests
-last_regen: 2026-12-25
-source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
-surface_sha: 892819992799a997e211de7a76cf06d55b8a6c69efbd4a058d8f8186c70fa642
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: dccaa76d5a3476ff264e2c732a2bfdc240d95fc2899a30afcc64c238aaaceb1c
+code_sha: 24b5710c25ab745603fabc07c8212ffc59795ea4b4aa7fdaa235dc37c59c8704
 ---
 # Discipline: how Claude writes JavaScript in your project
 
-Plain JavaScript with no build step has nothing between the editor and the browser to enforce a style. This block is what fills that gap on the writing side. Four short rules load into Claude's context the moment it touches a matching file, and five longer guideline files hold the full canon those rules summarise. The result is that Claude writes JavaScript in one consistent style, documents it the same way every time, writes tests in one shape, and runs the same checks in the same order, without you restating any of it per session.
+Plain JavaScript with no build step has nothing between the editor and the browser to enforce a style. This block is what fills that gap on the writing side. Four short rules load into Claude's context the moment it touches a matching file, and five longer guideline files hold the full canon behind them. The result is that Claude writes JavaScript in one consistent style, documents it the same way every time, writes tests in one shape, and runs the same checks in the same order, without you restating any of it per session.
 
 ## What's in this block
 
@@ -43,11 +44,11 @@ Plain JavaScript with no build step has nothing between the editor and the brows
 
 **Checking canon (`lazy-js.checking-guidelines`).** The toolchain and the verification order: what `jscf`, `cmp`, `tsc` and `eslint` each check, how the guideline review phase works, what the checks leave out (including the spec catalog in the project root, while a `specs` directory deeper in the tree is still checked), how to profile a program with `prf-js`, how `cfg-js` manages `node_modules`, the `js.env_source` bootstrap, and the `js.check_cmd` / `js.test_cmd` project runners.
 
-**Guidelines index (`lazy-js.guidelines-index`).** The entry point to the five canon files. It tells Claude which file to read for which job (writing code, writing docblocks, writing comments, writing tests, running checks, reviewing style) and explains project overlays.
+**Guidelines index (`lazy-js.guidelines-index`).** The entry point to the five canon files. It tells Claude which file to read for which job (writing code, writing docblocks, writing comments, writing tests, running checks, reviewing style), where each file says who enforces its rules, and how project overlays work.
 
 ## How they work together
 
-The rules are short on purpose. They load on every matching file, so they carry only the points that get violated most, and each links to the canon file that holds the full text. When a rule and a canon file disagree, the canon wins. The writer agents (`lazy-js.docblock-writer`, `lazy-js.test-writer`) read the canon whole, which is why the rules tell Claude to dispatch them instead of writing from memory.
+The rules load on every matching file, while the canon files are read when the work calls for them. The style, documentation-block and test rules carry the critical reminders and link straight to the canon files that hold the full text. The failing-tests rule links to no canon file and states its policy itself. When the style reminders and the guides disagree, the guides win. The writer agents (`lazy-js.docblock-writer`, `lazy-js.test-writer`) read the canon whole, which is why the rules tell Claude to dispatch them instead of writing from memory.
 
 **The Verification Order.** The style rule sets the order Claude follows after changes, and the checking canon repeats it. The moment of the work decides the scope:
 
@@ -59,9 +60,9 @@ The rules are short on purpose. They load on every matching file, so they carry 
 
 If your repo declares `js.check_cmd` or `js.test_cmd` in `.claude/lazy.settings.json`, that command replaces `chk-js` / `tst-js` at every step; only the command differs, never the order. The `-q` flag is accepted and changes nothing.
 
-**Project overlays.** Your repo adds its own deltas under `docs/guidelines/js/`, one file per canon file it extends: `coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`. Claude reads the canon first and the overlay after it, and the overlay wins on conflict. Keep in the overlay only what is specific to your project (a deferred-import library list, an import alias, the test support modules that go with each kind of class), never a restatement of the canon. `/lazy-js.install` scaffolds the stubs.
+**Project overlays.** Your repo adds its own deltas under `docs/guidelines/js/`, one file per canon file it extends: `coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`. Claude reads the canon first and the overlay after it, and the overlay wins on conflict. The comment canon has no overlay file. Keep in the overlay only what is specific to your project (a deferred-import library list, an import alias, the test support modules that go with each kind of class), never a restatement of the canon. An overlay section may open with `<!-- when: … -->` to name the case it is needed in, and with `<!-- overrides: … -->` to name the canon heading it changes when its own heading differs. `/lazy-js.install` scaffolds the stubs.
 
-**Which one do I reach for?** You do not invoke these members directly. They are loaded by Claude when it touches a matching file. To change what Claude does, change the overlay for a project-specific rule; to see what a rule says, read the matching canon file named in the guidelines index.
+**Which one do I reach for?** You do not invoke these members directly. Claude loads the rules when it touches a matching file and reads the canon files as the work calls for them. To change what Claude does, change the overlay for a project-specific rule; to see what a rule says, read the matching canon file named in the guidelines index.
 
 ## Where this fits
 
@@ -72,57 +73,57 @@ The discipline is the writing-side half of the plugin. The `chk-js` and `tst-js`
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart LR
-  matchingFileTouched["Matching file is touched"]
-  styleRule["Rule: style"]
-  docblocksRule["Rule: docblocks"]
-  testsRule["Rule: tests"]
-  failingTestsRule["Rule: failing-tests"]
-  guidelinesIndex["Guidelines index"]
-  codingGuideline["Canon: coding"]
-  documentingGuideline["Canon: documenting"]
-  commentGuideline["Canon: comment"]
-  testingGuideline["Canon: testing"]
-  checkingGuideline["Canon: checking"]
-  jsOverlay["Project overlay: docs/guidelines/js"]
+  touchMatchingFile["Matching file is touched"]
+  styleRule["style rule"]
+  docblocksRule["docblocks rule"]
+  testsRule["tests rule"]
+  failingTestsRule["failing-tests rule"]
+  codingCanon["coding canon"]
+  commentCanon["comment canon"]
+  documentingCanon["documenting canon"]
+  testingCanon["testing canon"]
+  checkingCanon["checking canon"]
+  guidelinesIndex["guidelines index"]
+  projectOverlays["Project overlays in docs/guidelines/js"]
 
-  matchingFileTouched -->|loads on path match| styleRule
-  matchingFileTouched -->|loads on path match| docblocksRule
-  matchingFileTouched -->|loads on path match| testsRule
-  matchingFileTouched -->|loads on path match| failingTestsRule
+  touchMatchingFile -->|loads| styleRule
+  touchMatchingFile -->|loads| docblocksRule
+  touchMatchingFile -->|loads| testsRule
+  touchMatchingFile -->|loads| failingTestsRule
 
-  styleRule -->|points to| guidelinesIndex
-  docblocksRule -->|points to| guidelinesIndex
-  testsRule -->|points to| guidelinesIndex
-  failingTestsRule -->|points to| guidelinesIndex
+  styleRule -->|links to| codingCanon
+  styleRule -->|links to| commentCanon
+  styleRule -->|links to| testingCanon
+  styleRule -->|links to| checkingCanon
+  docblocksRule -->|links to| documentingCanon
+  docblocksRule -->|links to| commentCanon
+  testsRule -->|links to| testingCanon
 
-  guidelinesIndex -->|lists| codingGuideline
-  guidelinesIndex -->|lists| documentingGuideline
-  guidelinesIndex -->|lists| commentGuideline
-  guidelinesIndex -->|lists| testingGuideline
-  guidelinesIndex -->|lists| checkingGuideline
+  guidelinesIndex -->|lists| codingCanon
+  guidelinesIndex -->|lists| commentCanon
+  guidelinesIndex -->|lists| documentingCanon
+  guidelinesIndex -->|lists| testingCanon
+  guidelinesIndex -->|lists| checkingCanon
 
-  codingGuideline -->|read before, overlay wins on conflict| jsOverlay
-  documentingGuideline -->|read before, overlay wins on conflict| jsOverlay
-  commentGuideline -->|read before, overlay wins on conflict| jsOverlay
-  testingGuideline -->|read before, overlay wins on conflict| jsOverlay
-  checkingGuideline -->|read before, overlay wins on conflict| jsOverlay
+  codingCanon -->|read first, overlay wins| projectOverlays
+  documentingCanon -->|read first, overlay wins| projectOverlays
+  testingCanon -->|read first, overlay wins| projectOverlays
+  checkingCanon -->|read first, overlay wins| projectOverlays
 
   classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
-  classDef service fill:#1e4a5f,stroke:#4abce2,color:#fff
-  classDef sub fill:#2e2240,stroke:#7e63a8,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
-
-  class matchingFileTouched entry
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  class touchMatchingFile entry
+  class guidelinesIndex entry
   class styleRule action
   class docblocksRule action
   class testsRule action
   class failingTestsRule action
-  class guidelinesIndex service
-  class codingGuideline sub
-  class documentingGuideline sub
-  class commentGuideline sub
-  class testingGuideline sub
-  class checkingGuideline sub
-  class jsOverlay success
+  class codingCanon success
+  class commentCanon success
+  class documentingCanon success
+  class testingCanon success
+  class checkingCanon success
+  class projectOverlays guard
 ```

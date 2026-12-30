@@ -3,6 +3,7 @@ description: Comment canon for plain JavaScript projects that adopt these conven
 size-waiver: "read whole by whoever writes or reviews JavaScript comments — `lazy-js.code-reviewer` and every marker-writing agent need the purpose, marker, contract and Domain rules together"
 ---
 # Comment Standards
+<!-- when: unsure whether a question about comments belongs to this file or to the documentation-block canon -->
 
 The comment half of the documentation canon, whose documentation-block half is
 `lazy-js.documenting-guidelines.md` — purpose comments and guard clauses, marker
@@ -10,6 +11,7 @@ comments, contract comments, and Domain comments for plain JavaScript projects
 that adopt these conventions.
 
 ## Comments
+<!-- when: writing a // comment in a function body: a block after a blank line, complex logic, a long run of code -->
 - A comment is a `//` line comment. A comment of several lines is several consecutive `//` lines. The `/** … */` form is reserved for documentation blocks and type annotations (`lazy-js.documenting-guidelines.md`), and a plain `/* … */` block comment is not used.
 - Always explain why the code exists, not just what it does.
 - Add comments to clarify complex logic, algorithms, or transformations.
@@ -24,6 +26,10 @@ that adopt these conventions.
 - Never leave more than five consecutive lines of code inside functions or methods without a comment.
 - Do not comment on self-explanatory code (e.g. imports or simple assignments).
 - Prefer meaningful explanations to repeating code in words.
+
+### Comment Wording, Position and Capitalization
+<!-- when: a comment cites other code or a spec, or sits on a member, an import, an else, catch or finally -->
+
 - A comment states a rule; it never grounds the rule in an example from another module. Phrases such as `following the same pattern X follows in path/to/module.js`, `as Y does`, `see Z for the model` are forbidden — the cited code can change or go away, it was never written to be a norm, and a reader who follows it inherits its mistakes. A `// ref:` line is a citation of related code, not an example, and stays.
 - A comment or documentation block never points at a spec file by its path (`docs/specs/<name>-design.md`). A spec is renamed, split or deleted while the path in the code stays, and the pointer carries the history of a decision into the code instead of the rule itself: state the rule. A `// Decision:` marker's `<path>#D-NNN` token is the one allowed link, because it names a decision record (check `spec-link`, on only when the `jscf` setting `spec_link_paths`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key spec_link_paths`, names the project's spec directories; `<js-cli>` is the plugin's `bin/lazycortex-js` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_js_locator.py root lazycortex-js` prints).
 - Each member of the class must have a comment explaining its purpose: a method, getter or setter through its documentation block, a field through its field comment or field block (*Field Documentation* in `lazy-js.documenting-guidelines.md`).
@@ -35,6 +41,10 @@ that adopt these conventions.
   - Be concise (one sentence when possible).
   - Do not add any comments to any imports and all import sections even if it has more than five lines.
 - An `else`, `catch` or `finally` clause starts a line of its own (see Code Formatting in `lazy-js.coding-guidelines.md`); a comment that explains the clause stands on the line above it, between the closing brace of the block before and the clause.
+
+### Guard Clauses
+<!-- when: an if, case or try/catch rejects or repairs bad input or state, or a guard: comment is being written -->
+
 - Use `// guard: <description>` ONLY for a guard clause: an `if` — or a `switch` `case` arm — that protects the code below it from an invalid, missing, or degenerate input or state.
   - Most guards leave early — `return` with or without a value, `continue`, `break`, `throw`, or `process.exit` — when there is nothing valid to work on.
   - A guard may also repair the state instead of leaving: give a missing value its default, or normalise an input the code below cannot take as is.
@@ -89,6 +99,10 @@ that adopt these conventions.
       return cached;
     }
     ```
+
+### Comment Samples and Error-Handling Blocks
+<!-- when: commenting a catch that logs and returns, or looking for a sample of a well-commented block -->
+
 - Correct:
 ```js
 // convert both vectors back to original coordinates
@@ -130,6 +144,7 @@ catch (error) {
 ```
 
 ## Marker Comments
+<!-- when: placing, changing or removing any marker comment, or leaving a TODO, TMP, DBG or ref line -->
 The codebase uses several marker prefixes in comments. Each serves a specific purpose and must never be removed or altered without explicit user approval.
 
 The register of a marker's name encodes its category: CAPS markers (`TODO:`, `TMP:`, `DBG:`) are temporary and die before the work is done; Capitalized markers (`Domain(…):`, `Contract:`, `Decision:`) open standalone knowledge blocks; lowercase markers (`opt:`, `guard:`, `limit:`, `waiver:`, `ref:`) are one-line annotations.
@@ -141,6 +156,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
 - `TMP:` — marks temporary code (debugging aids, workarounds, scaffolding) that must be removed before the feature is considered complete.
 - `DBG:` — marks diagnostic/debug code blocks used during development to inspect runtime state.
 - `ref:` — marks source references pointing to related code, classes, constants, or `Domain(…)` groups elsewhere in the codebase. Serves only as human-readable traceability links.
+
+### Optimization Markers (`opt:`)
+<!-- when: adding a cache, memo, precomputed table or lazy value, or changing code near an opt: line -->
+
 - `opt:` — marks a performance-driven implementation choice whose correctness rests on an assumption about code outside the marked lines. One line; the clause names that assumption, not the speed win.
   - Correct:
     ```js
@@ -151,6 +170,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - On a field, the `// opt:` line stands below the field comment and above the declaration; when the field carries a field block, the line stands directly above the block, so the block stays glued to the field.
   - Every `opt:` earns a test that violates the named assumption and proves the result stays correct or the cache is dropped — see *Knowledge-derived tests* in `lazy-js.testing-guidelines.md`. When a change touches a `Contract:`, a `Domain(…):` block, or the body of a function in a file, every `opt:` in that file is re-checked against the change, by the review and by that test.
   - `jscf` proves the clause is non-empty and that two shapes have an `opt:` in the comment run directly above them: a class field or module-level binding one of whose name words is `cache`, `caches`, `cached`, `memo` or `memoized`, and a statement that calls a function or method named `memoize` or `memo`. The words of a name are what is left after splitting it at underscores and at camelCase / PascalCase humps, compared without regard to letter case: `resultCache`, `RESULT_CACHE`, `#memoizedTails` and `memoTable` need the marker; `memory`, `memoryUsage`, `memorial` and `cacheable` do not. The rule goes by word, not by position, so `cacheKey` needs the marker too. JavaScript has no cache decorator to key on, so every other cache — a lazily filled field under another name, a `??=` initialization, a table built in a constructor — is found by the review phase; and whether the clause names the real assumption is the review phase's call in every case.
+
+### Simplification Markers (`limit:`)
+<!-- when: knowingly writing a simple version that will stop being enough at a larger scale -->
+
 - `limit:` — marks a deliberate simplification with a known ceiling: the implementation is correct at the current scale but stops being adequate under the named condition. One line, naming the ceiling and the upgrade path.
   - Correct:
     ```js
@@ -161,6 +184,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - Not `opt:` — that annotates a choice made **for** performance; this one annotates a choice made **against** it, knowingly.
   - Not `waiver:` — no checker rule is being broken.
   - `jscf` proves only that the clause is non-empty; whether it names a real ceiling and a real upgrade path is the review phase's call.
+
+### Decision Markers (`Decision:`)
+<!-- when: chose one design over another and the why should stay in the code, or reworking code marked Decision: -->
+
 - `Decision:` — marks a recorded design decision: a real fork where the author chose X over Y and the why is worth keeping next to the code. Hybrid format: the thesis is mandatory on the marker line — `// Decision: <chose X, not Y> — <why>`; rationale or rejected alternatives that do not fit the line continue on the following `//` lines. A short decision stays a single line.
   - Correct:
     ```js
@@ -178,6 +205,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - Not `waiver:` — no checker rule is being broken.
   - The clause is written in English, like every other comment — even when the linked registry record is in another language; the thesis is then a translated paraphrase and the original stays behind the link.
   - `jscf` proves that the thesis is non-empty and that a clause opening with a bare `D-NNN` carries its path; whether it records a real fork with an honest why is the review phase's call.
+
+### Guard, Domain and Waiver Markers
+<!-- when: a cast, suppression directive or dynamic import needs a waiver:, or telling guard: from Domain(…): -->
+
 - `guard:` — marks a guard clause: an `if`, a `case` arm, or an equivalent `try`/`catch` validation that protects the code below from an invalid, missing, or degenerate input or state, by leaving early or by repairing the state. Not for the main path, a regular outcome, an accumulation, or a dispatch branch (see guard rules in Comments section above).
 - `Domain(…):` — marks documentation comments that describe domain rules, mechanics, algorithms, or other domain-specific concepts (see Domain Comments section below).
 - `waiver:` — marks an intentional exception from a coding rule. The comment must explain **why** the exception is justified; a bare `// waiver:` is a `jscf` finding. Where the line may stand, and the class-level form, are in *Waiver Comments* of `lazy-js.coding-guidelines.md`. A waiver is required whenever a banned pattern is unavoidable, and always for:
@@ -186,6 +217,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - a dynamic `import()`.
 
 ## Contract Comments
+<!-- when: deciding whether a promise to callers deserves a Contract: block, and on which member -->
 - `// Contract:` comments mark **significant caller-visible promises** that must survive refactoring.
 - Significance — a contract is written only where calling code builds on the promise AND a plausible future change could silently break it. Both halves must hold: a promise nobody builds on is noise, and a promise no realistic edit can break needs no guard. Promises that meet the bar:
   - the order of a result, or which elements it excludes;
@@ -199,6 +231,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - protected members (`_name`) that subclasses override or call, and abstract or interface declarations;
   - exported module-level functions.
 - A private helper carries no `Contract:` block and no `Guarantees` section. A private helper is a `#name` method — which the language lets nothing outside the class body reach and no subclass override — or a module-level function that is not exported. Its documentation-block summary states what it does, and a domain rule it implements goes in a `Domain(…):` block. A rule that a caller relies on is stated in the contract of the public method through which it becomes visible. A private helper has one reader, the maintainer of the same class, who reads its code anyway.
+
+### Contract Samples for Private Helpers and Protected Hooks
+<!-- when: looking for a sample of a contract on a public method over a private helper, or on a protected hook -->
+
 - Correct — a private helper gets no contract; the promise lives on the public method that exposes it:
   ```js
     /**
@@ -246,6 +282,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
       throw new Error("expected an implementation of _onBatchEnd, got a base call");
     }
   ```
+
+### Contract Wording and Hollow Contracts
+<!-- when: wording the text of a Contract: block, or judging whether an existing one is worth keeping -->
+
 - What the text states: the principle of the interaction — what a caller may rely on and what the code on the other side owes it — never how the code delivers it. A contract survives any rewrite of the body that keeps the promise, so it names no internal step, data structure, algorithm, or call sequence. The one exception is a contract whose substance IS a specific method or formula — a mandated algorithm, an exact computation callers depend on — and then the contract names that method or formula and nothing else of the implementation.
 - A **hollow contract** is a block that fails the significance test. Any one of five signs makes it hollow:
   1. it restates the documentation block's summary line, the signature, or a tag type — "returns a list of entries" on a method tagged `@returns {Entry[]}`, "returns a copy" on a method named `copy`;
@@ -286,6 +326,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   ```
 - Excluded independently of the significance test:
   - Presentation details: the exact wording or format of human-readable output — error message text, log lines, `toString` or inspection formatting. These are presentation, not API; pinning them freezes wording that must stay free to change. A contract on such a string is justified only when a caller demonstrably parses it programmatically, and then it names the parsed structure, not the prose.
+
+### Contract Format, Placement and Upkeep
+<!-- when: placing a Contract: block in a body, interface or override, or editing, removing or testing one -->
+
 - Format:
   - Place the comment **inside the method or class body**, on its own lines, above the code it governs — separated from it by a blank line, and from everything above by a blank line or by the line that opens the body, per the standalone-block rule in Marker Comments. The documentation block stays outside the body, glued to the signature; the contract is the first thing inside.
   - Start with `// Contract:` on its own line (no text after the colon).
@@ -306,6 +350,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - `jscf` proves that the marker line carries nothing after its colon, that at least one `//` line of text follows it, and that the block stands inside a function or class body; whether the promise is significant is the review phase's call.
 
 ## Domain Comments
+<!-- when: code implements a product rule, formula or mechanic: choosing the Domain group, place and content -->
 - Domain comments (`// Domain(group name):`) are special documentation comments that describe domain rules, mechanics, algorithms, or other domain-specific principles.
 - The **group name** in parentheses categorizes the comment by topic. **Always use a group listed in the project's domain-groups dictionary** (the path `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key domains/dictionary --scope merged` prints, else `docs/guidelines/domain-groups.md`, as the `/lazy-wiki.knowledge-sweep` `scope` verb resolves it — a language-neutral project registry shared by every language's markers; `<core-cli>` is the core plugin's `bin/lazycortex-core` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_js_locator.py root lazycortex-core` prints). Do not invent new groups without explicit user approval.
 - The group `unfiled` is **reserved**: it marks a block whose real group is not in the dictionary yet. The sweep's `dictionary-apply` verb refuses to list it (`reason: reserved_group`), and the checker flags every `Domain(unfiled)` block until the operator adds the real group and renames the block.
@@ -316,6 +361,10 @@ A block marker is **not a comment to the code** — it is a standalone block, se
 - Focus on answering "what are the rules/principles?" rather than "what does the code do?"
 - **Never reference code constructs** (class names, method names, variable names, constants, module paths) in Domain comments. Domain comments describe domain concepts and rules in plain language, not code.
 - Domain comments are written for human reading and for extraction: the wiki plugin's domain routine turns each block into a document of its own, named by the block's title, and regenerates it whenever the block changes, so a block's wording is published prose, not a private note.
+
+### Domain Block Format and Samples
+<!-- when: typing out a Domain(…): block: group name spelling, title line, body, sample blocks -->
+
 - Format:
   - Start with `// Domain(group):`.
   - The group name is lowercase and carries at least two dot-separated segments — the subject area, then the topic inside it (`orders.lifecycle`, `geometry.grids`). A single word is never a group name: it names an area with no topic or a topic with no area. The first segment names a subject area, never a package or directory; a segment naming a family of things is plural (`grids`, `shapes`), one activity or quality is singular; a group names a subject, never a formula. Dots lay the group out in the generated documentation tree: every segment is a directory under the configured output root (`docs/domains` unless the project sets its own), and the last one holds the group's folder note and one document per block — `Domain(billing.taxes)` becomes the `billing/taxes/` folder, opened by `taxes.md`.
@@ -348,6 +397,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
 ```
 
 ## Checker Mapping
+<!-- when: a jscf finding on a comment or marker, by id, needs its rule or whether a waiver lifts it -->
 The `jscf` phase of `chk-js` proves the form and the position of a comment; whether its words say anything true is the review phase's call. The check is the name a finding line carries in square brackets; the ids are those of the checker's findings.
 
 | Rule | What `jscf` proves | Check | Finding |
@@ -371,6 +421,9 @@ The `jscf` phase of `chk-js` proves the form and the position of a comment; whet
 | Suppression directives | A directive has a waiver beside it and names its rule; `@ts-ignore`, `@ts-nocheck` and a block `eslint-disable` without a rule are reported whatever waiver stands beside them; `// noinspection` stands alone with its explanation on the next line. | `suppression` | `SUPPRESSION`, `SUPPRESSION_NO_RULE`, `SUPPRESSION_BANNED`, `NOINSPECTION_NOT_STANDALONE`, `NOINSPECTION_NO_REASON` |
 
 A waiver lifts `PLAIN_BLOCK_COMMENT`, `COMMENT_BODY_CAPITAL`, `GROUNDING_PHRASE`, `LANGUAGE_COMMENT`, `SILENT_CATCH` and `SUPPRESSION`; no waiver lifts the others.
+
+### Comment Rules Left to the Review
+<!-- when: reviewing comments for what no checker proves, or jscf is green and you ask what may still be wrong -->
 
 What the other phases prove: the `eslint` phase, the space after `//` (`@stylistic/spaced-comment`); the `tsc` phase, nothing in this file.
 

@@ -129,6 +129,30 @@ def _resolve_in_plugin_dir(plugin_dir: Path, plugin_name: str) -> Path | None:
   return primary if primary.is_file() else None
 
 
+def find_plugin_dir(plugin: str, repo: Path) -> Path | None:
+  """
+  Find the directory a plugin runs from.
+
+  A registered dev-plugin directory holding the plugin's entry point takes precedence over the installed copy.
+
+  Args:
+    plugin: Plugin name.
+    repo: Any directory of the repo asking: its root, a subdirectory or a worktree.
+
+  Returns:
+    The registered dev-plugin directory, else the install root the plugin registry records for the repo or the user;
+    None when neither names the plugin.
+  """
+
+  # dev-plugin paths take precedence over the installed copy
+  for plugin_dir in _PLUGIN_DIRS:
+    if _resolve_in_plugin_dir(plugin_dir, plugin) is not None:
+      return plugin_dir
+
+  # otherwise the install root the plugin registry records for this repo or the user
+  return installed_plugin_root(plugin, repo)
+
+
 def resolve_routine_command(cmd: list[str], repo: Path) -> list[str]:
   """
   Resolve a `[plugin, *args]` command vector to a runnable `[bin_path, *args]` invocation.
@@ -171,14 +195,8 @@ def resolve_routine_command(cmd: list[str], repo: Path) -> list[str]:
 
   plugin = cmd[0]
 
-  # dev-plugin paths take precedence over the installed copy
-  for plugin_dir in _PLUGIN_DIRS:
-    bin_path = _resolve_in_plugin_dir(plugin_dir, plugin)
-    if bin_path is not None:
-      return argv_for(bin_path, *cmd[1:])
-
-  # otherwise the install root the plugin registry records for this repo or the user
-  root = installed_plugin_root(plugin, repo)
+  # the directory the plugin runs from, a registered dev directory first
+  root = find_plugin_dir(plugin, repo)
 
   # guard: plugin missing from both dev-plugin paths and the install registry
   if root is None:
@@ -186,11 +204,11 @@ def resolve_routine_command(cmd: list[str], repo: Path) -> list[str]:
       f"plugin not recorded in {registry_path()} for {repo} or the user, and no matching --plugin-dir for: {plugin}"
     )
 
-  # the installed root's entry point, named after the plugin
+  # the root's entry point, named after the plugin
   # waiver: filesystem path idiom, not a domain constant
   bin_path = root / "bin" / plugin
 
-  # guard: installed root has no bin entrypoint
+  # guard: an installed root has no bin entrypoint
   if not bin_path.is_file():
     raise FileNotFoundError(f"no bin for plugin: {bin_path}")
   return argv_for(bin_path, *cmd[1:])

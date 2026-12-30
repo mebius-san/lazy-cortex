@@ -29,15 +29,17 @@ import commit_guard  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-import rate_limit_flag  # pylint: disable=import-error
+import provider_usage  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from runtime_daemon import check_working_tree  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from frontmatter_parser import parse_frontmatter  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from rights_commits import find_checkout_rights_file  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
-  IncidentResolution, JobArtifact, JobFile, JobIODir, JobMarker, RecoverMode, StateKey,
+  IncidentResolution, JobArtifact, JobFile, JobIODir, JobMarker, RecoverMode,
 )
 
 from typing import TYPE_CHECKING
@@ -50,8 +52,9 @@ class RecoverError(Exception):
   Recovery failure raised when the daemon halt cannot be cleared.
 
   Raised when the working tree is still dirty after cleanup, when the
-  caller supplies an unknown cleanup mode, or when the commit mode is
-  invoked without a non-empty commit message.
+  caller supplies an unknown cleanup mode, when the commit mode is
+  invoked without a non-empty commit message, or when restoring the tree
+  would reach a file rights are read from that git tracks.
   """
 
 
@@ -64,7 +67,7 @@ VALID_MODES = {
 # offers `manual-fix` instead of the dirt-cleanup wizard. Source of truth:
 # plugins/claude/lazycortex-core/bin/runtime_daemon.py:_halt_daemon callers.
 # `rate_limit` rides this path too: there is no dirt to clean, resume simply
-# clears the halt early and deletes the live flag records of the daemon's pump —
+# clears the halt early and releases the project's queue from the rate-limit guard —
 # if the limit was not really reset, the next run raises the flag again.
 MANUAL_FIX_REASONS = {
   "git_pull_diverged",
@@ -362,6 +365,8 @@ def cleanup(repo: Path, mode: str, message: str | None = None, *,
     - With `porcelain` true, each path named by a recorded halt line acts on exactly the file that line named,
       whatever characters its name holds. A quoted line the tree no longer lists is dropped, and if the tree
       changes while it is being read, the call is refused with `RecoverError`.
+    - While git tracks a file rights are read from, `stash` and `discard` are refused with `RecoverError` before
+      anything is deleted or restored.
 
   Args:
     repo: Absolute path to the repository root.
@@ -385,8 +390,9 @@ def cleanup(repo: Path, mode: str, message: str | None = None, *,
 
   Raises:
     RecoverError: If `mode` is not recognised, if `mode` is `commit` and `message` is empty,
-      if `paths` names entries from which no committable path could be derived, or if the working tree changes
-      while its dirty paths are being read.
+      if `paths` names entries from which no committable path could be derived, if the working tree changes
+      while its dirty paths are being read, or if `mode` is `stash` or `discard` and git tracks a file rights are
+      read from.
     subprocess.CalledProcessError: If an invoked git command exits with a non-zero status.
   """
 
@@ -394,6 +400,10 @@ def cleanup(repo: Path, mode: str, message: str | None = None, *,
   # With `porcelain` true, each path named by a recorded halt line acts on exactly the file that line named,
   # whatever characters its name holds. A quoted line the tree no longer lists is dropped and NEVER guessed
   # back into a name. If the tree changes while it is being read, the call is refused with `RecoverError`.
+
+  # Contract:
+  # While git tracks a file rights are read from, `stash` and `discard` are refused with `RecoverError` before
+  # anything is deleted or restored.
 
   # guard: reject unrecognised cleanup mode before invoking any git command
   if mode not in VALID_MODES:
@@ -440,6 +450,9 @@ def cleanup(repo: Path, mode: str, message: str | None = None, *,
     subprocess.run(commit_cmd, cwd = str(repo), check = True, capture_output = True)
     return
 
+  # guard: both modes below put tracked files back, and one of them may not be git's to write
+  _refuse_tracked_rights(repo)
+
   # stash mode: park the halted work where the operator can restore it later
   if mode == RecoverMode.STASH:
     # push everything (including untracked) onto the stash with a recovery marker
@@ -461,7 +474,7 @@ def cleanup(repo: Path, mode: str, message: str | None = None, *,
 
 def resume(repo: Path) -> None:
   """
-  Clear the active halt block for the given repository and release the queue the rate-limit flag defers.
+  Clear the active halt block for the given repository and release its queue from the provider stops.
 
   Reason-aware: only `uncommitted_changes` requires a working tree known to be clean (that is the
   halt's root cause and clearing without committing would re-halt immediately). Any
@@ -471,12 +484,14 @@ def resume(repo: Path) -> None:
   Guarantees:
     - A halt over uncommitted changes is never lifted while the working tree is not known clean: a dirty tree and a
       tree that could not be read both raise `RecoverError` and keep the halt.
-    - The live rate-limit flag records that gate the daemon's pump are deleted when the daemon is not halted or
-      when the cleared halt's reason is `rate_limit`: those of the account the daemon recorded for its pump, and
-      those carrying no account. A halt of any other reason, and a refused `uncommitted_changes` resume, leave every
-      record.
+    - The repository's queue is released from every rate-limit record measured so far when the daemon is not halted
+      or when the cleared halt's reason is `rate_limit`. A halt of any other reason, and a refused
+      `uncommitted_changes` resume, release nothing.
+    - The same release ends every provider's stop after a refusal or an outage.
+    - No other repository is released, and the shared records stay as they are.
 
   Notes:
+    - A release of the queue covers the spent windows and limits of every provider.
     - Resuming a `forbidden_commit` halt also drops the forbidden-commit records that halt listed, releasing their
       publish hold; records it did not list, and any record on resuming another halt, stay.
     - The halt and those records are cleared in one state write.
@@ -488,6 +503,7 @@ def resume(repo: Path) -> None:
     RecoverError: If the active halt is `uncommitted_changes` and the working tree
       still has pending changes, or could not be read. For a dirty tree the error message lists the offending
       lines in `git status --porcelain` form; for a tree that could not be read it carries the one line saying so.
+    OSError: If the repository's `state.json` cannot be written.
   """
 
   # Domain(runtime.incidents):
@@ -502,30 +518,29 @@ def resume(repo: Path) -> None:
 
   # Domain(runtime.job-execution):
   # # The operator's resume releases the rate-limit deferral
-  # While a rate-limit window is recorded on the host, expert work is deferred until each recorded window
-  # reopens. When the operator resumes the daemon, that deferral ends at once: the operator has said the
-  # limit is reset, so the work does not wait for the recorded reopening. This holds whether or not the
-  # daemon was halted, provided that a halt which is lifted was the rate-limit one. The host-local records
-  # that gate this daemon's own account are deleted, together with the old records that carry no account.
-  # Records of other accounts on the same host stay, because the operator's word covers only this daemon's
-  # account. A halt of any other reason leaves the records alone. If the limit was not in fact reset, the
-  # next run raises the flag again and the deferral returns.
+  # While a usage window is closed or spent to the project's threshold, the project's expert work waits for the
+  # window to reset. When the operator resumes the project, that wait ends at once: the operator has said the limit
+  # is reset, so the work does not wait for the recorded reset. This holds whether or not the daemon was halted,
+  # provided that a halt which is lifted was the rate-limit one. The word covers only the project it was given in:
+  # every other project of the same account keeps waiting by its own threshold, and the shared readings are left as
+  # they are. A halt of any other reason releases nothing. Only readings taken before the resume are dismissed, so
+  # if the limit was not in fact reset, the next reading makes the project wait again.
 
   # Contract:
   # A halt over uncommitted changes is NEVER lifted while the working tree is not known clean: a dirty tree and a
   # tree that could not be read both raise `RecoverError` and keep the halt.
 
   # Contract:
-  # The live rate-limit flag records that gate this daemon's pump (those of the account recorded in the runtime
-  # state for the pump, and those carrying no account) are deleted when the daemon is not halted or when the
-  # cleared halt's reason is `rate_limit`. A halt of any other reason, and a refused `uncommitted_changes`
-  # resume, leave every record.
+  # The repository's queue is released from every rate-limit record measured so far when the daemon is not halted or
+  # when the cleared halt's reason is `rate_limit`. A halt of any other reason, and a refused `uncommitted_changes`
+  # resume, release nothing. The same release ends every provider's stop after a refusal or an outage. No other
+  # repository is released, and no shared record is deleted or changed.
 
   halt = runtime_state.get_halted(repo)
 
-  # guard: daemon is not halted — only a queue the rate-limit flag defers is left to release
+  # guard: daemon is not halted — only the stops of its providers are left to release
   if halt is None:
-    _clear_rate_limit_flag(repo)
+    provider_usage.release(repo)
     return
   reason = halt.get(HaltKey.REASON)
 
@@ -543,23 +558,9 @@ def resume(repo: Path) -> None:
   error_ledger.resolve(repo, f"halt:{repo.name}", resolution = IncidentResolution.RESUMED,
                        kind = IncidentKind.DAEMON_HALT, actor = IncidentActor.RECOVER)
 
-  # a lifted rate-limit halt also releases the queue the flag would keep deferring after it
+  # a lifted rate-limit halt also releases every stop that would keep the queue waiting after it
   if reason == HaltReason.RATE_LIMIT:
-    _clear_rate_limit_flag(repo)
-
-
-def _clear_rate_limit_flag(repo: Path) -> None:
-  """
-  Delete the live rate-limit flag records that defer the queue of the repository's daemon.
-
-  Without a recorded account for the daemon's pump, only the records carrying no account are deleted.
-
-  Args:
-    repo: Absolute path to the repository root whose daemon recorded the account its pump spends under.
-  """
-  # the daemon records its pump's account; without that record only the records no account owns are cleared
-  account = runtime_state.load(repo).get(StateKey.RATE_LIMIT_ACCOUNT)
-  rate_limit_flag.clear_live_records(account if isinstance(account, str) and account else None, repo = repo)
+    provider_usage.release(repo)
 
 
 def cleanup_and_resume(repo: Path, mode: str, message: str | None = None, *,
@@ -592,14 +593,22 @@ def revert_files(repo: Path, paths: list[str]) -> None:
   Untracked files are not affected; the caller is responsible for confirming the
   paths were clean before the failed run began.
 
+  Guarantees:
+    - While git tracks a file rights are read from, NOTHING is restored: the call raises `RecoverError`.
+
   Args:
     repo: Absolute path to the repository root.
     paths: Repository-relative paths to restore, taken literally and never as patterns. An empty list is a
       no-op.
 
   Raises:
+    RecoverError: If `paths` is not empty and git tracks a file rights are read from; nothing is restored.
     subprocess.CalledProcessError: If the underlying git command exits with a non-zero status.
   """
+
+  # Contract:
+  # While git tracks a file rights are read from, NOTHING is restored: the call raises `RecoverError`.
+
   # guard: nothing to revert — skip the subprocess call entirely
   if not paths:
     return
@@ -622,13 +631,36 @@ def _restore_from_head(repo: Path, paths: list[str]) -> None:
     paths: Repository-relative paths to restore, taken literally and never as patterns; at least one.
 
   Raises:
+    RecoverError: If git tracks a file rights are read from; nothing is restored.
     subprocess.CalledProcessError: If the underlying git command exits with a non-zero status.
   """
+  # guard: git would write its own text over the operator's file
+  _refuse_tracked_rights(repo)
+
   # one command restores them all
   subprocess.run(
     [ "git", "checkout", "HEAD", "--", *_mark_literal(paths) ],
     cwd = str(repo), check = True, capture_output = True,
   )
+
+
+def _refuse_tracked_rights(repo: Path) -> None:
+  """
+  Refuse to restore a tree while git tracks a file rights are read from.
+
+  Args:
+    repo: Absolute path to the repository root.
+
+  Raises:
+    RecoverError: If the last commit or the index tracks such a path.
+    subprocess.CalledProcessError: If git cannot read either.
+  """
+
+  # guard: git tracks no such file, so restoring the tree cannot reach one
+  if (path := find_checkout_rights_file(repo)) is None:
+    return
+  raise RecoverError(f"git tracks {path}, a file only the operator of this machine may write; "
+                     f"take it out with `git rm --cached {path}` and commit, then run this again")
 
 
 def _read_job_scope(repo: Path, jdir: Path) -> list[str]:
@@ -762,6 +794,8 @@ def revert_and_retry(repo: Path, jdir: Path, paths: list[str], *, remove_untrack
     - A path is removed as untracked only when git answered that it is untracked; when the lookup fails for any
       other reason, the call is refused with `RecoverError` before anything is touched, and a failed lookup is
       never read as "untracked".
+    - While git tracks a file rights are read from, a call that would restore a path is refused with `RecoverError`
+      before anything is deleted or restored, and the bundle is not re-armed.
 
   Args:
     repo: Absolute path to the repository root.
@@ -775,7 +809,8 @@ def revert_and_retry(repo: Path, jdir: Path, paths: list[str], *, remove_untrack
 
   Raises:
     RecoverError: If `remove_untracked` is set and a named untracked path lies outside the job's scope, or if git
-      cannot say whether a named path is untracked; nothing is touched in either case.
+      cannot say whether a named path is untracked. Also if a tracked path has to be restored while git tracks a
+      file rights are read from. Nothing is touched in any of these cases, and the bundle is not re-armed.
     subprocess.CalledProcessError: If an invoked git command exits with a non-zero status.
   """
 
@@ -792,6 +827,10 @@ def revert_and_retry(repo: Path, jdir: Path, paths: list[str], *, remove_untrack
   # other reason, the call is refused with `RecoverError` before anything is touched; a failed lookup is
   # NEVER read as "untracked".
 
+  # Contract:
+  # While git tracks a file rights are read from, a call that would restore a path is refused with `RecoverError`
+  # before anything is deleted or restored, and the bundle is not re-armed.
+
   # with the flag, untracked paths are split off and must all sit inside the job's own scope
   verdicts = { path: _is_untracked(repo, path) for path in paths } if remove_untracked else {}
   unknown = [ path for path, verdict in verdicts.items() if verdict is None ]
@@ -806,6 +845,10 @@ def revert_and_retry(repo: Path, jdir: Path, paths: list[str], *, remove_untrack
   # guard: one untracked path outside the job's scope refuses the whole call before anything is removed
   if outside:
     raise RecoverError(f"outside-job-scope: {' '.join(outside)}")
+
+  # the refusal of a restore comes before anything is deleted, so a refused call changes nothing
+  if any(path not in untracked for path in paths):
+    _refuse_tracked_rights(repo)
 
   # the job's own leftovers go away; every other named path is restored from HEAD
   for path in untracked:
@@ -1081,6 +1124,8 @@ def revert_review_leftovers(repo: Path) -> list[str]:
     - A file is restored only when it is a tracked, regular document modified in the working tree alone, is under
       review at `HEAD`, and differs from `HEAD`, blank lines aside, only in its `review_` frontmatter keys and in
       added owned sections that hold no content. Every other file is left untouched.
+    - While git tracks a file rights are read from, a call that has a file to restore raises `RecoverError` and
+      restores NOTHING.
 
   Args:
     repo: Absolute path to the repository root.
@@ -1089,6 +1134,7 @@ def revert_review_leftovers(repo: Path) -> list[str]:
     The restored repository-relative paths, sorted; empty when nothing matched.
 
   Raises:
+    RecoverError: If a file has to be restored while git tracks a file rights are read from; nothing is restored.
     subprocess.CalledProcessError: If an invoked git command exits with a non-zero status.
   """
 
@@ -1096,6 +1142,10 @@ def revert_review_leftovers(repo: Path) -> list[str]:
   # A file is restored only when it is a tracked, regular document modified in the working tree alone, is under
   # review at `HEAD`, and differs from `HEAD`, blank lines aside, only in its `review_` frontmatter keys and in
   # added owned sections that hold no content. Every other file is NEVER touched.
+
+  # Contract:
+  # While git tracks a file rights are read from, a call that has a file to restore raises `RecoverError` and
+  # restores NOTHING.
 
   # Domain(runtime.incidents):
   # # A half-written review step is the runtime's own litter

@@ -14,11 +14,12 @@ Single atomic commit that:
   re-opening for review must reset the terminal apply-gate
   discriminator.
 - Inserts the initial Waiting banner above the first H1.
-- Appends an empty `# History` section (tagged
-  `#protected/review/history`, with an HTML-comment one-line explainer in
+- Appends an empty `# Review log` section (tagged
+  `#protected/review/log`, with an HTML-comment one-line explainer in
   the vault's language under the tag) at the end of the body when the
-  document does not carry one yet — the coordinator appends its
-  entries into this section and never creates it itself.
+  document does not carry one yet — `commit-doc` appends the
+  coordinator's entries into this section. A `# History` the document
+  brought from an earlier review stays as it is above the log.
 
 The commit is made under the OPERATOR's git identity and carries no
 trailer; the coordinator watch picks up the `review_active` transition,
@@ -30,7 +31,6 @@ markdown file.
 from __future__ import annotations
 
 import argparse
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -61,22 +61,27 @@ import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-im
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_journal as _journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_language as _language  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # pylint: disable-next=import-error,wrong-import-position
 import review_note_ops as _note_ops  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_class as _doc_class  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import finalize as _finalize  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-# waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
-import parser as _parser  # noqa: E402  # pylint: disable=import-error,wrong-import-position,deprecated-module
+import size_gate as _size_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from keys import LangId, LockitKey, Phase, ReviewKey, Tag  # noqa: E402
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-from review_lockit import Lockit  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+from keys import Phase, ReviewKey  # noqa: E402
 
 
 # The per-cycle autorun choices a review entry removes from the frontmatter.
@@ -85,113 +90,6 @@ _AUTORUN_KEYS = ( ReviewKey.SKIP_VALIDATION, ReviewKey.AUTORUN, ReviewKey.AUTORU
 # Git's per-path magic prefix that makes one path argument a literal name. A git call that can run a hook marks its
 # paths with it; the global `--literal-pathspecs` option would reach the hook's environment.
 _LITERAL_MAGIC = ":(literal)"
-
-
-def _history_explainer(file_path: Path) -> str:
-  """
-  Render the `# History` section's explainer line for a document.
-
-  Args:
-    file_path: The document the section is being seeded on.
-
-  Returns:
-    The HTML-comment explainer line in the vault's resolved language, or in English when that language has no
-    lockit file.
-  """
-  # the resolver lives beside the banner writer, so start, submit, and the paint-banner verb read one chain
-  text = Lockit.text(
-      LockitKey.HISTORY_EXPLAINER,
-      _note_ops.resolve_language(file_path),
-  )
-  return f"<!-- {text} -->"
-
-
-# an explainer is one HTML-comment line, or a legacy asterisk-italic line left by earlier
-# seeders — both are replaced with the fresh comment form; any other line is content
-_COMMENT_EXPLAINER_RE = re.compile(r"^<!-- .* -->\s*$")
-_ITALIC_LINE_RE = re.compile(r"^\*([^*].*)\*\s*$")
-
-
-def _first_sentence(text: str) -> str:
-  """
-  Return the first sentence of `text`, without its closing period.
-
-  Args:
-    text: Prose to cut.
-
-  Returns:
-    The text up to its first sentence break, stripped of surrounding whitespace and the period.
-  """
-  return text.split(". ", 1)[0].strip().rstrip(".")
-
-
-def _explainer_openings() -> set[str]:
-  """
-  Collect the opening sentence of the explainer in every language the plugin carries texts in.
-
-  Returns:
-    The opening sentences, which identify a legacy italic explainer line.
-  """
-  return { _first_sentence(Lockit.text(LockitKey.HISTORY_EXPLAINER, lang)) for lang in LangId }
-
-
-def _is_explainer_line(line: str) -> bool:
-  """
-  Report whether `line` is a History explainer, in the comment form or the legacy italic form.
-
-  Args:
-    line: One line of the History section, its line ending removed.
-
-  Returns:
-    `True` for an HTML-comment line, or an asterisk-italic line opening with the first sentence
-    of a seeded explainer; `False` for any other line, an operator's own italic note included.
-  """
-  if (italic := _ITALIC_LINE_RE.match(line)) is not None:
-    return _first_sentence(italic.group(1)) in _explainer_openings()
-  return bool(_COMMENT_EXPLAINER_RE.match(line))
-
-
-def _reconcile_history_explainer(body: str, explainer: str) -> str:
-  """
-  Insert or refresh the explainer line under the review-owned `# History` tag.
-
-  Idempotent: an explainer line (comment form, or the legacy italic form) already sitting right under the
-  `#protected/review/history` tag is replaced (stale language), any other line
-  gets the explainer inserted above it, and a body without the section is returned
-  unchanged.
-
-  Args:
-    body: The document body (post-frontmatter).
-    explainer: The rendered `<!-- ... -->` line to end up under the tag.
-
-  Returns:
-    The body with exactly one explainer line under the History tag. Only the review-owned History
-    section changes: a History example inside a code fence and every other byte of `body` stay
-    as they are, and the line endings (LF or CRLF) are kept.
-  """
-
-  headings = _parser.find_all_h1_headings(body)
-  for idx, (start, _match_end, _title) in enumerate(headings):
-    end = headings[idx + 1][0] if idx + 1 < len(headings) else len(body)
-    lines = body[start:end].splitlines(keepends = True)
-
-    # only the review-owned History section carries the explainer
-    if not _parser.is_historian_section("".join(lines[1:])):
-      continue
-
-    # the tag is the first non-blank line under the heading; the explainer goes right below it
-    tag_at = next(i for i in range(1, len(lines)) if lines[i].strip())
-    tag_line = lines[tag_at]
-    newline = tag_line[len(tag_line.rstrip("\r\n")):] or _parser.line_ending(body)
-    if not tag_line.endswith("\n"):
-      lines[tag_at] = tag_line + newline
-    at = tag_at + 1
-    if at < len(lines) and _is_explainer_line(lines[at].rstrip("\r\n")):
-      lines[at] = explainer + lines[at][len(lines[at].rstrip("\r\n")):]
-    else:
-      lines.insert(at, explainer + (newline if at < len(lines) or body.endswith("\n") else ""))
-    return body[:start] + "".join(lines) + body[end:]
-  return body
 
 
 def open_review(file_path: Path, *, expert: str | None = None) -> bool:
@@ -203,8 +101,8 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
       the call unchanged; only a missing key is seeded.
     - Opening a document that still carries a prior finalize's terminal outcome clears
       `review_result` from the frontmatter and strips the terminal status callout from the body.
-    - Refreshing the History explainer line touches only the review-owned `# History` section; a
-      History example inside a code fence and every other byte of the body stay as they are.
+    - Seeding the review log and refreshing the explainers touches only the review's own journals; an
+      example of one inside a code fence and every other byte of the body stay as they are.
     - The body's line endings, LF or CRLF, are kept.
     - Opening a document that carries no `review_round` yet, a fresh cycle, clears the verdicts recorded for it in
       the marker sidecar, so the cycle starts without the verdicts of the cycle that closed before it; a document
@@ -224,7 +122,8 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
     ParseError: If the document has an opening frontmatter fence with no matching closing fence.
     OSError: If the document cannot be read, or the verdicts recorded in the marker sidecar cannot be read or
       cleared.
-    RuntimeError: If a settings file is found for the edit-marker style but no core CLI is resolvable.
+    RuntimeError: If a settings file is found for the edit-marker style but no core CLI is resolvable, or the
+      document's language cannot be resolved.
   """
 
   # Domain(review.lifecycle):
@@ -251,7 +150,8 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
 
   # a document with no round opens a fresh cycle, which carries no verdict of the cycle that closed before it;
   # a document that has a round is in its loop or parked by a stop, and keeps the verdict of the cycle it is in
-  if ReviewKey.ROUND not in _fm.parse(new_text)[0]:
+  is_resumed = ReviewKey.ROUND in _fm.parse(new_text)[0]
+  if not is_resumed:
     _job_markers.clear_cycle_verdicts(_finalize.query_repo_root_for(file_path), file_path)
 
   # the document enters its loop, and the keys seeded below are read from the result
@@ -324,33 +224,23 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
     body = _banner.replace_banner(
         body, _banner.State.IN_PROCESS,
         waiting_context = context_label,
-        lang = _note_ops.resolve_language(file_path),
+        lang = _language.resolve_language(file_path),
     )
 
   # Contract:
-  # Refreshing the History explainer line touches only the review-owned `# History` section;
-  # a History example inside a code fence and every other byte of the body stay as they are.
+  # Seeding the review log and refreshing the explainers touches only the review's own journals;
+  # an example of one inside a code fence and every other byte of the body stay as they are.
 
   # Contract:
   # The body's line endings, LF or CRLF, are kept.
 
-  # bootstrap the review-owned `# History` section at the end of the body. It is
-  # tagged `#protected/review/history` (persistent under the protected-section
-  # contract) and stays the terminal section for the document's whole life.
-  if _parser.find_history(body) is None:
-    body = _parser.close_open_fence(body, ending)
-    if not body.endswith("\n"):
-      body += "\n"
-    if not body.endswith("\n\n"):
-      body += "\n"
-    body += "\n".join(("# History", Tag.HISTORY, _history_explainer(file_path), ""))
-  else:
-    # a pre-existing section gets its explainer reconciled — inserted when a document from
-    # before this line existed re-enters review, replaced when the vault language changed
-    body = _reconcile_history_explainer(body, _history_explainer(file_path))
+  # the review log is the last section of a document under review; a review resumed after a stop goes on in the log
+  # it has, which in a review older than the log is the document's history section
+  new_text = _journal.open_log(fm_text + body, _language.resolve_language(file_path), is_resumed = is_resumed,
+                                ending = ending)
 
   # write back with the original line endings, only when the bootstrap changed something
-  new_text = _atomic_io.restore_ending(fm_text + body, ending)
+  new_text = _atomic_io.restore_ending(new_text, ending)
   if new_text == text:
     return False
   _atomic_io.write_text_atomic(file_path, new_text)
@@ -403,6 +293,10 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--no-commit", action="store_true",
                       # waiver: argparse CLI signature, not a domain key
                       help="apply bootstrap mutations but do not commit")
+  # waiver: argparse CLI signature, not a domain key
+  parser.add_argument("--size-checked", action="store_true",
+                      # waiver: argparse CLI signature, not a domain key
+                      help="open the review without asking the spec catalog whether to split the document first")
   args = parser.parse_args(argv)
   file_path: Path = args.file.resolve()
 
@@ -411,6 +305,13 @@ def main(argv: list[str]) -> int:
   if not file_path.exists() or file_path.suffix.lower() != ".md":
     sys.stderr.write(f"not a markdown file: {file_path}\n")
     return 2
+
+  # guard: a document that has outgrown its limit is split first, and the spec catalog opens the review afterwards
+  if not args.size_checked:
+    writer = next(iter(_doc_class.resolve_main_writers(file_path, args.expert) or ()), None)
+    if _size_gate.needs_split(file_path, then = _size_gate.THEN_START, writer = writer, expert = args.expert):
+      print(f"split first: {file_path}")
+      return 0
 
   # open the review, then commit the opt-in unless the caller asked for an uncommitted run
   changed = open_review(file_path, expert=args.expert)

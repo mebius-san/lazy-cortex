@@ -359,6 +359,7 @@ class ScopeResolver:
 
     Notes:
       - Reads the file system, and runs `git` to find the changed files and to list a named directory.
+      - Only for a file the built-in rule skips, reads the nearest `project.toml`, whose `include` may bring it back.
 
     Args:
       paths: Files and directories the caller names; empty, or only a bare `.` or `./`, means the files the working
@@ -372,7 +373,9 @@ class ScopeResolver:
     Raises:
       ReviewError: If a named path lies outside the repository, whether or not it exists, or the changed files
         cannot be listed.
-      CheckSetupError: If a named path inside the repository does not exist.
+      CheckSetupError: If a named path inside the repository does not exist, the `project.toml` at the root of the
+        repository decides on a skipped file and cannot be read, or the plugin's scaffold manifest cannot be read
+        while the changed files are listed.
     """
 
     # Domain(datatool.scan-scope):
@@ -381,9 +384,10 @@ class ScopeResolver:
     # a base point together with every new file not tracked yet. The base point is the last commit unless the
     # caller moves it back to where a unit of work started, so work that landed several commits is reviewed
     # whole; before the first commit every staged file counts as changed. Only files carrying one of the
-    # extensions the plugin declares for its languages are reviewed, and the files a data check never
-    # reads are never reviewed either, and neither are the templates install deploys into the project and replaces
-    # on every run, unless named. What the checker settings exclude from checking is still reviewed. A bare
+    # extensions the plugin declares for its languages are reviewed. A file that programs write is reviewed only
+    # when the project's include globs bring it back, and the templates install deploys into the project and
+    # replaces on every run are reviewed only when named. What the checker settings exclude from checking is
+    # still reviewed, except a file that programs write, which an exclude glob keeps out. A bare
     # current-directory marker handed down by an outer pipeline counts as no path named, not as a request to
     # review the entire tree. A path outside the repository is refused whether or not it exists, because a
     # review belongs to one repository.
@@ -992,9 +996,9 @@ class ReviewPhase:
 
     Guarantees:
       - A run that cannot be carried out — a base ref that resolves to no commit, a named path that does not exist
-        or lies outside the repository, the plugin manifest, a reviewed file, a guideline or a stored findings
-        document that cannot be read — returns 1 with one line on standard error naming the cause, and
-        writes no manifest.
+        or lies outside the repository, the plugin manifest, the `project.toml` at the root of the repository
+        when it decides on a skipped file, a reviewed file, a guideline or a stored findings document that cannot be
+        read — returns 1 with one line on standard error naming the cause, and writes no manifest.
       - A headless dispatch that fails returns 1 with one line on standard error naming the cause; the manifest
         written for it stays.
       - A scope whose content matches a scope reviewed before takes the findings of that review and writes no new
@@ -1017,11 +1021,12 @@ class ReviewPhase:
     """
 
     # Contract:
-    # A run that cannot be carried out — a base ref that resolves to no commit, a named path that does not
-    # exist or lies outside the repository, the plugin manifest, a reviewed file, a guideline or a stored
-    # findings document that cannot be read — returns 1 with one line on standard error naming the
-    # cause, and writes no manifest. A headless dispatch that fails returns 1 with one line on standard error
-    # naming the cause; the manifest written for it stays.
+    # A run that cannot be carried out — a base ref that resolves to no commit, a named path that does not exist
+    # or lies outside the repository, the plugin manifest, the `project.toml` at the root of the repository when
+    # it decides on a skipped file, a reviewed file, a guideline or a stored findings document that cannot be
+    # read — returns 1 with one line on standard error naming the cause, and writes no manifest. A headless
+    # dispatch that fails returns 1 with one line on standard error naming the cause; the manifest written for
+    # it stays.
 
     # Contract:
     # A scope whose content matches a scope reviewed before takes the findings of that review and writes no
@@ -1058,8 +1063,9 @@ class ReviewPhase:
       ReviewError: If the base ref resolves to no commit, a named path lies outside the repository, the plugin
         manifest cannot be read or declares no language or extension, a findings document cannot be read or carries
         no list of findings, or a headless dispatch fails.
-      CheckSetupError: If the plugin manifest cannot be read or declares no language, or a named path inside the
-        repository does not exist.
+      CheckSetupError: If the plugin manifest cannot be read or declares no language, a named path inside the
+        repository does not exist, the `project.toml` at the root of the repository decides on a skipped file and
+        cannot be read, or the plugin's scaffold manifest cannot be read while the changed files are listed.
       OSError: If a reviewed file, a guideline, a directory to list or the manifest cannot be read or written, or
         the Claude CLI cannot be started.
     """

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -14,8 +14,9 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.knowledge-sweep
-source_sha: cfa3d936d4f8c8dab40b8e4bc1ded7cd7d0b1c06
-surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
+source_sha: d7b529cf9b284a7412ca71f48dfa948f4fe136b4
+surface_sha: 8bf1ede25129745d5f37d52abfa955ddb8cec05be15bbd49201c67cf1d372c8e
+code_sha: 4766cc9bbd070cc0764fcb857f7bd1e4410ddeebb772bd680bcfb164e6adbde1
 ---
 # Troubleshooting
 
@@ -155,7 +156,7 @@ surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 
 **Symptom**: `/lazy-wiki.configure` finishes creating or editing a scope, but its Phase 9 outcome reads `absent` instead of `refreshed` or `unchanged` — the Coverage section was not touched.
 
-**Likely cause**: Phase 9 refreshes the `## Coverage` section of the installed `lazy-wiki.navigation` rule, which is what every session reads to decide whether a question must route through `/lazy-wiki.query`. `absent` means neither `<repo-root>/.claude/rules/lazy-wiki.navigation.md` nor `~/.claude/rules/lazy-wiki.navigation.md` exists — the rule itself was never installed, so sessions get no coverage trigger at all, regardless of how many scopes you've configured. The same refresh — and the same `absent` outcome when the rule is missing — also fires from `/lazy-wiki.configure mirror` (a mirror's `mirror_path` glob joins the scope's `paths`) and from `/lazy-wiki.configure terms` whenever it adds or drops a dictionary-protection entry in a wiki scope's `exclude_paths`.
+**Likely cause**: Phase 9 refreshes the `## Coverage` section of the installed `lazy-wiki.navigation` rule, which is what every session reads to decide whether a question must route through `/lazy-wiki.query`. `absent` means neither `<repo-root>/.claude/rules/lazy-wiki.navigation.md` nor `~/.claude/rules/lazy-wiki.navigation.md` exists — the rule itself was never installed, so sessions get no coverage trigger at all, regardless of how many scopes you've configured. The same refresh — and the same `absent` outcome when the rule is missing — also fires from `/lazy-wiki.configure mirror`, because a mirror's `mirror_path` glob joins the scope's `paths`.
 
 **Fix**: Run `/lazy-wiki.install`, which writes the `lazy-wiki.navigation` rule in one pass — the shipped text plus a Coverage section rendered from any scopes already configured (or the placeholder when there are none). Then re-run `/lazy-wiki.configure` so Phase 9 can fill in or refresh Coverage for new or edited scopes.
 
@@ -213,11 +214,11 @@ surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 
 ## `/lazy-wiki.configure terms` stops removing a scope: a git repository lives inside the dictionary directory
 
-**Symptom**: Removing a terms scope stops before it asks what to do with the dictionary directory, because the directory holds a `.git`.
+**Symptom**: While removing a terms scope you answer `delete` to the question about the dictionary directory, and the wizard stops without deleting it and names a `.git` path.
 
-**Likely cause**: A nested repository inside the dictionary directory means a delete would destroy more than term files.
+**Likely cause**: A git repository lives inside the dictionary directory, so deleting the directory would destroy more than term files. The check runs only after you choose `delete`.
 
-**Fix**: Check what that repository is and remove it yourself if it is not needed, or answer `keep` so the directory stays in the worktree, no longer served.
+**Fix**: The directory is left as it is, and the scope's settings entry is already removed, so nothing serves it any more. Check what that nested repository is, then delete the directory yourself if you do not need it. Answering `keep` never runs this check.
 
 ---
 
@@ -271,13 +272,13 @@ surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 
 ---
 
-## `/lazy-wiki.audit` shows almost nothing because no scope is configured
+## `/lazy-wiki.audit` shows no wiki-scope findings because no scope is configured
 
-**Symptom**: Running `/lazy-wiki.audit` (without a scope id) prints no per-scope findings, only a `retired` and a `domains` section at most, and the command exits 0.
+**Symptom**: Running `/lazy-wiki.audit` (without a scope id) prints no per-wiki-scope findings.
 
-**Likely cause**: No scopes exist — the wiki is off, or you removed the last scope. An empty scope list is not an error: the audit runs, and only the repo-level `retired` and `domains` sections can carry findings.
+**Likely cause**: No scopes exist — the wiki is off, or you removed the last scope. An empty scope list is not an error: the audit still runs. The repo-level `retired` and `domains` sections can carry findings, and so can the checks of your terms scopes and of the structure map.
 
-**Fix**: Nothing is broken. If you expected per-scope checks, run `/lazy-wiki.configure` to create a scope, then re-run `/lazy-wiki.audit`.
+**Fix**: Nothing is broken. If you expected per-wiki-scope checks, run `/lazy-wiki.configure` to create a scope, then re-run `/lazy-wiki.audit`.
 
 ---
 
@@ -305,7 +306,7 @@ surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 
 **Symptom**: `/lazy-wiki.audit` flags a finding named `domain-output-in-scope` for a scope.
 
-**Likely cause**: The scope's `paths` glob reaches into the generated domain-spec tree (`docs/domains/` by default). That tree is excluded from every wiki scope structurally — it's `/lazy-wiki.domain-sync`'s output, not a wiki-curated node — so the glob claims coverage over files nothing there ever populates, and no file ends up with two writers only because the check catches the overlap first.
+**Likely cause**: The scope's `paths` glob reaches into the generated domain-spec tree (`docs/domains/` by default). That tree is excluded from every wiki scope structurally — it's `/lazy-wiki.domain-sync`'s output, not a wiki-curated node — so no file there has two writers and no curator touches the tree. The finding only says that the glob claims more than the scope covers.
 
 **Fix**: Narrow the scope's `paths` glob via `/lazy-wiki.configure` so it no longer reaches the domain-spec output directory, and matches only the material the scope is meant to curate.
 
@@ -327,7 +328,7 @@ surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 
 **Likely cause**: That routine watches something the structure map does not describe, or it splits one tick's changes into several jobs instead of one job carrying every changed path (a retired grouping key is still on it). A single large commit would then dispatch hundreds of jobs.
 
-**Fix**: For a drifted `path_filter`, re-run `/lazy-wiki.install`; it brings the filter current on every registered structure-scan routine. A lingering grouping key is rewritten by the core `routine-migrate` verb. `/lazy-wiki.configure structure` re-registers the drifted routines whole and fixes either.
+**Fix**: For a drifted `path_filter`, re-run `/lazy-wiki.install` or `/lazy-wiki.configure structure`; either brings the filter current on the registered structure-scan routines. Neither removes a lingering `group_globs` or `group` key, because re-registering keeps the keys the wiki does not manage. For that key, run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> routine-migrate --apply` from the repository root, where `<core-cli>` is the core plugin's `bin/lazycortex-core` file. It rewrites the tracked settings file, so commit the change.
 
 ---
 
@@ -377,7 +378,7 @@ surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 
 **Likely cause**: The curator subagent encountered a problem applying curation to a specific node — for example, a malformed `apply-node` input, a schema violation in the node's existing wiki frontmatter, or a file the curator could not read.
 
-**Fix**: The remaining nodes in the run are unaffected. The skipped node will be picked up automatically on the next `/lazy-wiki.relink` run (it will appear in the plan's `classify[]` or `link[]` set again). If the same node is skipped repeatedly, inspect that node's wiki frontmatter for unexpected values and run `/lazy-wiki.audit` to surface any `broken-wiki-block` findings.
+**Fix**: The remaining nodes in the run are unaffected. Do not count on the next `/lazy-wiki.relink` to retry the skipped node: the run still moves the sync anchor to the current commit, and an incremental plan takes only the paths changed since that anchor. To retry it through relink, make a real edit to the document's text, commit it, and run `/lazy-wiki.relink <scope-id>` again. A node that failed at classification is also queued again by the weekly rescan while the daemon is running. If the same node is skipped repeatedly, inspect its wiki frontmatter for unexpected values and run `/lazy-wiki.audit` to surface any `broken-wiki-block` findings.
 
 ---
 
@@ -505,9 +506,9 @@ surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 
 **Symptom**: The `/lazy-wiki.domain-sync` report lists one or more groups under `unknown_groups` instead of generating or updating their docs.
 
-**Likely cause**: Code carries `Domain(<group>)` markers whose group name isn't in the dictionary yet — a genuinely new group, a block still filed under `Domain(unfiled):`, or a dictionary rename that left the old group name behind in code.
+**Likely cause**: Code carries `Domain(<group>)` markers whose group name isn't in the dictionary yet — a genuinely new group, a typo, or a dictionary rename that left the old group name behind in code. Blocks filed under `Domain(unfiled):` are never listed here, because `unfiled` is a reserved name.
 
-**Fix**: For one or two groups, add the group to the dictionary by hand and re-run `/lazy-wiki.domain-sync`. When several groups are reported at once, or the blocks sit under `unfiled`, run `/lazy-wiki.knowledge-sweep` instead — it grows the dictionary with you and refiles the code's blocks under the accepted group names before the next sync. `/lazy-wiki.audit` also flags this condition.
+**Fix**: For one or two groups, add the group to the dictionary by hand and re-run `/lazy-wiki.domain-sync`. When several groups are reported at once, run `/lazy-wiki.knowledge-sweep` instead — it grows the dictionary with you and refiles the code's blocks under the accepted group names before the next sync. `/lazy-wiki.audit` also flags this condition.
 
 ---
 

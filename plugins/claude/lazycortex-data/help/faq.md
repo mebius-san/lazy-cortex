@@ -1,6 +1,6 @@
 ---
 chapter_type: faq
-summary: Short answers about how lazycortex-data checks YAML, JSON and TOML files, what runs automatically, and which agent or command to reach for.
+summary: "Short answers about how lazycortex-data checks YAML, JSON and TOML files, what runs automatically, and which agent or command to reach for."
 no_diagram: true
 source_skills:
   - lazy-data.install
@@ -10,16 +10,17 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-25
-source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
-surface_sha: 14679d5f7564499995b29318822d311b733106f5bc6b3c0e65fcea6875447cd1
+last_regen: 2026-12-30
+source_sha: 1379ad65deead12bd389ffe17c89caefc95e5c19
+surface_sha: ae029c0cef2f44b2135155c212beb6ebf41ef3831da717bffd72188a5e38eb5b
+code_sha: 149513a1492122fa156d8f2777f5411507f85c4d8ccba04a5fff056090613681
 ---
 
 # Frequently asked questions
 
 ## Which files does the plugin check?
 
-Files that end in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`. Dependency folders, vendored code, virtual environments, the settings folders of an Obsidian vault or an editor, the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores are never walked. `/lazy-data.install` also writes `exclude = ["tests/**", "specs/**"]` into the `[data.dcf]` table of `project.toml`, so test fixtures and the spec catalog in the project root stay out of directory walks. A `specs` directory deeper in the tree is still checked, and so is a file you name explicitly. A project that already has its own `exclude` list gets the catalog entry when you run `/lazy-core.setup` after the update; that step adds the directory `spec.vault_root` names, or `specs` when it names none. If it cannot extend your list in place, its report names the entry for you to add by hand.
+Files that end in `.yaml`, `.yml`, `.json`, `.webmanifest`, `.jsonc`, `.json5`, `.jsonl` or `.toml`; a `.webmanifest` file is checked as JSON. Files that programs write are skipped: everything inside a folder whose name starts with a dot (except `.claude-plugin` and `.github`), everything inside `node_modules` or `vendor`, and every `package-lock.json` and `.obsidian.manifest.json`. An `include` glob in the `[data.dcf]` table of `project.toml` brings skipped files back, but never anything inside `.git/` or a file git ignores. Files git ignores are also left out when a folder is walked. `/lazy-data.install` also writes `exclude = ["tests/**", "specs/**"]` into the `[data.dcf]` table of `project.toml`, so test fixtures and the spec catalog in the project root stay out of directory walks. A `specs` directory deeper in the tree is still checked, and so is an excluded file you name explicitly, unless it is one of the skipped files above. A project that already has its own `exclude` list gets the catalog entry when you run `/lazy-core.setup` after the update; that step adds the directory `spec.vault_root` names, or `specs` when it names none. If it cannot extend your list in place, its report names the entry for you to add by hand.
 
 ## How do I set the plugin up, and is it safe to run again?
 
@@ -27,7 +28,7 @@ Run `/lazy-data.install` in the project. It asks you nothing and is safe to re-r
 
 ## How do I run the checks by hand?
 
-Run `bash ./cli/chk-data all -q` from the project root, or pass a file or directory instead of the whole project. The wrapper carries no exec bit, so it is started through `bash`. After `/lazy-data.install` the `chk-data` launcher in `~/.local/bin` does the same from any directory below the project, provided `~/.local/bin` is on your `PATH`.
+Run `bash ./cli/chk-data all -q` from the project root, or pass a file or directory instead of the whole project. Naming a skipped file that no `include` glob brings back stops the run with an error. The wrapper carries no exec bit, so it is started through `bash`. After `/lazy-data.install` the `chk-data` launcher in `~/.local/bin` does the same from any directory below the project, provided `~/.local/bin` is on your `PATH`.
 
 ## What is the difference between `/lazy-data.check-style` and `chk-data`?
 
@@ -35,7 +36,7 @@ Run `bash ./cli/chk-data all -q` from the project root, or pass a file or direct
 
 ## Do I need to run anything after Claude edits a data file?
 
-No. A hook runs the `dcf` phase of the checker on every file Claude writes or edits and hands any findings back as context for the next turn. It prints nothing for a clean file and never blocks an edit. It does not run yamllint or the guideline review, so run `chk-data all -q` or `/lazy-data.check-style` before you commit.
+No. A hook runs the `dcf` phase of the checker on each data file Claude writes or edits and hands any findings back as context for the next turn. It passes over files that programs write (unless `include` brings them back) and files under `exclude`. It prints nothing for a clean file and never blocks an edit. It does not run yamllint or the guideline review, so run `chk-data all -q` or `/lazy-data.check-style` before you commit.
 
 ## Why did `chk-data all` stop partway with "FAILED at"?
 
@@ -55,11 +56,11 @@ In the overlay files `yaml_guidelines.md`, `json_guidelines.md` and `toml_guidel
 
 ## How do I silence a finding?
 
-Put a `waiver: <reason>` comment on the line directly above the line the finding names, in the comment syntax of the format. Only `duplicate-key`, `trailing-comma` and `language` can be waived among the `dcf` checks, and nearly every yamllint finding can be. JSON and JSON Lines have no comments, so nothing in them can be waived. The reason must make the data right as written, not explain why a fix was skipped. Where the data can simply be fixed, fix it.
+Put a `waiver: <reason>` comment on the line directly above the line the finding names, in the comment syntax of the format. Only `duplicate-key`, `trailing-comma` and `language` can be waived among the `dcf` checks, and nearly every yamllint finding can be. JSON and JSON Lines have no comments, so nothing in them (`.webmanifest` files included) can be waived. The reason must make the data right as written, not explain why a fix was skipped. Where the data can simply be fixed, fix it.
 
 ## Can I exclude a folder or loosen a limit to make a check pass?
 
-The `[data.dcf]` table of `project.toml` holds `exclude`, `allowed_languages`, `max_line_length` and `spec_link_paths` (the spec directories whose files a comment may not name by path; empty turns that check off), but changing any of them to get a check through needs your explicit approval for that exact change. The same goes for an extra waiver where the data could be fixed, a project yamllint configuration and a tool directive inside a file. The reviewer flags a diff that weakens the pipeline, and `/lazy-data.check-style` never edits the settings itself. A file you name explicitly on the command line is checked even when an `exclude` glob matches it; an edit under an excluded path is checked by nothing.
+The `[data.dcf]` table of `project.toml` holds `exclude`, `include`, `allowed_languages`, `max_line_length` and `spec_link_paths` (the spec directories whose files a comment may not name by path; empty turns that check off). Changing `exclude`, `allowed_languages`, `max_line_length` or `spec_link_paths` to get a check through needs your explicit approval for that exact change. The same goes for an extra waiver where the data could be fixed, a project yamllint configuration and a tool directive inside a file. The reviewer flags a diff that weakens the pipeline, and `/lazy-data.check-style` never edits the settings itself. A file you name explicitly on the command line is checked even when an `exclude` glob matches it. The exception is a file that programs write: there `exclude` wins over `include`, even when you name the file. The edit hook stays silent on every excluded path.
 
 ## Why does `chk-data review` exit 2?
 
@@ -87,7 +88,7 @@ English, whatever language the file's values, your documents or the dispatch pro
 
 ## How do I check that everything is wired up correctly?
 
-Run `/lazy-data.audit`. It is read-only and prints one line per check with a severity of `PASS`, `INFO`, `WARN` or `FAIL`, and the repair route when a finding asks for an action. One of its checks reads the `[data.dcf]` table the way `chk-data` does and verifies every key: `exclude`, `allowed_languages` and `spec_link_paths` must be lists of strings, every language must be a known one and `max_line_length` a positive integer. A missing file, table or key is valid and means the default. Most findings route to a re-run of `/lazy-data.install`. A few need something else: an incomplete plugin tree is fixed by updating the plugin, and a file holding your own text, such as an overlay with the wrong header or a `project.toml` the checker refuses, is fixed by hand.
+Run `/lazy-data.audit`. It is read-only and prints one line per check with a severity of `PASS`, `INFO`, `WARN` or `FAIL`, and the repair route when a finding asks for an action. One of its checks reads the `[data.dcf]` table the way `chk-data` does and verifies every key: `exclude`, `include`, `allowed_languages` and `spec_link_paths` must be lists of strings, every language must be a known one and `max_line_length` a positive integer. A missing file, table or key is valid and means the default. Another check warns about a stale `<!-- overrides: <heading> -->` marker in your overlays under `docs/guidelines/data/`: each marker must name exactly one heading of the canon file the overlay refines. Most findings route to a re-run of `/lazy-data.install`. A few need something else: an incomplete plugin tree is fixed by updating the plugin, and a file holding your own text, such as an overlay with the wrong header or a stale marker, or a `project.toml` the checker refuses, is fixed by hand.
 
 ## What does `/lazy-data.help` do?
 

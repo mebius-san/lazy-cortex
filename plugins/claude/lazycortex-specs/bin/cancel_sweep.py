@@ -64,7 +64,7 @@ _EXIT_FAILED = 2
 _EXIT_REFUSED = 1
 
 
-def sweep(repo: Path, *, dry_run: bool = False, today: str | None = None) -> dict:
+def sweep(repo: Path, *, dry_run: bool = False) -> dict:
   """
   Apply the cancel cascade to every cancelled asset whose documents were left behind.
 
@@ -80,7 +80,6 @@ def sweep(repo: Path, *, dry_run: bool = False, today: str | None = None) -> dic
   Args:
     repo: The repository root, or any directory under the one holding `.claude/lazy.settings.json`.
     dry_run: When True, list the assets left behind and write nothing.
-    today: Optional ISO date forwarded into the woken release members' History lines.
 
   Returns:
     `{"pending", "swept", "refused", "failed"}` — the asset folders left behind, as paths relative to the settings
@@ -128,7 +127,7 @@ def sweep(repo: Path, *, dry_run: bool = False, today: str | None = None) -> dic
     note = folder / f"{folder.name}{_MD_SUFFIX}"
     running = asset_uncancel.read_running_job(note)
     try:
-      swept = asset_uncancel.sweep_cancelled(folder, today = today)
+      swept = asset_uncancel.sweep_cancelled(folder)
     # waiver: one asset's failure must not leave the assets after it unswept; it is named in the result and the
     # run exits as failed
     except Exception as error:  # pylint: disable=broad-exception-caught

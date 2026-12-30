@@ -29,10 +29,13 @@ import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 import doc_history as _doc_history  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import core_settings as _core_settings  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-from errors import ParseError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+from errors import GitOpsError, ParseError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # The verb's program name and argument spellings.
@@ -105,7 +108,8 @@ def is_decision_clean(repo: Path, file_path: Path, *, bot_emails: set[str], boun
       leaves the frontmatter unparseable always is, and never makes the call fail.
     - A commit of another system identity and a bookkeeping commit are passed over, neither judged nor ending the
       span.
-    - Uncommitted edits in the working tree are never read.
+    - An uncommitted edit of the document itself is never read, while an uncommitted change of one of its parts
+      counts as an edit.
 
   Notes:
     - Reads the document's history through git; nothing is written.
@@ -118,10 +122,12 @@ def is_decision_clean(repo: Path, file_path: Path, *, bot_emails: set[str], boun
 
   Returns:
     True when no operator commit since the review's newest own commit changed anything in the body but the ready
-    banner's box ticks, including when there is no such commit.
+    banner's box ticks and the operator changed no part of the document, including when there is no such commit.
 
   Raises:
-    RuntimeError: If the document's revisions cannot be read through git.
+    RuntimeError: If the document's revisions cannot be read through git, or the settings cannot be read.
+    GitOpsError: If the history or the status of the document's parts cannot be read.
+    OSError: If a part cannot be listed, or git cannot be launched.
   """
 
   # Contract:
@@ -129,7 +135,11 @@ def is_decision_clean(repo: Path, file_path: Path, *, bot_emails: set[str], boun
   # boundary identity) changed nothing in the body but the ticks of the ready banner's boxes. Several such commits
   # are judged together: a text edit followed by a commit that only ticks a box NEVER counts as clean, and a
   # commit of another system identity in between NEVER ends the span. With no operator commit since the review's
-  # newest own commit, the answer is clean.
+  # newest own commit and no part changed by the operator, the answer is clean.
+
+  # Contract:
+  # A part of the document the operator changed since the review's newest own commit makes the answer dirty,
+  # whether the change is committed or not. An uncommitted edit of the document itself NEVER does.
 
   # Contract:
   # Only the body is the document's text: a change of the frontmatter beside a tick NEVER makes the answer dirty.
@@ -151,6 +161,11 @@ def is_decision_clean(repo: Path, file_path: Path, *, bot_emails: set[str], boun
   # stamping it on save, is never an edit; a change that leaves the frontmatter broken is one. Only the review's
   # own answer ends the span: a change by another part of the system, such as a curator linking terms, answers
   # nothing and is passed over, and so are bookkeeping changes.
+
+  # guard: an edit of a part is an edit of the document
+  if _coordinator_dispatch.list_operator_parts(repo, file_path, _coordinator_dispatch.load_settings(
+      _core_settings.query_settings_root_for(file_path))):
+    return False
 
   # newest first, every commit up to the review's newest own commit is the operator's span
   rel = str(file_path.resolve().relative_to(repo.resolve()))
@@ -220,7 +235,7 @@ def main(argv: list[str]) -> int:
         bot_emails = _coordinator_dispatch.collect_bot_emails(settings),
         boundary_emails = _coordinator_dispatch.collect_boundary_emails(settings),
     )
-  except RuntimeError as error:
+  except (RuntimeError, GitOpsError) as error:
     sys.stdout.write(json.dumps({ _ERROR_KEY: str(error) }) + "\n")
     return 1
 

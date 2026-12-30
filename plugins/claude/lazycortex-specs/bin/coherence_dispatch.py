@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +25,15 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_size  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import coherence  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -88,6 +96,7 @@ _SPEC_PATH_KEY = "spec_path"
 _KIND = "kind"
 _CHECKED = "checked"
 _NEIGHBOURS = "neighbours"
+_PARTS = "parts"
 _JOB_ID = "job_id"
 _DROPPED = "dropped"
 _STATUS = "status"
@@ -150,22 +159,16 @@ def _wiki_neighbours(repo: Path, doc: str) -> list[str] | None:
 
 def _level_docs(folder: Path, repo: Path) -> list[str]:
   """
-  List the markdown files lying directly in a level folder.
+  List the documents of a level folder, in either form.
 
   Args:
     folder: The product root or catalog root folder.
     repo: The repository root.
 
   Returns:
-    The repo-relative files, not descending into subfolders; empty when the folder does not exist.
+    The repo-relative files, not descending into assets and nested products; empty when the folder does not exist.
   """
-  # guard: a product whose folder is missing holds no document
-  if not folder.is_dir():
-    return []
-  return [
-      (folder / name).relative_to(repo).as_posix()
-      for name in sorted(os.listdir(folder)) if name.endswith(_MD_SUFFIX) and (folder / name).is_file()
-  ]
+  return [ path.relative_to(repo).as_posix() for path in doc_paths.list_documents(folder) if path.is_file() ]
 
 
 def _hierarchy_neighbours(repo: Path, doc: str) -> tuple[list[str], list[str]]:
@@ -177,9 +180,9 @@ def _hierarchy_neighbours(repo: Path, doc: str) -> tuple[list[str], list[str]]:
     doc: The repo-relative document.
 
   Returns:
-    A pair of lists. The first holds the documents lying directly in the root folder of the document's own product.
-    The second holds those lying directly in the root folder of the enclosing level (the parent product, or the
-    catalog root for a top-level product) and of each product nested directly inside.
+    A pair of lists. The first holds the documents of the root folder of the document's own product, each a lone
+    file or the note of its own folder. The second holds those of the root folder of the enclosing level (the parent
+    product, or the catalog root for a top-level product) and of each product nested directly inside.
 
   Raises:
     KeyError: If a product record involved lacks `spec_path`.
@@ -188,10 +191,11 @@ def _hierarchy_neighbours(repo: Path, doc: str) -> tuple[list[str], list[str]]:
   # Domain(spec.coherence):
   # # The product hierarchy always supplies neighbours, wiki or not
   # Whether or not a wiki covers a document, the level documents of its own product, of the product that encloses it,
-  # and of the products nested directly inside it are its neighbours. A level document is one lying directly in the
-  # root folder of its level, not in the folder of an asset. The catalog root counts as the enclosing level of a
-  # top-level product, and a document at the catalog root has the catalog's own level documents and those of the
-  # top-level products as neighbours. The wiki's neighbours are added to these, never put in their place.
+  # and of the products nested directly inside it are its neighbours. A level document is one of the root folder of
+  # its level, a lone file there or the note of its own folder, not a document of an asset. The catalog root counts
+  # as the enclosing level of a top-level product, and a document at the catalog root has the catalog's own level
+  # documents and those of the top-level products as neighbours. The wiki's neighbours are added to these, never put
+  # in their place.
 
   settings_root = spec_paths.find_settings_root(repo)
   content_root = spec_paths.spec_content_root(settings_root)
@@ -314,6 +318,53 @@ def collect_neighbours(repo: Path, doc: str) -> list[str]:
   return sorted(_ranked_neighbours(repo, doc))
 
 
+def _list_parts(repo: Path, doc: str) -> list[str]:
+  """
+  List the parts of a document.
+
+  Args:
+    repo: The repository root.
+    doc: The repo-relative document.
+
+  Returns:
+    The repo-relative parts, sorted; empty for a document that is one file.
+
+  Raises:
+    OSError: If a file cannot be read.
+  """
+  return sorted(part.relative_to(repo).as_posix() for part in doc_parts.list_parts(repo / doc))
+
+
+def _add_note(repo: Path, rel: str) -> list[str]:
+  """
+  Name a neighbour the way a check takes it.
+
+  Args:
+    repo: The repository root.
+    rel: The repo-relative neighbour.
+
+  Returns:
+    The neighbour alone; for a part of a split document, the document's note and then the part.
+
+  Raises:
+    OSError: If a file cannot be read.
+  """
+  path = repo / rel
+
+  # guard: only a markdown file with no type of its own can be a part
+  if path.suffix != _MD_SUFFIX or not path.is_file() or doc_paths.is_document(path):
+    return [ rel ]
+  try:
+    note = doc_size.find_typed(path)
+  except (OSError, ValueError):
+    return [ rel ]
+
+  # guard: an owner that is not on disk makes no document
+  if note == path or not doc_paths.is_document(note):
+    return [ rel ]
+  return [ note.relative_to(repo).as_posix(), rel ]
+
+
 def _ranked_neighbours(repo: Path, doc: str) -> list[str]:
   """
   List the eligible neighbours of a document in priority order.
@@ -325,20 +376,33 @@ def _ranked_neighbours(repo: Path, doc: str) -> list[str]:
   Returns:
     The wiki's neighbours first, then the level documents of the document's own product root, then those of the
     parent product and of the nested products. Each group is in sorted order, each document appears once at its
-    first place, and the document itself is left out.
+    first place, and the document itself is left out with its parts. A part of a split neighbour stands after the
+    note of its document.
 
   Raises:
+    OSError: If a file cannot be read.
     KeyError: If a product record involved lacks `spec_path`.
   """
-  # the wiki's neighbours first, then the own product's level documents, then the enclosing and nested ones
-  own, others = _hierarchy_neighbours(repo, doc)
-  tiers = [ sorted(_wiki_neighbours(repo, doc) or []), sorted(own), sorted(others) ]
 
-  # each eligible document once, at its first and so highest-priority place
+  # Domain(spec.coherence):
+  # # A split neighbour is compared by its note and the parts that concern the check
+  # A neighbour split into parts takes part through its note, which holds what is true of the whole, and through
+  # those of its parts the wiki links with the checked document. Its other parts are not handed over, so a large
+  # neighbour does not push the smaller ones out of the check. A checked document in parts is compared as a whole,
+  # and the neighbours of each of its parts are its neighbours.
+
+  # the wiki's neighbours first, then the own product's level documents, then the enclosing and nested ones
+  checked = [ doc, *_list_parts(repo, doc) ]
+  own, others = _hierarchy_neighbours(repo, doc)
+  linked = { path for rel in checked for path in _wiki_neighbours(repo, rel) or [] }
+  tiers = [ sorted(linked), sorted(own), sorted(others) ]
+
+  # each eligible document once, at its first and so highest-priority place, and a part behind its document
   ranked: list[str] = []
   for rel in ( rel for tier in tiers for rel in tier ):
-    if rel != doc and rel not in ranked and _is_eligible(repo, rel):
-      ranked.append(rel)
+    named = _add_note(repo, rel)
+    if named[0] not in checked and _is_eligible(repo, named[0]):
+      ranked.extend(path for path in named if path not in ranked and path not in checked)
   return ranked
 
 
@@ -366,10 +430,9 @@ def _within_budget(repo: Path, ranked: list[str]) -> tuple[list[str], int]:
   # product and its nested products. Within each group the order is sorted. Filling stops at the first document that
   # would exceed the budget, and it and every later one are dropped, so a smaller later document never takes the
   # place of a dropped one. A document is never cut short. The dispatch never writes the checked document's
-  # folder-note. When neighbours are dropped, their number travels with the check's tracking entry, and the history
-  # line written when the check's result lands names both the conflicts found and the number of neighbours dropped.
-  # When not even the first neighbour fits, no check runs, and the number dropped is only reported back to the
-  # coordinator, which records it in the note's history itself.
+  # folder-note. Leaving neighbours out is no fault: their number is only told to whoever asked for the check, and
+  # neither the asset's history nor a report says anything about it. When not even the first neighbour fits, no
+  # check runs, and the number is told the same way.
 
   # the neighbours in priority order, each whole, until the next one would push the total over the budget
   kept: list[str] = []
@@ -385,17 +448,25 @@ def _within_budget(repo: Path, ranked: list[str]) -> tuple[list[str], int]:
   return kept, len(ranked) - len(kept)
 
 
-def _fingerprint(path: Path) -> str:
+def _fingerprint(repo: Path, doc: str) -> str:
   """
   Name a document's current text by a short digest.
 
   Args:
-    path: The document.
+    repo: The repository root.
+    doc: The repo-relative document.
 
   Returns:
-    The first 16 hex digits of the SHA-256 of the document's bytes.
+    The first 16 hex digits of the SHA-256 of the document's bytes, followed by the path and the bytes of each of
+    its parts.
+
+  Raises:
+    OSError: If a file cannot be read.
   """
-  return hashlib.sha256(path.read_bytes()).hexdigest()[:_FINGERPRINT_LEN]
+  digest = hashlib.sha256((repo / doc).read_bytes())
+  for part in _list_parts(repo, doc):
+    digest.update(part.encode(_ENCODING) + (repo / part).read_bytes())
+  return digest.hexdigest()[:_FINGERPRINT_LEN]
 
 
 def _cancel_superseded(repo: Path, job: dict[str, str]) -> None:
@@ -422,29 +493,13 @@ def _cancel_superseded(repo: Path, job: dict[str, str]) -> None:
   gate_dispatch.consume_stale_job(repo, expert, job_id)
 
 
-def _is_check_in_flight(job: dict, doc: str) -> bool:
-  """
-  Tell whether a listed entry is a document's check that has not landed yet.
-
-  Args:
-    job: One entry of the folder-note's coherence list.
-    doc: The repo-relative checked document.
-
-  Returns:
-    True when the entry names `doc` and owes no History line; an entry that landed and only waits for its
-    History line is no longer a check a new one can replace.
-  """
-  return job[JobMarker.DOC] == doc and JobMarker.HISTORY not in job
-
-
 def _retire_listed(repo: Path, note: Path, doc: str) -> None:
   """
   Retire the check listed for a document on its folder-note when no new check replaces it.
 
   The listed check is cancelled when it has not finished, as a replaced one is, and its entry is dropped from the
   folder-note's list; the entries of other documents are kept. A document with no listed check leaves the list
-  untouched, and so does an entry that already landed and only owes its History line: it is neither cancelled nor
-  dropped.
+  untouched.
 
   Args:
     repo: The repository root.
@@ -452,14 +507,14 @@ def _retire_listed(repo: Path, note: Path, doc: str) -> None:
     doc: The repo-relative checked document.
   """
   jobs = spec_job_markers.coherence_jobs(repo, note)
-  listed = [ job for job in jobs if _is_check_in_flight(job, doc) ]
+  listed = [ job for job in jobs if job[JobMarker.DOC] == doc ]
 
   # guard: nothing listed for the document, nothing to retire
   if not listed:
     return
   for job in listed:
     _cancel_superseded(repo, job)
-  kept = [ job for job in jobs if not _is_check_in_flight(job, doc) ]
+  kept = [ job for job in jobs if job[JobMarker.DOC] != doc ]
   spec_job_markers.update(repo, note, { JobMarker.COHERENCE_JOBS: kept })
 
 
@@ -468,7 +523,8 @@ def _queue(repo: Path, doc: str, kept: list[str]) -> str:
   Queue the coherence job of a document through the core runtime.
 
   Asking again for the same text of a document joins the check already under way; a changed text queues a new one.
-  The payload lists the neighbours sorted, by repo-relative path; the job carries no copy of them.
+  The payload lists the neighbours sorted, and the parts of a split checked document, by repo-relative path; the job
+  carries no copy of them.
 
   Args:
     repo: The repository root.
@@ -479,6 +535,7 @@ def _queue(repo: Path, doc: str, kept: list[str]) -> str:
     The queued job's id.
 
   Raises:
+    OSError: If the document or one of its parts cannot be read.
     RuntimeError: If the core CLI does not resolve or refuses the dispatch, or answers naming no job.
   """
 
@@ -490,16 +547,21 @@ def _queue(repo: Path, doc: str, kept: list[str]) -> str:
   # A check job is handed its inputs in two ways. The document under check and the check's own protocol arrive as
   # text in the first message of the job, so the checker never opens those files. The protocol for signalling to the
   # operator and the neighbour documents are handed over by name, and the checker reads them from the working tree
-  # as they stand when it reads them.
+  # as they stand when it reads them. The parts of a document under check that is split are handed over by name too.
+
+  # the parts are named only for a document that has them
+  payload: dict[str, str | list[str]] = { _KIND: CoherenceJob.KIND, _CHECKED: doc, _NEIGHBOURS: sorted(kept) }
+  if parts := _list_parts(repo, doc):
+    payload[_PARTS] = parts
 
   # the checked document and the check's own protocol are marked as text of the first message; the signals protocol
   # and the neighbours stay named
   bundle = {
       gate_dispatch.WireKey.EXPERT: CoherenceJob.EXPERT,
-      gate_dispatch.WireKey.PAYLOAD: { _KIND: CoherenceJob.KIND, _CHECKED: doc, _NEIGHBOURS: sorted(kept) },
+      gate_dispatch.WireKey.PAYLOAD: payload,
       gate_dispatch.WireKey.SOURCE: gate_dispatch.build_embedded_entries([ doc ]),
       gate_dispatch.WireKey.RESULT: gate_dispatch.build_result_entries([ CoherenceJob.RESULT ]),
-      gate_dispatch.WireKey.DEDUP_KEY: f"{doc}{CoherenceJob.DEDUP_SUFFIX}:{_fingerprint(repo / doc)}",
+      gate_dispatch.WireKey.DEDUP_KEY: f"{doc}{CoherenceJob.DEDUP_SUFFIX}:{_fingerprint(repo, doc)}",
       # the check's own list is complete, so it does not inherit the coordinator's playbooks
       gate_dispatch.WireKey.PROTOCOLS: [
           *gate_dispatch.build_embedded_protocols([ CoherenceJob.PROTOCOL ]), CoherenceJob.SIGNALS_PROTOCOL,
@@ -527,15 +589,12 @@ def dispatch(repo: Path, doc: str) -> dict:
   cases the check already listed for the document is retired like a replaced one, since it read a text the new
   approval replaced: it is cancelled when it has not finished and its entry is dropped from the list, while the
   entries of other documents are kept. When a cancel fails, only a line is written to stderr and the entry is
-  still replaced or dropped. An entry that already landed and only owes its History line is neither replaced,
-  cancelled nor dropped. The folder-note's text is never written or committed here; the number of neighbours
-  dropped over the budget is only reported to the caller and, for a queued check, kept with its entry.
+  still replaced or dropped. The folder-note's text is never written or committed here; the number of neighbours
+  dropped over the budget is only reported to the caller.
 
   Guarantees:
-    - The folder-note lists at most one entry of a check that has not landed per document; a new job replaces the
-      document's earlier entry of such a check in place, and the entries of other documents are kept. An entry
-      that already landed and only owes its History line is never replaced, cancelled or dropped, so it can stand
-      beside the new job's entry for the same document.
+    - The folder-note lists at most one check per document; a new job replaces the document's earlier entry in
+      place, and the entries of other documents are kept.
     - A failed cancel of a replaced job never prevents the replacement.
     - Whenever neighbours are dropped over the budget, their count is reported in the result, queued or not.
     - The neighbours a check names never total more than the text budget.
@@ -548,8 +607,7 @@ def dispatch(repo: Path, doc: str) -> dict:
 
   Returns:
     - `{"checked", "neighbours", "job_id"}` for the queued job, where `neighbours` lists only what was named,
-      sorted, plus `"dropped": n` only when n neighbours were dropped over the budget; the job's entry on the
-      folder-note carries the same `"dropped": n` then.
+      sorted, plus `"dropped": n` only when n neighbours were dropped over the budget.
     - `{"checked", "status": "skipped", "reason": "append-only"}` when the document's type is declared
       `append_only: true`; nothing is queued and the folder-note's list is left as it is.
     - `{"checked", "status": "skipped", "reason": "no-neighbours"}` when the document has no neighbour; nothing is
@@ -579,10 +637,8 @@ def dispatch(repo: Path, doc: str) -> dict:
   # a check listed earlier for the document is left as it was.
 
   # Contract:
-  # The folder-note lists at most one entry of a check that has not landed per document. A new job for a document
-  # replaces that document's earlier entry of such a check in place, and the entries of other documents are kept.
-  # An entry whose check already landed and only owes its History line is never replaced, cancelled or dropped, so it
-  # can stand on the list beside the new job's entry for the same document.
+  # The folder-note lists at most one check per document. A new job for a document replaces that document's earlier
+  # entry in place, and the entries of other documents are kept.
 
   # Contract:
   # A failed cancel of a replaced job never prevents the replacement; the entry is replaced regardless.
@@ -628,17 +684,20 @@ def dispatch(repo: Path, doc: str) -> dict:
   # document's check is kept, so the tick lands each result when it finishes
   job_id = _queue(repo, doc, kept)
   entry: dict = { JobMarker.DOC: doc, JobMarker.EXPERT: CoherenceJob.EXPERT, JobMarker.JOB_ID: job_id }
-  if dropped:
-    entry[JobMarker.DROPPED] = dropped
-  jobs = spec_job_markers.coherence_jobs(repo, note)
-  listed = any(_is_check_in_flight(job, doc) for job in jobs)
-  for job in jobs:
-    if _is_check_in_flight(job, doc) and job[JobMarker.JOB_ID] != job_id:
+  jobs: list[dict] = []
+  for job in spec_job_markers.coherence_jobs(repo, note):
+    # guard: the check of another document is kept as it is
+    if job[JobMarker.DOC] != doc:
+      jobs.append(job)
+      continue
+    if job[JobMarker.JOB_ID] != job_id:
       _cancel_superseded(repo, job)
-  jobs = [ entry if _is_check_in_flight(job, doc) else job for job in jobs ] if listed else [ *jobs, entry ]
+    if entry not in jobs:
+      jobs.append(entry)
+  jobs = jobs if entry in jobs else [ *jobs, entry ]
   spec_job_markers.update(repo, note, { JobMarker.COHERENCE_JOBS: jobs })
 
-  # the neighbours left out over the budget are counted in the summary; the landing history line reports them
+  # the neighbours left out over the budget are only counted in the summary
   summary: dict[str, str | int | list[str]] = { _CHECKED: doc, _NEIGHBOURS: sorted(kept), _JOB_ID: job_id }
   if dropped:
     summary[_DROPPED] = dropped

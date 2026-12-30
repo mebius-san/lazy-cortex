@@ -1,18 +1,19 @@
 ---
 chapter_type: walkthrough
 summary: "Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How the pieces fit"
-  request: "Sequence diagram showing a user dispatching a job via /lazy-expert.dispatch-job, the daemon picking it up from the .experts/.jobs/ queue, the expert agent writing response.json + DONE marker, and the user collecting the result via /lazy-expert.collect-job. Nodes: User, Claude session, .experts/.jobs/ queue, daemon (runner), expert agent."
+  request: "Sequence diagram showing a user dispatching a job via /lazy-expert.dispatch-job, the daemon picking it up from the .experts/.jobs/ queue, the expert agent writing response.json, the daemon (runner) then writing the DONE marker, and the user collecting the result via /lazy-expert.collect-job. Nodes: User, Claude session, .experts/.jobs/ queue, daemon (runner), expert agent."
   kind_hint: sequence
 source_skills:
   - lazy-core.install
   - lazy-expert.dispatch-job
   - lazy-expert.list-jobs
   - lazy-expert.collect-job
-source_sha: 015d8403f1e31751008539a30ba74ba01e4cac43
-surface_sha: 1d5402808da6189fd38673ba3e1077edef39cbeca8a3191c720e1e83bfef9782
+source_sha: f20de49f0dbc27a2ad1ab8c23ac1963199dcf037
+surface_sha: fd71f00e6486b1d0651f447b290a47dd4c7a7c095cdfbd1f09a5fe836dd8cb94
+code_sha: ddc5f0c3e24779ebdb2ed27a8c53654356a9be6a1544282f7275e447845d65d6
 ---
 # Add a named expert and dispatch your first async job
 
@@ -43,7 +44,8 @@ Run `/lazy-core.install` in the repo you want the async team to work in. Alongsi
 - Registers the built-in routines — the queue-draining `lazy-expert.pump`, `lazy-runtime.doctor`, `lazy-core.index-guard`, a daily `lazy-core.runtime-gc` cleanup, a weekly `lazy-core.autocheckup`, and a weekly `lazy-memory.cleanup` — in `lazy.settings.json[routines]`, again unconditionally. The memory cleanup runs every Monday at 05:00: it removes the memory of a registered expert that keeps none, rebuilds the tag index, and queues a cleaning job for each expert whose notes changed or whose plugins were updated since its last cleaning. Re-running install fills in default keys an older registration lacked. The daemon is never required for the queue itself to exist.
 - Restores externally-sourced working directories when the repo declares any (directories it does not carry in git). It reads what is already on record and only asks once, on a fresh checkout with nothing recorded: link them from a source root you name, or leave them. If git can see the freshly linked directories, it offers to append the missing `.gitignore` lines — decline and the tree stays dirty, so a daemon on this checkout halts on its first tick.
 - Installs the `lazy-claude` wrapper into `~/.local/bin/` for any other daemon on the host that wants the shared subscription rate-limit guard. It is host-wide and needs no action from you here.
-- Seeds `lazy.settings.json[daemon]` with `enabled: false` as the default and never asks about it. Install does not set up the background daemon: it never creates a supervisor unit from scratch and does not ask `daemon.run_here`. Both belong to `/lazy-core.daemon-setup`, which you run only if you decide the project should get a daemon (see below). The one exception is a project whose daemon is already enabled and runs from another checkout on this host: install then brings that checkout current — it refreshes its sandbox file and expert permissions, and re-renders its supervisor unit only when the unit changed. It never writes a tracked file there. If the daemon runs on a different machine, install tells you to run `/lazy-core.setup` there instead. Install also removes, without asking, a supervisor unit it finds for a checkout the project does not name as its daemon driver, since a leftover unit keeps a duplicate daemon alive.
+- Seeds `lazy.settings.json[daemon]` with `enabled: false` as the default and never asks about it. Install does not set up the background daemon: it never creates a supervisor unit from scratch and does not ask `daemon.run_here`. Both belong to `/lazy-core.daemon-setup`, which you run only if you decide the project should get a daemon (see below). The one exception is a project whose daemon is already enabled and runs from another checkout on this host: install then brings that checkout current — it refreshes its sandbox file and expert permissions, and re-renders its supervisor unit only when the unit changed. It never writes a tracked file there. If the daemon runs on a different machine, install tells you to run `/lazy-core.setup` there instead. Install also removes, without asking, a supervisor unit it finds for a checkout the project does not name as its daemon driver, since a leftover unit keeps a duplicate daemon alive. When the daemon starts at boot, removing or changing its unit needs you: install prints the command to run in a terminal and never runs it itself.
+- On a project whose daemon is enabled and runs from a checkout on this host, puts the live session launcher in place and asks once whether test jobs may start live Claude sessions outside the job sandbox. The answer is kept and not asked again. With no daemon, which is the default, this step does nothing.
 - Derives the `daemon.git` block from the checkout, never asking: `base_branch` is the current branch, and `remote_sync` is `pull_push` when the checkout has an `origin` remote. A checkout with no `origin` never pushes, and a detached `HEAD` leaves the block unseeded until you re-run install on a branch. An existing block, hand-tuned or not, is left as it is.
 - Does **not** seed `daemon.token_env`. Whenever the daemon process actually runs — the supervisor or the manual shim, never `/lazy-runtime.tick` — it refuses to start under the machine's ambient login and instead requires an explicit token, named by this key. Setting it is on you; see the queue-draining bullet below.
 - Pins LF line endings for the whole checkout, unconditionally: writes `* text=auto eol=lf` as the first rule in `<repo>/.gitattributes`, so git checks out text files with LF on every machine regardless of OS or `core.autocrlf`. This matters most for the daemon checkout below — a checkout synced between machines by something other than git (Dropbox, for example) is exactly how CRLF or half-written files creep in.
@@ -53,8 +55,8 @@ Run `/lazy-core.install` in the repo you want the async team to work in. Alongsi
 
 Confirm two things are in place before dispatching:
 
-- **The expert you want to dispatch to is registered.** Check `lazy.settings.json[experts]`. The two built-in maintenance experts (`runtime.doctor`, `core.autocheckup`) are always there after install, so a key besides `_version` does not mean your own expert exists. If the one you need is missing, install the plugin that ships it, or re-run `/lazy-core.install` after adding your own agent with `expert_protocol:` frontmatter.
-- **Decide how the queue gets drained.** With `daemon.enabled` left at its default `false`, nothing drains the queue automatically — run `/lazy-runtime.tick` by hand whenever you want queued jobs picked up; it runs the same routines, in the same priority order, as the daemon would, and needs no token of its own. If you'd rather have it run continuously, three things need to be true before the daemon process will actually start:
+- **The expert you want to dispatch to is registered.** Check `lazy.settings.json[experts]`. The two built-in maintenance experts (`runtime.doctor`, `core.autocheckup`) are always there after install, so a key besides `_version` does not mean your own expert exists. If the one you need is missing, install the plugin that ships it and run its install skill (`/lazy-core.setup` runs every enabled plugin's), or re-run `/lazy-core.install` after adding your own agent with `expert_protocol:` frontmatter.
+- **Decide how the queue gets drained.** With `daemon.enabled` left at its default `false`, nothing drains the queue automatically — run `/lazy-runtime.tick` by hand whenever you want queued jobs picked up; it runs the due routines in the same priority order as the daemon would, and needs no token of its own. One tick runs at most one queued job; `/lazy-runtime.tick --drain` repeats until the queue is empty or something stops it. A tick is refused while a daemon is running on the same checkout. If you'd rather have it run continuously, three things need to be true before the daemon process will actually start:
   - **`daemon.token_env` is set.** The daemon refuses to run under the machine's ambient login — it requires an explicit OAuth token, named by `daemon.token_env` (a string naming an environment variable, e.g. `"CLAUDE_TOKEN_MYPROJECT"`), resolved from either the real environment or a matching line in `~/.claude/.env`. The daemon reads this key only from the gitignored local overlay `.claude/lazy.settings.local.json` of the checkout it runs from; a value in the tracked `lazy.settings.json` is ignored, because the daemon runs outside the sandbox and a job could otherwise rewrite it. `/lazy-core.install` does not seed this key — set it yourself in that overlay before the daemon's first start. Left absent, blank, or naming a variable that resolves nowhere, the daemon process exits immediately with an explicit error naming what's missing.
   - **`daemon.enabled: true` and `daemon.run_here` name this checkout.** Run `/lazy-core.daemon-setup` — it sets `daemon.enabled`, asks the `run_here` question (which machine and checkout drive the daemon), and installs the supervisor unit (launchd on macOS, systemd on Linux) once you confirm.
   - **The checkout is a plain git clone outside Dropbox.** Dropbox syncs bytes outside git and can bring CRLF or half-written files in from another machine, so the daemon refuses to start in any checkout whose resolved path has a component equal to `Dropbox`, starting with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ending in ` Dropbox` (`Acme Dropbox`). Instead of starting it prints a one-line refusal and records a `daemon_error` incident with cause `dropbox_denied`. Point `daemon.run_here` at a git-only clone outside Dropbox, e.g. `~/lazy-runtime/<repo>`, and run `/lazy-core.daemon-setup` from that clone.
@@ -81,7 +83,7 @@ Three additional fields can be set on a registered expert in `lazy.settings.json
 
 Run `/lazy-expert.dispatch-job` and supply the required inputs:
 
-- `expert_name` — the local key you defined in `lazy.settings.json[experts]` (e.g. `designer`).
+- `expert_name` — a key in `lazy.settings.json[experts]` (e.g. `designer`).
 - `payload` — a dict with three required fields:
   - `kind` — the protocol kind string defined by the expert's contract (e.g. `doc-review`).
   - `role` — a role label for this job (often matches the expert name or describes the task type).
@@ -100,6 +102,9 @@ Optional inputs:
 - `dedup_key` — a string, or a non-empty list of strings, that holds the job against a second dispatch of the same work. When a job with the same key is already queued, dispatch reports its `job_id` with `status: already-queued` instead of queuing a duplicate.
 - `result` — a list of `{"path": "result/<filename>"}` objects; each creates an empty placeholder file for the expert to fill.
 - `can_commit_in_repo` — `true` or `false`, overriding the expert's commit default for this one job.
+- `parallel` — an object `{"paths": [...], "keys": [...]}` that declares the job may run beside another one and names what it will change: paths and masks from the repository root, and free names for anything else. It does not affect the launch yet: the job waits its turn like any other. A malformed object, or a path that is absolute or leaves the repository, is refused.
+
+The payload may also carry `guidelines`, a list of files the expert's work must obey. Dispatch cuts them into pieces for the expert. A file that cannot be cut is named in a warning under the job id; the job is still queued, and the expert reads that file whole.
 
 Example:
 
@@ -122,7 +127,9 @@ If dispatch stops early, the message says why: a payload missing `kind`, `role` 
 
 ### Step 3 — Check the queue while you wait
 
-The queue is drained on the next `lazy-expert.pump` cycle — the daemon's next polling cycle if you have one running, or the next time you (or a routine schedule) run `/lazy-runtime.tick`. While it runs you can check progress at any time with `/lazy-expert.list-jobs`:
+The queue is served by the `lazy-expert.pump` routine, one job at a time — by the daemon's polling cycles if you have one running, or each time you run `/lazy-runtime.tick`. The queue lives in `.experts/`, which git ignores, so a job is seen only by the checkout you dispatched it in. If your daemon runs from another clone, a job dispatched here waits until you tick this checkout.
+
+The pump serves ordinary jobs only from a clean working tree, so commit or stash your own changes first. While it runs you can check progress at any time with `/lazy-expert.list-jobs`:
 
 ```
 /lazy-expert.list-jobs
@@ -155,9 +162,11 @@ A `deferred` job answers neither the `done` nor the `failed` filter, so ask for 
 
 A job can also stay `queued` because its expert has no agent yet — for example, the agent's file is not there. It waits without spending an attempt, the jobs behind it still run, and an incident records the reason; it runs once the agent is found. An expert entry that has no `agent` field at all is different: its job fails.
 
-The `age_sec` column counts seconds since the relevant marker's modification time — useful for spotting jobs that have been sitting a long time.
+The `age_sec` column counts seconds since the job finished or was marked dead, or, before that, since it was queued — useful for spotting jobs that have been sitting a long time.
 
-You can dispatch additional jobs, continue working on the codebase, or run other skills — the queue drains in the background (daemon) or on your next `/lazy-runtime.tick` regardless.
+When a queued job is not being served because the runtime is halted or the working tree is dirty, the listing says `The queue is not being served:` with the reason. Run `/lazy-runtime.recover`. A job can also wait because its provider's usage window is closed or spent, or the provider did not answer; `/lazy-core.providers list` shows which one is held. A job dispatched with `parallel` gets an extra line naming the paths and keys it declared.
+
+You can dispatch additional jobs, continue working on the codebase, or run other skills — the queue drains in the background (daemon) or on your next `/lazy-runtime.tick`.
 
 ### Step 4 — Collect the result
 
@@ -205,21 +214,20 @@ sequenceDiagram
   participant user as User
   participant claudeSession as Claude session
   participant jobsQueue as .experts/.jobs/ queue
-  participant daemon as Daemon runner
-  participant expertAgent as Expert agent
+  participant daemonRunner as daemon (runner)
+  participant expertAgent as expert agent
 
   user->>claudeSession: /lazy-expert.dispatch-job
-  claudeSession->>jobsQueue: write job payload
-  loop poll for new jobs
-    daemon->>jobsQueue: check queue
-  end
-  jobsQueue-->>daemon: job found
-  daemon->>expertAgent: spawn expert agent
+  claudeSession->>jobsQueue: queue the job
+  claudeSession-->>user: job dispatched
+  daemonRunner->>jobsQueue: pick up the job
+  jobsQueue-->>daemonRunner: queued job
+  daemonRunner->>expertAgent: run the job
   expertAgent->>jobsQueue: write response.json
-  expertAgent->>jobsQueue: touch DONE marker
-  Note over jobsQueue,expertAgent: job complete
+  expertAgent-->>daemonRunner: agent run finished
+  daemonRunner->>jobsQueue: write DONE marker
   user->>claudeSession: /lazy-expert.collect-job
-  claudeSession->>jobsQueue: check DONE marker
+  claudeSession->>jobsQueue: check DONE marker and read response.json
   jobsQueue-->>claudeSession: response.json
-  claudeSession-->>user: return result
+  claudeSession-->>user: job result
 ```

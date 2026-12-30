@@ -21,6 +21,15 @@ if TYPE_CHECKING:
   pass
 
 
+_BIN = Path(__file__).resolve().parent
+if str(_BIN) not in sys.path:
+  sys.path.insert(0, str(_BIN))
+
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+
+
 _ENCODING = "utf-8"
 # A byte the encoding cannot read becomes a replacement mark, so a binary file reads as a file without a header
 _DECODE_ERRORS = "replace"
@@ -341,7 +350,7 @@ class PlanReader:
     # folder on that path. A bullet with no such path names no part. One part is reserved and always exists,
     # the smoke part, which the plan need not list. A scenario's part is valid when it is one of these.
 
-    product = re.escape(plan.resolve().parent.name)
+    product = re.escape(doc_paths.home(plan.resolve()).name)
     path_re = re.compile(r"(?:^|[/`\[(\s])" + product + r"/([\w-]+)(?![\w-]|\.\w)")
     parts = { _SMOKE_PART }
 

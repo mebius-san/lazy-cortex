@@ -100,7 +100,7 @@ class ApplyResult:
   written_sections: list[str] = field(default_factory = list)
 
 
-def _load_install_module() -> ModuleType:
+def load_install_module() -> ModuleType:
   """
   Load the sibling review install module under its own module key, once per interpreter.
 
@@ -216,7 +216,7 @@ def apply_class(settings_root: Path,
   # never the values from before it.
 
   settings_root = settings_root.resolve()
-  install = _load_install_module()
+  install = load_install_module()
   cli = install.resolve_core_cli(settings_root)
 
   # the review section as the file carries it; the wizard runs only after the install seeded it
@@ -342,7 +342,7 @@ def main(argv: list[str]) -> int:
         _review_locator.query_settings_root(args.repo), payload[_IN_CLASS],
         edit_marker_style = payload.get(_IN_EDIT_MARKER_STYLE), section_experts = section_experts,
     )
-  except _load_install_module().SettingsRefusedError as refusal:
+  except load_install_module().SettingsRefusedError as refusal:
     return _refuse(refusal.reason)
   except RuntimeError as failure:
     return _refuse(str(failure))

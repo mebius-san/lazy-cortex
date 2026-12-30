@@ -11,13 +11,22 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 # waiver: flat sibling import inside the plugin's bin/ dir — resolved at runtime via PYTHONPATH, not by pylint
-from constants import DaemonKey, GitConfigKey, SettingsFile, SettingsKey  # pylint: disable=import-error
+from constants import (  # pylint: disable=import-error
+  DaemonKey,
+  GitConfigKey,
+  LiveSessionFile,
+  SettingsFile,
+  SettingsKey,
+)
 # waiver: flat sibling import inside the plugin's bin/ dir — resolved at runtime via PYTHONPATH, not by pylint
+from link_trust import is_job_writable, query_stable_path  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_tracked_section, save_section  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from permission_cli import render_like  # pylint: disable=import-error
@@ -25,6 +34,8 @@ from permission_cli import render_like  # pylint: disable=import-error
 from json_canon import write_canonical_json  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import sandbox_scope  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import read_eligible_records  # pylint: disable=import-error
 
@@ -37,6 +48,8 @@ if TYPE_CHECKING:
 _SETTINGS_JSON_REL = ".claude/settings.json"
 # waiver: the interpreter command every plugin call site falls back to when the override is unset
 _DEFAULT_PYTHON_COMMAND = "python3"
+# The source of the live session launcher in this folder
+_LAUNCHER_SOURCE = "lazy_live_session.py"
 # waiver: external env-var name every plugin call site expands, not an internal key
 _PYTHON_ENV_VAR = "LAZYCORTEX_PYTHON"
 # The attribute line that makes git store and check out every text file with LF.
@@ -654,6 +667,7 @@ def record_python_env(repo: Path | str, command: str, executable: str) -> str:
 
   Raises:
     json.JSONDecodeError: If the local settings file exists but is not valid JSON.
+    RightsWriteError: If a routine's process records the command in the local settings file.
   """
 
   # Contract:
@@ -750,6 +764,101 @@ def resolve_unit_interpreter(repo: Path | str) -> str:
   return launcher
 
 
+def _query_launcher_interpreter(repo: Path) -> str:
+  """
+  Choose the interpreter the live session launcher starts under.
+
+  The interpreter lies outside every place a job of the checkout can write, the checkout itself included.
+
+  Notes:
+    - Reads the settings of the checkout, the environment and the search path.
+
+  Args:
+    repo: Root of the checkout install runs for.
+
+  Returns:
+    Absolute path of the interpreter.
+
+  Raises:
+    OSError: If a settings file cannot be read.
+    ValueError: If a job can write the only interpreter found, its path cannot stand on a script's first line, or
+      a settings file is not valid JSON or does not hold a JSON object where one is required.
+  """
+  open_places = [ str(repo.resolve()), *sandbox_scope.query_write_scope(repo) ]
+
+  # a link in a virtual environment there is open to jobs, so the interpreter it was made from is taken instead
+  found = query_stable_path(os.path.abspath(resolve_unit_interpreter(repo)), open_places)
+
+  # guard: an interpreter a job can replace must never run outside its sandbox
+  if is_job_writable(found, open_places):
+    raise ValueError(f"a job can write the interpreter {found}")
+
+  # guard: a space ends the interpreter's path on a script's first line
+  if " " in found:
+    raise ValueError(f"the interpreter path {found} holds a space")
+  return found
+
+
+def install_live_session_launcher(repo: Path | str, home: Path | str) -> str:
+  """
+  Put the live session launcher and the plugin locator it needs into the user's data folder.
+
+  Guarantees:
+    - The launcher starts under an interpreter outside every place a job of the checkout can write, the checkout
+      included, and isolated from the caller's Python settings.
+    - A run that returns `unchanged` leaves the installed files untouched.
+
+  Notes:
+    - Writes into the data folder under the home folder, and creates that folder when it is missing.
+
+  Args:
+    repo: Root of the checkout install runs for.
+    home: The user's home folder.
+
+  Returns:
+    `installed`, `refreshed` or `unchanged`.
+
+  Raises:
+    ValueError: If no interpreter fit for the launcher is found, or a settings file is not valid JSON or does not
+      hold a JSON object where one is required.
+    OSError: If a file cannot be read or written.
+  """
+
+  # Contract:
+  # The launcher runs outside the sandbox of the job that calls it, so its first line MUST name an interpreter no
+  # job of the checkout can replace and MUST isolate it from the caller's Python settings.
+
+  # Contract:
+  # A run that returns `unchanged` MUST leave the installed files untouched.
+
+  source = Path(__file__).resolve().parent
+  folder = Path(home) / LiveSessionFile.LAUNCHER_DIR
+  # waiver: stdlib encoding idiom
+  text = ( source / _LAUNCHER_SOURCE ).read_text(encoding = "utf-8")
+  wanted = {
+    folder / LiveSessionFile.LAUNCHER: ( f"#!{_query_launcher_interpreter(Path(repo))} -I\n{text}", 0o755 ),
+    # waiver: stdlib encoding idiom
+    folder / LiveSessionFile.LOCATOR: ( ( source / LiveSessionFile.LOCATOR ).read_text(encoding = "utf-8"), 0o644 ),
+  }
+
+  # only a file whose text or mode differs is written, each replaced in one step
+  existed = ( folder / LiveSessionFile.LAUNCHER ).exists()
+  stale = {
+    path: ( body, mode ) for path, ( body, mode ) in wanted.items()
+    if not path.is_file() or path.read_bytes() != body.encode() or stat.S_IMODE(path.stat().st_mode) != mode
+  }
+  for path, ( body, mode ) in stale.items():
+    folder.mkdir(parents = True, exist_ok = True)
+    fresh = path.with_name(f"{path.name}.{os.getpid()}.new")
+    fresh.write_bytes(body.encode())
+    fresh.chmod(mode)
+    fresh.replace(path)
+
+  # the outcome word the install skill reports
+  # waiver: install-phase outcome tokens, not reusable domain keys
+  return "unchanged" if not stale else "refreshed" if existed else "installed"
+
+
 def _read_settings_object(path: Path) -> tuple[str | None, dict | None]:
   """
   Read a settings file as text and as a JSON object.
@@ -838,6 +947,7 @@ def ensure_expert_permissions(repo: Path | str) -> dict[str, str | list[str]]:
 
   Raises:
     OSError: If the settings file cannot be read, or it or its parent directory cannot be written.
+    RightsWriteError: If a routine's process changes the local settings file.
   """
 
   # Domain(install.reconciliation):

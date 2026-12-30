@@ -14,6 +14,9 @@ import json
 import os
 import shutil
 
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from rights_guard import refuse_from_routine  # pylint: disable=import-error
+
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   pass
@@ -197,6 +200,7 @@ def move_file(src: str, dst: str, *, prune_src_dir: bool = False) -> dict[str, s
     - An existing target is never overwritten; both files are left as they are.
     - The source directory is never removed while it holds anything; it is pruned only when the move left it empty
       and the caller asked for it.
+    - In a process the daemon started for a routine a file that grants rights is neither moved nor created.
 
   Args:
     src: File to move.
@@ -205,6 +209,9 @@ def move_file(src: str, dst: str, *, prune_src_dir: bool = False) -> dict[str, s
 
   Returns:
     `{"src", "dst", "state", "pruned"}`, where `state` is `moved`, `kept-both`, `absent` or `failed`.
+
+  Raises:
+    RightsWriteError: If a routine's process names a file that grants rights as the source or the target.
   """
 
   # Contract:
@@ -214,6 +221,10 @@ def move_file(src: str, dst: str, *, prune_src_dir: bool = False) -> dict[str, s
   # Contract:
   # The source directory MUST NEVER be removed while it holds anything; pruning is reported only for a directory the
   # move left empty, and only when the caller asked for it.
+
+  # a routine neither takes a file that grants rights away nor puts one in place
+  for path in ( src, dst ):
+    refuse_from_routine(path)
 
   # the outcome starts as "nothing moved" and is refined below
   outcome: dict[str, str | bool] = {
@@ -302,6 +313,7 @@ def cmd_move_file(argv: list[str]) -> int:
 
   Raises:
     SystemExit: If the arguments do not parse.
+    RightsWriteError: If a routine's process names a file that grants rights as the source or the target.
   """
   # the CLI surface: the source/target pair plus the prune switch
   parser = argparse.ArgumentParser(prog = "move-file", description = "Move a consumer file without overwriting.")

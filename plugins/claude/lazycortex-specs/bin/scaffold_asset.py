@@ -3,7 +3,7 @@ Deterministic asset scaffolder — the Python primitive backing the
 `lazycortex-specs scaffold-asset` CLI subcommand.
 
 Replaces the `lazy-spec.create-asset` skill's mechanical work for the
-nested-from-worker path (`lazy-spec.request-apply`'s spawn branch invokes
+nested-from-worker path (`enact-decision`'s spawn branch invokes
 this script directly). The operator-facing wizard at
 `skills/lazy-spec.create-asset/SKILL.md` retains its preamble + question
 flow for operator-invoked use; this primitive owns the deterministic
@@ -64,6 +64,12 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -94,7 +100,7 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 import summary_render  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-from spec_keys import SpecTargetsKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+from spec_keys import AssetShelf, SpecTargetsKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from spec_markers import Markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -340,6 +346,19 @@ def exit_refused(refusal: ScaffoldRefusal) -> NoReturn:
   print(json.dumps({ "outcome": Keys.OUTCOME_ERROR,
                      "error": { "category": refusal.category, "message": refusal.message } }))
   sys.exit(1)
+
+
+def exit_logical(message: str) -> NoReturn:
+  """
+  Print a refusal of invalid input as the CLI's JSON error object on stdout and exit with status 1.
+
+  Args:
+    message: Single-line human-readable cause.
+
+  Raises:
+    SystemExit: Always, with status `1`, after printing the JSON error object with the category `logical`.
+  """
+  exit_refused(ScaffoldRefusal(Keys.CAT_LOGICAL, message))
 
 
 def refusal_exits(entry: Callable[[list[str]], int]) -> Callable[[list[str]], int]:
@@ -1091,6 +1110,9 @@ def scaffold(repo: Path,
   Guarantees:
     - An existing target asset folder is never merged into or overwritten; the scaffold refuses
       the request and creates nothing under it.
+    - No asset takes the name of a folder of finished assets; such a request is refused and creates nothing.
+    - No new bug or change takes the name of a released or cancelled asset of the same folder; such a request is
+      refused and creates nothing.
     - Every seeded document's `spec_source_docs` citations and `## Docs` projection come from the
       scaffold alone; citations a template layer ships never survive into the seeded document.
     - With both `products` and `catalog_guidelines` handed in, every product lookup of the scaffold uses them and
@@ -1167,6 +1189,32 @@ def scaffold(repo: Path,
   # guard: target folder already there, refuse rather than silently overwrite authored docs
   if target_folder.exists():
     fail(Keys.CAT_LOGICAL, f"target folder already exists: {target_folder}")
+
+  # Contract:
+  # An asset NEVER takes the name of a folder of finished assets; such a request is refused and creates nothing.
+
+  # Contract:
+  # A new bug or change NEVER takes the name of a released or cancelled asset of the same folder; such a request is
+  # refused and creates nothing.
+
+  # Domain(spec.lifecycle):
+  # # A finished asset keeps its name taken
+  # A released or cancelled bug or change still owns its name, so no new bug or change of the same folder may take
+  # it. Otherwise an old reference to the name would mean two assets, and the finished one could not come back to
+  # its place in work. The names of the two folders of finished assets are reserved, so no asset of any kind is
+  # called by them. A new bug or change always starts among the ones in work.
+
+  # guard: a shelf's name belongs to the folder of the finished assets
+  if slug in AssetShelf.NAMES:
+    fail(Keys.CAT_LOGICAL, f"the name '{slug}' is reserved for the folder of finished assets")
+  if ( alias_base or asset_type ) in AssetShelf.TYPES:
+    # guard: a new asset starts in work, never on a shelf
+    if asset_shelves.is_shelf(target_folder.parent):
+      fail(Keys.CAT_LOGICAL, f"--path '{path}' names a folder of finished assets")
+
+    # guard: a finished asset keeps its name, and would come back to this very place
+    if ( taken := asset_shelves.locate(target_folder.parent, target_folder) ) is not None:
+      fail(Keys.CAT_LOGICAL, f"the name '{slug}' is taken by a finished asset: {taken}")
   target_folder.mkdir(parents = True, exist_ok = False)
 
   # the substitution tokens every seeded template is filled with: the owning product, its tag and the slug. The
@@ -1208,7 +1256,7 @@ def scaffold(repo: Path,
     if (doc_paint := spec_doc_types.icon_color(repo, doc_type, owner_key, products = products)):
       doc_text = inject_iconize(doc_text, doc_paint[0], doc_paint[1] or "")
     doc_text = _set_source_docs(doc_text, _default_source_docs())
-    doc_path = target_folder / doc
+    doc_path = doc_paths.new_path(target_folder, doc)
     spec_paths.write_text_atomic(doc_path, doc_text)
     produced.append({ Keys.OUT_FILE: str(doc_path.relative_to(repo)),
                       Keys.OUT_STAGE: _initial_stage(repo, doc_type, owner_key, products = products) })

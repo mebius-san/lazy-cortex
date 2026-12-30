@@ -1,18 +1,19 @@
 ---
 chapter_type: walkthrough
-summary: Install the JavaScript tooling in a clean repo, prove the checker stack is wired up, then review your first edit against the guidelines.
+summary: "Install the JavaScript tooling in a clean repo, prove the checker stack is wired up, then review your first edit against the guidelines."
 diagram_spec:
   anchor: "How the first check flows"
-  request: "Sequence of the first-check journey: the user runs /lazy-js.install, which writes rules, cli wrappers, project config and node_modules; the user runs chk-js all -q and tst-js -q to confirm a clean baseline; the user edits a JavaScript file and the check-style hook reports format violations as context right after the edit; the user runs /lazy-js.check-style, which reviews the change, runs chk-js and tst-js, fixes issues and re-verifies; the run ends with zero violations."
+  request: "Sequence of the first-check journey: the user runs /lazy-js.install, which writes rules, cli wrappers, project config and node_modules; the user runs chk-js all -q and reads its output, because a clean baseline is exit 0 with no note: lines (jscf findings are printed as note: lines and still exit 0), and runs tst-js -q, which is refused with exit 1 while the repo has no tests/ directory, as is expected right after the install; the user asks Claude to edit a JavaScript file; Claude's Edit or Write tool call fires the check-style hook, which returns format violations to Claude as context (a file the user edits in their own editor does not fire the hook); the user runs /lazy-js.check-style, which reviews the change, runs chk-js and tst-js, fixes issues and re-verifies; the run ends with zero violations."
 source_skills:
   - lazy-js.install
   - chk
   - tst
   - lazy-js.check-style
   - lazy-js.check-style.sh
-last_regen: 2026-12-25
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
 surface_sha: 09c94d6430ab619107758fedf3069d6aaad7ed8ec7cbd8ac943ba39db0370b92
+code_sha: aef454776533422326126c1e8960fdf50fffa78e1a6613a650b2958c3f3606b7
 ---
 # Install the plugin and run your first check
 
@@ -53,15 +54,15 @@ Verification gate: every step in the report has an outcome, and none is `failed`
 
 ### Step 2 - Run the gate on the clean tree
 
-Run `chk-js all -q`. It runs `jscf`, `cmp`, `tsc` and `eslint` in a fixed order and stops at the first phase that fails. On a clean repo it passes. If it ends with a `NOT CHECKED` line saying `tsc` and `eslint` did not run, `node_modules` could not be used; run `cfg-js` and check again.
+Run `chk-js all -q`. It runs `jscf`, `cmp`, `tsc` and `eslint` in a fixed order and stops at the first phase that fails. Read the output, not only the exit code. The `jscf` format checker prints each finding as a `<path>:<line>: note: [<check>] <message>` line and still exits 0, so its findings neither stop the run nor fail it. A clean result is exit 0 with no `note:` lines. If the run ends with a `NOT CHECKED` line saying `tsc` and `eslint` did not run, `node_modules` could not be used; run `cfg-js` and check again.
 
-Then run `tst-js -q`. It runs the `node:test` suites under `tests/`. Passing tests print nothing and one summary line follows. A repo with no test file yet exits 5 instead of passing silently, which is expected on a brand-new project.
+Then run `tst-js -q`. It runs the `node:test` suites under `tests/`. Passing tests print nothing and one summary line follows. The install does not create a `tests/` directory. While your repo has none, `tst-js` refuses with exit 1 and a `tst: no tests/ directory` line, which is expected on a brand-new project. Once `tests/` exists but holds no JavaScript test, the exit code is 5 instead.
 
-Verification gate: `chk-js all -q` exits 0 and `tst-js -q` reports no failures (or exits 5 because there are no tests yet).
+Verification gate: `chk-js all -q` exits 0 and prints no `note:` lines, and `tst-js -q` reports no failures (or says there are no tests yet, as described above).
 
 ### Step 3 - Edit a JavaScript file
 
-Ask Claude to change or add a `.js`, `.mjs` or `.cjs` file, or edit one yourself. As soon as Claude writes the file, the plugin's check-style hook runs the format checker on that one file and passes any violations back as context, so Claude can fix them on its next turn. The hook registers itself when the plugin is enabled and never blocks an edit. If `node` is missing or older than Node 24, it prints one line saying the check did not run; a clean file is silent.
+Ask Claude to change or add a `.js`, `.mjs` or `.cjs` file. As soon as Claude writes it with its `Edit` or `Write` tool, the plugin's check-style hook runs the format checker on that one file and passes any violations back as context, so Claude can fix them on its next turn. The hook does not fire for a change you make in your own editor; run `chk-js jscf <file>` to check such a file. The hook registers itself when the plugin is enabled and never blocks an edit. If `node` is missing or older than Node 24, it prints one line saying the check did not run; a clean file is silent, and so is a file under an excluded path such as `tests`.
 
 Silence from the hook is not the verdict. It checks format only, one file at a time.
 
@@ -80,12 +81,12 @@ Verification gate: the final line of its report reads `verified-clean`. If it re
 
 ### Step 5 - Confirm zero violations
 
-Run `chk-js all -q` once more yourself. A clean exit means your change passes the gate, and you can commit it with the confidence that the same command means the same thing for you, for Claude and for CI.
+Run `chk-js all -q` once more yourself. Your change passes the gate when the command exits 0 and prints no `note:` lines. An exit code alone does not tell you this, so a CI job that must reject format findings has to read the output too.
 
 ## After you're done
 
 - Re-run `/lazy-js.install` after every plugin update. It refreshes the mirrored rules and wrappers and leaves your own configuration alone.
-- Run `/lazy-js.check-style` after each batch of edits and before committing. Run `chk-js all -q` and `tst-js -q` as the gate itself.
+- Run `/lazy-js.check-style` after each batch of edits and before committing. Run `chk-js all -q` and `tst-js -q` as the gate itself, and read the `chk-js` output for `note:` lines.
 - To make the writer agents honor project-specific style, add it to the overlay stubs the install created under `docs/guidelines/js/`.
 - If the tooling later seems broken, run `/lazy-js.audit`. It is read-only and names a repair route for each finding.
 
@@ -96,24 +97,27 @@ Run `chk-js all -q` once more yourself. A clean exit means your change passes th
 sequenceDiagram
   participant user as User
   participant installSkill as /lazy-js.install
-  participant project as Project files
-  participant cli as chk-js and tst-js
-  participant styleHook as check-style hook
-  participant checkStyleSkill as /lazy-js.check-style
+  participant repo as Repository
+  participant runners as chk-js and tst-js
+  participant claude as Claude
+  participant checkStyleHook as check-style hook
 
   user->>installSkill: run /lazy-js.install
-  installSkill->>project: write rules, cli wrappers, project config, node_modules
-  user->>cli: run chk-js all -q and tst-js -q
-  cli-->>user: clean baseline
-  user->>project: edit a JavaScript file
-  project->>styleHook: file edited
-  styleHook-->>user: format violations as context
-  user->>checkStyleSkill: run /lazy-js.check-style
-  checkStyleSkill->>project: review the change
-  checkStyleSkill->>cli: run chk-js and tst-js
-  cli-->>checkStyleSkill: violations found
-  checkStyleSkill->>project: fix issues
-  checkStyleSkill->>cli: re-verify
-  cli-->>checkStyleSkill: zero violations
-  checkStyleSkill-->>user: run ends with zero violations
+  installSkill->>repo: write rules, cli wrappers, project config and node_modules
+  user->>runners: chk-js all -q
+  runners-->>user: exit 0 with no note: lines is a clean baseline
+  Note over user,runners: jscf findings are printed as note: lines and still exit 0
+  user->>runners: tst-js -q
+  runners-->>user: refused with exit 1 while there is no tests/ directory
+  Note over user,runners: this refusal is expected right after the install
+  user->>claude: edit a JavaScript file
+  claude->>checkStyleHook: Edit or Write tool call fires the hook
+  checkStyleHook-->>claude: format violations as context
+  Note over user,checkStyleHook: a file you edit in your own editor does not fire the hook
+  user->>claude: /lazy-js.check-style
+  claude->>claude: review the change
+  claude->>runners: run chk-js and tst-js
+  runners-->>claude: check and test results
+  claude->>claude: fix issues and re-verify
+  claude-->>user: zero violations
 ```

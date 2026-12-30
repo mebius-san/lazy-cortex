@@ -76,6 +76,9 @@ ROUTE_PLUGIN = "update or reinstall the lazycortex-js plugin"
 ROUTE_CFG = "run cfg-js"
 ROUTE_NODE = "install Node.js >= 24"
 ROUTE_BY_HAND = "fix the file by hand"
+ROUTE_MARKER = ("fix the marker in the overlay by hand: name one heading of the canon, with its enclosing headings "
+                "as `A > B` when the canon repeats it")
+ROUTE_UNREAD = f"{ROUTE_BY_HAND} when it is the project's, else {ROUTE_PLUGIN}"
 
 # Where the consumer keeps its mirrored rules, and the name pattern of the ones this plugin owns
 RULES_REL = ".claude/rules"
@@ -96,6 +99,12 @@ NODE_FLOOR = 24
 
 # Seconds a started subprocess may run before the check reads it as failed to answer
 SUBPROCESS_TIMEOUT = 30
+
+# This plugin and the core plugin whose verbs a check asks, by the names the plugin registry knows them under
+PLUGIN_NAME = "lazycortex-js"
+CORE_PLUGIN = "lazycortex-core"
+# The core command line inside the core plugin root
+CORE_CLI_REL = Path("bin") / "lazycortex-core"
 
 # The consumer settings files: the tracked one and its local overlay
 SETTINGS_REL = ".claude/lazy.settings.json"
@@ -203,6 +212,46 @@ class CoreVerbError(Exception):
 
   Its message carries the reason the verb, or the lookup of the core plugin, gave.
   """
+
+
+def ask_core_verb(consumer_dir: Path, *verb: str) -> dict:
+  """
+  Ask a core-plugin verb about the consumer repository.
+
+  Args:
+    consumer_dir: Absolute path to the consumer repository root.
+    verb: The verb's name and its options, without the repository.
+
+  Returns:
+    The verb's answer.
+
+  Raises:
+    CoreVerbError: The core plugin cannot be located, its verb cannot be started, does not answer in time or
+      refuses, or its answer is not a JSON object.
+  """
+  # guard: without the core plugin nobody can answer
+  try:
+    core, _stage = js_locator.plugin_root(CORE_PLUGIN, consumer_dir, sibling_base = PLUGIN_ROOT.parent)
+    argv = [ sys.executable, str(core / CORE_CLI_REL), *verb, "--cwd", str(consumer_dir) ]
+    done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = "utf-8",
+                          timeout = SUBPROCESS_TIMEOUT)
+  except (js_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
+    raise CoreVerbError(str(error)) from error
+
+  # guard: a verb that refused says why on its stderr; a core without the verb prints its whole usage after that
+  if done.returncode != 0:
+    raise CoreVerbError(done.stderr.partition("\nusage:")[0].strip() or f"{verb[0]} exited {done.returncode}")
+
+  # the answer is one JSON object
+  try:
+    answer = json.loads(done.stdout)
+  except ValueError as error:
+    raise CoreVerbError(f"{verb[0]} printed no JSON answer ({error})") from error
+
+  # guard: an answer of another shape says nothing
+  if not isinstance(answer, dict):
+    raise CoreVerbError(f"{verb[0]} printed no JSON object")
+  return answer
 
 
 def read_consumer_text(path: Path) -> str:
@@ -856,8 +905,6 @@ class Check8Scaffold:
     REGISTRY_REL: Repo-relative path of the scaffold registry file, as the core plugin names it.
     ENTRIES_REL: Plugin-relative path of the manifest naming the consumer-local template paths.
     TEMPLATES_KEY: The manifest key holding the template paths.
-    CORE_PLUGIN: Name of the core plugin that owns the verb.
-    CORE_CLI_REL: Path of the core command line inside the core plugin root.
     VERB_ARGV: Command-line arguments that print the registry of a repository.
     STATUS_KEY: Key of the outcome word in the verb's answer.
     REGISTRY_KEY: Key of the registry in the verb's answer.
@@ -869,8 +916,6 @@ class Check8Scaffold:
   REGISTRY_REL = ".claude/scaffold.registry.json"
   ENTRIES_REL = "templates/js/scaffold.entries.json"
   TEMPLATES_KEY = "templates"
-  CORE_PLUGIN = "lazycortex-core"
-  CORE_CLI_REL = Path("bin") / "lazycortex-core"
   VERB_ARGV = ( "scaffold", "list", "--scope", "project", "--cwd" )
   STATUS_KEY, REGISTRY_KEY, REASON_KEY, STATUS_ERROR = "status", "registry", "message", "error"
 
@@ -900,8 +945,8 @@ class Check8Scaffold:
     """
     # guard: without the core plugin nobody reads the registry
     try:
-      core, _stage = js_locator.plugin_root(self.CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
-      argv = [ sys.executable, str(core / self.CORE_CLI_REL), *self.VERB_ARGV, str(self.consumer_dir) ]
+      core, _stage = js_locator.plugin_root(CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
+      argv = [ sys.executable, str(core / CORE_CLI_REL), *self.VERB_ARGV, str(self.consumer_dir) ]
       done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = "utf-8",
                             timeout = SUBPROCESS_TIMEOUT)
     except (js_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
@@ -942,8 +987,8 @@ class Check8Scaffold:
     try:
       answer = self._list_registry()
     except CoreVerbError as error:
-      return make_finding(Severity.WARN, f"cannot ask {self.CORE_PLUGIN} for the scaffold registry: {error} — "
-                                         f"install or enable the {self.CORE_PLUGIN} plugin, then {ROUTE_INSTALL}")
+      return make_finding(Severity.WARN, f"cannot ask {CORE_PLUGIN} for the scaffold registry: {error} — "
+                                         f"install or enable the {CORE_PLUGIN} plugin, then {ROUTE_INSTALL}")
 
     # guard: the registry file holds the operator's own entries beside the plugins', so one that cannot be read is
     # repaired by hand
@@ -1465,10 +1510,7 @@ class Check17AgentModels:
   Which agents are dispatchable and which lack a tier is the core plugin's knowledge, asked through its own verb.
 
   Attributes:
-    PLUGIN: Name of this plugin, as the verb names the plugin an agent belongs to.
-    CORE_PLUGIN: Name of the core plugin that owns the verb.
-    CORE_CLI_REL: Path of the core command line inside the core plugin root.
-    VERB_ARGV: Command-line arguments that run the verb for a repository.
+    VERB: Name of the verb.
     AGENTS_KEY: Key of the dispatchable agents in the verb's answer.
     MISSING_KEY: Key of the dispatch strings without a tier in the verb's answer.
     PLUGIN_KEY: Key of an agent record naming its plugin.
@@ -1476,10 +1518,7 @@ class Check17AgentModels:
     consumer_dir: Absolute path to the consumer repository root.
   """
 
-  PLUGIN = "lazycortex-js"
-  CORE_PLUGIN = "lazycortex-core"
-  CORE_CLI_REL = Path("bin") / "lazycortex-core"
-  VERB_ARGV = ( "agent-discover", "--cwd" )
+  VERB = "agent-discover"
   AGENTS_KEY, MISSING_KEY, PLUGIN_KEY, DISPATCH_KEY = "agents", "missing", "plugin", "dispatch"
 
   def __init__(self, *, consumer_dir: Path) -> None:
@@ -1502,29 +1541,7 @@ class Check17AgentModels:
       CoreVerbError: The core plugin cannot be located, its verb cannot be started, does not answer in time or
         refuses, or its answer is not a JSON object.
     """
-    # guard: without the core plugin nobody can tell which agents are dispatchable
-    try:
-      core, _stage = js_locator.plugin_root(self.CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
-      argv = [ sys.executable, str(core / self.CORE_CLI_REL), *self.VERB_ARGV, str(self.consumer_dir) ]
-      done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = "utf-8",
-                            timeout = SUBPROCESS_TIMEOUT)
-    except (js_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
-      raise CoreVerbError(str(error)) from error
-
-    # guard: a verb that refused says why on its stderr
-    if done.returncode != 0:
-      raise CoreVerbError(done.stderr.strip() or f"agent-discover exited {done.returncode}")
-
-    # the answer is one JSON object
-    try:
-      answer = json.loads(done.stdout)
-    except ValueError as error:
-      raise CoreVerbError(f"agent-discover printed no JSON answer ({error})") from error
-
-    # guard: an answer of another shape names no agents
-    if not isinstance(answer, dict):
-      raise CoreVerbError("agent-discover printed no JSON object")
-    return answer
+    return ask_core_verb(self.consumer_dir, self.VERB)
 
   @answer_unreadable
   def run(self) -> Finding:
@@ -1538,19 +1555,19 @@ class Check17AgentModels:
     try:
       answer = self._discover()
     except CoreVerbError as error:
-      return make_finding(Severity.WARN, f"cannot ask {self.CORE_PLUGIN} which agents lack a model tier: {error} — "
-                                         f"install or enable the {self.CORE_PLUGIN} plugin, then {ROUTE_INSTALL}")
+      return make_finding(Severity.WARN, f"cannot ask {CORE_PLUGIN} which agents lack a model tier: {error} — "
+                                         f"install or enable the {CORE_PLUGIN} plugin, then {ROUTE_INSTALL}")
 
     # the agents of this plugin the repository can dispatch
     agents = answer.get(self.AGENTS_KEY)
     own = sorted(
       str(agent.get(self.DISPATCH_KEY)) for agent in ( agents if isinstance(agents, list) else [] )
-      if isinstance(agent, dict) and agent.get(self.PLUGIN_KEY) == self.PLUGIN
+      if isinstance(agent, dict) and agent.get(self.PLUGIN_KEY) == PLUGIN_NAME
     )
 
     # guard: a repository that dispatches none of them needs no tier for them
     if not own:
-      return make_finding(Severity.INFO, f"this repository can dispatch no agent of {self.PLUGIN} (the plugin is "
+      return make_finding(Severity.INFO, f"this repository can dispatch no agent of {PLUGIN_NAME} (the plugin is "
                                          f"not enabled for it), so no model tier is needed")
 
     # the ones no settings layer gives a tier
@@ -1558,7 +1575,7 @@ class Check17AgentModels:
     untiered = sorted(dispatch for dispatch in own if isinstance(missing, list) and dispatch in missing)
     if untiered:
       return make_finding(Severity.WARN, f"no model tier for {untiered} in agent_models — {ROUTE_INSTALL}")
-    return make_finding(Severity.PASS, f"all {len(own)} dispatchable agents of {self.PLUGIN} have a model tier")
+    return make_finding(Severity.PASS, f"all {len(own)} dispatchable agents of {PLUGIN_NAME} have a model tier")
 
 
 # ----------------------------------------------------------------------------------------
@@ -1836,6 +1853,96 @@ class Check22HomeWrappers:
     return make_finding(Severity.PASS, f"per-user wrappers in {target_dir} are current and executable")
 
 
+# ----------------------------------------------------------------------------------------
+class Check24OverlayLinks:
+  """
+  Verify every `overrides` link of the project's overlays names exactly one heading of the canon it refines.
+
+  Which links are stale is the core plugin's knowledge, asked through its own verb.
+
+  Attributes:
+    VERB: Name of the verb.
+    PLUGIN_OPTION: The verb's option naming the plugin whose overlays are judged.
+    STALE_KEY: Key of the stale links in the verb's answer.
+    WARNINGS_KEY: Key of the problems that kept the verb from judging a link.
+    OVERLAY_KEY: Key of a stale link holding the overlay's path.
+    HEADING_KEY: Key of a stale link holding the heading of the overlay section.
+    NAMES_KEY: Key of a stale link holding the text the link names.
+    CANON_KEY: Key of a stale link holding the canon file.
+    CLEAN_MESSAGE: The message of a PASS.
+    consumer_dir: Absolute path to the consumer repository root.
+  """
+
+  VERB = "guidelines-overlay-check"
+  PLUGIN_OPTION = "--plugin"
+  STALE_KEY, WARNINGS_KEY = "stale", "warnings"
+  OVERLAY_KEY, HEADING_KEY, NAMES_KEY, CANON_KEY = "overlay", "heading", "names", "canon"
+  CLEAN_MESSAGE = "no `overrides` link of the project's overlays is stale"
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Bind the check to the consumer repository it audits.
+
+    Args:
+      consumer_dir: Absolute path to the consumer repository root.
+    """
+
+    # the repository whose overlays are asked about
+    self.consumer_dir: Path = consumer_dir
+
+  def _find_stale(self) -> tuple[list[dict], list]:
+    """
+    Ask the core plugin which overlay links do not name exactly one canon heading.
+
+    Returns:
+      The stale links, and the problems that kept the verb from judging a link.
+
+    Raises:
+      CoreVerbError: The core plugin gives no answer, or one without the two lists.
+    """
+
+    # both lists of the verb's answer
+    answer = ask_core_verb(self.consumer_dir, self.VERB, self.PLUGIN_OPTION, PLUGIN_NAME)
+    stale, warnings = answer.get(self.STALE_KEY), answer.get(self.WARNINGS_KEY)
+
+    # guard: an answer of another shape must not read as an answer without a stale link
+    if not isinstance(warnings, list) or not isinstance(stale, list) or \
+       not all(isinstance(link, dict) for link in stale):
+      raise CoreVerbError(f"{self.VERB} printed no list of stale links")
+    return stale, warnings
+
+  @answer_unreadable
+  def run(self) -> Finding:
+    """
+    Report the overlay links that lead to no canon section, or to several.
+
+    Returns:
+      Finding with severity PASS or WARN.
+    """
+
+    # guard: a core verb that cannot answer leaves the question open, and its reason is told
+    try:
+      stale, warnings = self._find_stale()
+    except CoreVerbError as error:
+      return make_finding(Severity.WARN, f"cannot ask {CORE_PLUGIN} which overlay links are stale: {error} — "
+                                         f"install or enable the {CORE_PLUGIN} plugin, then {ROUTE_INSTALL}")
+
+    # a stale link leaves the project's section unpaired with the canon section it changes
+    if stale:
+      links = "; ".join(
+        f"{link.get(self.OVERLAY_KEY)}, section `{link.get(self.HEADING_KEY)}`, names "
+        f"`{link.get(self.NAMES_KEY)}` of {link.get(self.CANON_KEY)}" for link in stale
+      )
+      return make_finding(Severity.WARN, f"`overrides` markers that do not name exactly one canon heading: {links} "
+                                         f"— {ROUTE_MARKER}")
+
+    # a file or a plugin the verb could not use leaves its links unjudged
+    if warnings:
+      return make_finding(Severity.WARN, f"not every overlay link could be checked: "
+                                         f"{'; '.join(str(warning) for warning in warnings)} — {ROUTE_UNREAD}")
+    return make_finding(Severity.PASS, self.CLEAN_MESSAGE)
+
+
 # The checks by the name the command line takes
 CHECKS: dict[str, type[_AuditCheck]] = {
   "check1": Check1RulesMirror,
@@ -1857,6 +1964,7 @@ CHECKS: dict[str, type[_AuditCheck]] = {
   "check20": Check20Engines,
   "check21": Check21JscfKeys,
   "check22": Check22HomeWrappers,
+  "check24": Check24OverlayLinks,
 }
 
 # Number of command-line words a call carries: the script, the check name, the consumer directory

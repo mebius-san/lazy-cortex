@@ -52,7 +52,13 @@ Invoked by: the operator, manually. No hook drives it — a reconcile over every
 
 ### `reconcile-commit [<sha> | <git-watch item JSON>]`
 
-Repaint every directory one commit touched, then commit the notes whose icons drifted. The unit of work is the whole directory rather than the changed file, because a note's color can depend on its siblings and the triggering commit need not touch a markdown file at all. Only a note whose entire diff against HEAD — staged and unstaged — is confined to its own `iconize_icon` / `iconize_color` lines joins the commit; a note whose divergence reaches any other line, and a note git does not yet track, is left uncommitted and untouched, so an operator gesture or another writer's payload never rides a bot commit. Exits 6 when the repaint commit does not land.
+Repaint every directory one commit touched, then commit the notes whose icons drifted. The unit of work is the whole directory rather than the changed file, because a note's color can depend on its siblings and the triggering commit need not touch a markdown file at all. Only a note whose entire diff against HEAD — staged and unstaged — is confined to its own `iconize_icon` / `iconize_color` lines joins the commit; a frontmatter block that holds nothing else counts as part of them, fences included, so a note without frontmatter gets its icon committed too. A note whose divergence reaches any other line, and a note git does not yet track, is left uncommitted, so an operator gesture or another writer's payload never rides a bot commit. Exits 6 when the repaint commit does not land.
+
+A note the run repainted but could not commit, for either reason, gets its previous text back, so the run never leaves the tree dirty by its own write. The result names it in `restored`, and the error ledger gets a warning incident `iconize-note:<path>`. The incident closes on its own once a later run repaints that note without a failure, or once the note is gone.
+
+The run works in parts: it writes and commits up to 25 notes before it starts on the next ones, so a large repaint makes several commits. A SIGTERM never comes between a write and its commit. A run cut off before its last note exits 7 when it stopped by itself at half of the time the daemon allows (`LAZY_ROUTINE_TIMEOUT_SEC`), and 143 when a SIGTERM stopped it. The next run for the same commit goes on with the notes left. Notes a killed run wrote and did not commit are landed first by the next run for any commit. The memory of a cut-off run lives in `.runtime/lazy-obsidian/repaint/`.
+
+A callback that does not answer within 10 seconds is waited for once per run. Every note whose icon depends on it keeps its icon keys and is named in the result's `error`. A commit the routine made itself is skipped.
 
 Invoked by: the `lazy-obsidian.repaint` daemon routine, which passes the git-watch item.
 
@@ -75,9 +81,11 @@ The worker lives at `${CLAUDE_PLUGIN_ROOT}/bin/iconize_sync.py`. Invoke via:
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Validation error (no or unknown subcommand, bad args, invalid `--validate-entry` payload) |
+| 1 | Validation error (no or unknown subcommand, bad args, invalid `--validate-entry` payload); a `reconcile-commit` run that could not repaint a note, put its previous text back, or clear its stale index entry — the result's `error` names the trouble; any unexpected failure of a subcommand |
 | 5 | Version drift (incompatible icon-map schema — `check-versions`) |
 | 6 | Repaint commit did not land (`reconcile-commit`) |
+| 7 | The run stopped by itself with notes left for the next run of the same commit (`reconcile-commit`) |
+| 143 | A SIGTERM stopped the run; everything it wrote is committed or put back (`reconcile-commit`) |
 
 Nothing else is an error. A target path that does not exist, and an icon-map that is missing, unreadable, or malformed, both leave the run inert at exit 0 — icons are cosmetic and a hook must never block a commit over one; the reason goes to stderr.
 

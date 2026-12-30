@@ -8,9 +8,10 @@ source_skills:
   - lazy-data.install
   - chk
   - lazy-data.check-style
-last_regen: 2026-12-25
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: 05d166711a18b278f27e774ffff6a6ad2714dbdab8b46b9682cfa0994fdf469c
+last_regen: 2026-12-30
+source_sha: 1379ad65deead12bd389ffe17c89caefc95e5c19
+surface_sha: e2b1517d4c1ac7974fdd2754841ae1697e5bc91a9254a232cf0011b9156bedcf
+code_sha: e7b0da7ba55bb7410d901d1e796b9b6e5be0cb673fa6993b81d619bf137e2f3b
 ---
 
 # Install and first check
@@ -37,7 +38,7 @@ You have a project full of YAML, JSON and TOML files that nobody has held to a s
 2. **Verify the install.** Read the outcome lines before moving on.
    - A path warning on the launcher step means `~/.local/bin` is not on your `PATH`. Nothing is broken: use `bash ./cli/chk-data` in the steps below.
    - `yamllint-via-uvx` means `chk-data` will fetch yamllint on demand. `yamllint-missing` means neither yamllint nor `uv` was found; install `uv` and re-run `/lazy-data.install` (it is safe to re-run), otherwise the YAML structure phase cannot run.
-   - `project-manual-edit` means `project.toml` does not parse; fix the problem the note names and re-run.
+   - `project-manual-edit` means install could not add its keys to `project.toml`: the file does not parse, or it defines `data` or `data.dcf` in a form a key cannot be added to. Make the edit the note names and re-run.
 
    If you want a read-only confirmation instead of reading the outcome lines, run `/lazy-data.audit`.
 
@@ -49,9 +50,15 @@ You have a project full of YAML, JSON and TOML files that nobody has held to a s
 
    `all` runs the `dcf` phase (parsing, duplicate keys, layout, comments) and then the `yml` phase (YAML structure through yamllint). Each finding prints as `path:line: note: [check] message`, and each phase ends with a summary line, either `Success: no issues found in N source files` or `Found M issues in K of N source files`. On a project that has never been checked, expect a long list. That is the point of this step: it is the distance between your files and the canon, not a failure of the install.
 
-   Two places stay out of this report. The `exclude` list that install writes into `[data.dcf]` of `project.toml` is `["tests/**", "specs/**"]`, so neither phase reads your test fixtures or the spec catalog in the project root, with its mockups and data samples. A `specs` directory deeper in the tree is still checked, and so is any file you name on the command line. If your table already had its own `exclude` list, install leaves it as it was.
+   Some files stay out of this report.
 
-4. **Read the stop line, if there is one.** The first phase that exits non-zero ends the run and prints `chk all: FAILED at <phase> — not run: <phases after it>` on standard error. The phases it names did not run, so their findings are still unknown. Fix what stopped the run, then run the command again. If the `yml` phase stops with a line naming the pinned yamllint version, go back to step 2.
+   - **Your own exclusions.** The `exclude` list that install writes into `[data.dcf]` of `project.toml` is `["tests/**", "specs/**"]`. Neither phase therefore reads your test fixtures or the `specs` directory in the project root, where a spec catalog with its mockups and data samples lives by default. A `specs` directory deeper in the tree is still checked, and so is an excluded file you name on the command line. If your table already had its own `exclude` list, install leaves it as it was.
+   - **Built-in skips.** `chk-data` also skips everything inside `node_modules`, `vendor` and folders whose name starts with a dot, except `.claude-plugin` and `.github`. It skips `package-lock.json` and `.obsidian.manifest.json` too. Naming such a file does not check it: the run stops with an error. An `include` pattern in `[data.dcf]` brings skipped files back, unless git ignores them or an `exclude` pattern matches them.
+
+4. **Read the stop line, if there is one.** A phase that exits non-zero ends the run and names itself on standard error.
+   - `chk all: FAILED at dcf — not run: yml` means `dcf` could not start, or the one file you named cannot be read or parsed. The YAML structure findings are still unknown. Fix what stopped the run, then run the command again.
+   - `chk all: FAILED at yml` has nothing after it, because `yml` is the last phase. It also appears when the only cause is that findings are left, which is normal for a first baseline.
+   - If the `yml` phase stops with a line naming the pinned yamllint version, go back to step 2.
 
 5. **Pick one file.** Choose a single data file with a handful of findings, ideally one you are about to change anyway. A small file keeps this first pass short; the same steps apply to every other file later.
 
@@ -80,12 +87,12 @@ You have a project full of YAML, JSON and TOML files that nobody has held to a s
 
 ## After you're done
 
-- **From now on the hook does part of the work.** After every edit Claude makes to a data file, the `dcf` phase runs on that file and its findings come back as context for the next turn. It never blocks an edit and stays silent on a clean file.
+- **From now on the hook does part of the work.** After Claude edits a data file the check covers, the `dcf` phase runs on that file and its findings come back as context for the next turn. It checks nothing for a file `chk-data` skips, or for a path an `exclude` pattern matches, such as `tests/**` and `specs/**`. It never blocks an edit and stays silent on a clean file.
 - **Repeat the pass on the next file**, or on a directory: `bash ./cli/chk-data all <dir>/ -q`. Run `/lazy-data.check-style` after each batch of data edits and before committing.
 - **New files** start from the canon: the templates install synced into `.claude/templates/data/` give each format its skeleton.
 - **Your own rules** go in the overlay stubs under `docs/guidelines/data/`. Install never overwrites them.
 - **After every plugin update**, re-run `/lazy-data.install`; it is idempotent and refreshes what the plugin owns. If something stops working, `/lazy-data.audit` names the repair route.
-- **An older project gets the spec catalog exclusion from `/lazy-core.setup`.** Re-running install does not change an `exclude` list that is already there. `/lazy-core.setup` applies a migration step that appends your spec catalog (`specs/**`, or the directory `spec.vault_root` names) and keeps your other entries and comments. If it cannot extend the list in place, its report names the entry for you to add by hand.
+- **`/lazy-core.setup` completes the exclusions.** Re-running install does not change an `exclude` list that is already there. `/lazy-core.setup` applies migration steps that append `tests/**` and your spec catalog (`specs/**`, or the directory `spec.vault_root` names) to a list that lacks them, and keep your other entries and comments. This matters for a fresh install too: install always writes `specs/**`, so a catalog that `spec.vault_root` puts elsewhere is checked until `/lazy-core.setup` appends it. If a list cannot be extended in place, the setup report names the entry for you to add by hand.
 
 ## Journey at a glance
 

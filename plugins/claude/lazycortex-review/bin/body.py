@@ -234,19 +234,19 @@ def _drop_sections(
     drop_history: bool,
 ) -> str:
   """
-  Walk `body` H1 sections and remove those that match the policy.
+  Remove the H1 sections of `body` that match the policy.
 
   When `drop_owned` is `True`, any section whose first non-empty content line is a tag
   (spec inv 8) is removed. This covers any foreign-owned overlay — they are not "main writer's body" —
   including ownerless tagged sections (`#protected/...`, `#consumer/...`), which are always
   removed under the policy. A report's discussion block is the main writer's body and is kept.
-  When `drop_history` is `True`, the `# History` section
-  (titled exactly `History`, with or without an ownership tag) is also removed.
+  When `drop_history` is `True`, each of the review's journals, recognised by its ownership tag and never by its
+  title, is also removed.
 
   Args:
     body: Document body (no frontmatter).
     drop_owned: Whether tagged sections other than the discussion block are removed.
-    drop_history: Whether the `# History` section is removed.
+    drop_history: Whether the review's journals are removed.
 
   Returns:
     `body` with the matching H1 sections removed; preamble content before the first H1
@@ -265,9 +265,9 @@ def _drop_sections(
     section_text = body[start:end]
     section_body_only = section_text[len(_heading_line_for(start, end, body)):]
 
-    # the # History section is governed solely by drop_history — never by the drop_owned
+    # a journal of the review is governed solely by drop_history — never by the drop_owned
     # policy, even though the historian's tag is ownerless.
-    if _parser.is_historian_section(section_body_only):
+    if _parser.is_journal_section(section_body_only):
       if not drop_history:
         keep_ranges.append((start, end))
       continue
@@ -527,16 +527,20 @@ def strip_owned_h1_sections(
     preserve_section_ids: set[str] | None = None,
 ) -> str:
   """
-  Remove every owned H1 section from `body`, keeping unowned sections and `# History`.
+  Remove every owned H1 section from `body`, keeping unowned sections and the review's journals.
 
-  `# History` is always kept even if it carries an ownership tag. Sections without an
+  The review's journals are always kept although they carry ownership tags. Sections without an
   ownership tag are kept. `preserve_section_ids` is an optional set of section-ids (the
   second component of the ownership tag); sections whose section-id appears in the set
   survive the strip. Spec § Stage 7: terminal section-ids are always preserved; validation
   section-ids only when the caller's finalize policy keeps them (the operator approved without
   further validation and the section carries concerns). The caller assembles the
   set. Used at finalize so post-approve validation sections and pre-approve section-writer
-  artefacts are removed, leaving only operator-authored prose and `# History`.
+  artefacts are removed, leaving only operator-authored prose and the review's journals.
+
+  Args:
+    body: Document body (no frontmatter).
+    preserve_section_ids: The section-ids whose sections survive; `None` preserves none.
 
   Returns:
     `body` with owned H1 sections removed according to the policy.
@@ -552,7 +556,7 @@ def strip_owned_h1_sections(
   for start, end, _title, _heading in spans:
     section_text = body[start:end]
     heading_len = len(_heading_line_for(start, end, body))
-    if _parser.is_historian_section(section_text[heading_len:]):
+    if _parser.is_journal_section(section_text[heading_len:]):
       keep_ranges.append((start, end))
       continue
     owner = _owner_of_section(section_text[heading_len:])
@@ -575,7 +579,7 @@ def strip_sections_by_id(body: str, section_ids: set[str]) -> str:
   Guarantees:
     - Only an H1 section whose first content line is a well-formed `#expert/<name>/<section-id>` tag with its section
       id in the set is removed, heading, tag and content together.
-    - `# History`, untagged sections, foreign tagged sections and every other byte stay as they are.
+    - The review's journals, untagged sections, foreign tagged sections and every other byte stay as they are.
 
   Args:
     body: Document body (no frontmatter).
@@ -637,23 +641,6 @@ def strip_discussion(body: str) -> str:
     cursor = end
   keep_ranges.append((cursor, len(body)))
   return "".join(body[s:e] for s, e in keep_ranges)
-
-
-def _extract_history_section(body: str) -> str | None:
-  """
-  Extract the full text of the `# History` section from `body`.
-
-  Returns:
-    The historian section text from its heading through the next H1 or EOF, or `None` when
-    no historian section exists in `body`.
-  """
-  spans = _enumerate_h1_spans(body)
-  for start, end, _title, _heading in spans:
-    section_text = body[start:end]
-    heading_len = len(_heading_line_for(start, end, body))
-    if _parser.is_historian_section(section_text[heading_len:]):
-      return section_text
-  return None
 
 
 # The two operator-answered callout kinds a writer round folds: a tagged question and a
@@ -890,10 +877,13 @@ def _apply_frontmatter_overlay(
 
 def _strip_owned_meta_and_history(body: str) -> str:
   """
-  Remove the banner, all owned sections, and history from `body`.
+  Remove the banner, all owned sections, and the review's journals from `body`.
+
+  Args:
+    body: Document body (no frontmatter).
 
   Returns:
-    `body` stripped of banner, approve-checkbox lines, owned H1 sections, and `# History`.
+    `body` stripped of banner, approve-checkbox lines, owned H1 sections, and the review's journals.
   """
   body = _strip_banner(body)
   body = _parser.sub_outside_fences(_APPROVE_LINE_RE, "", body)
@@ -918,7 +908,7 @@ def reassemble(
   pair required when `phase='section'`. `section_layout` is an optional map of
   `(flat_name, section_id)` to `"top"` or `"bottom"`: top-positioned sections are placed
   before the operator's free body; bottom-positioned (and unmapped) sections are placed
-  after it, before `# History`.
+  after it, before the review's journals.
 
   Guarantees:
     - For `phase='main'`, the returned body's content comes from `agent_body`; the
@@ -929,6 +919,14 @@ def reassemble(
     - For `phase='section'`, every untagged H1 section following the owned heading in the reply,
       up to the next tagged section or a heading the operator's document already carries, stays
       inside the owned section with its heading demoted to H2.
+
+  Args:
+    operator_text: The operator's full document text, frontmatter included.
+    agent_body: The body the writer replied with.
+    phase: The pipeline category of the writer, `'main'` or `'section'`.
+    agent_frontmatter_overlay: The frontmatter keys the writer's reply asks to apply.
+    owned_owner: The `(flat_name, section_id)` pair of the section writer; `None` for a main writer.
+    section_layout: The position of each owner's section; an owner absent from it goes to the bottom.
 
   Returns:
     The reassembled document text with the agent's contribution grafted onto the operator
@@ -992,25 +990,31 @@ def _restore_owned_and_history(
     section_layout: dict[tuple[str, str], str] | None = None,
 ) -> str:
   """
-  Append all operator-side owned sections and the history section onto `new_content_body`.
+  Append all operator-side owned sections and the review's journals onto `new_content_body`.
 
-  `# History` is always the terminal section. When `section_layout` is provided, owned
-  sections are split into two groups by position: `"top"` sections are prepended to
+  The journals always close the document: `# History` first, `# Review log` last. When `section_layout` is
+  provided, owned sections are split into two groups by position: `"top"` sections are prepended to
   `new_content_body` (between the status callout or banner and the operator's free body);
-  `"bottom"` sections are appended after it, before `# History`. When `section_layout` is
+  `"bottom"` sections are appended after it, before the journals. When `section_layout` is
   `None` or a given owner is absent from the map, the section defaults to `"bottom"`.
   Operator-side duplicates of the same tagged section (identical tag line) are collapsed to
   the first instance — the tag pair is the section's identity, so a repeated instance is
   damage from an earlier round, not content.
 
+  Args:
+    operator_body: The operator's body, the source of the owned sections and the journals.
+    new_content_body: The free content the sections are placed around.
+    skip_owner: The `(flat_name, section_id)` pair whose section is left out; `None` leaves none out.
+    section_layout: The position of each owner's section.
+
   Returns:
     The assembled body with top-positioned sections, `new_content_body`, bottom-positioned
-    sections, and `# History` joined in order.
+    sections, and the journals joined in order.
   """
   top_parts: list[str] = []
   bottom_parts: list[str] = []
   spans = _enumerate_h1_spans(operator_body)
-  history_section: str | None = None
+  journals: list[tuple[bool, str]] = []
   seen_tags: set[str] = set()
   for start, end, _title, _heading in spans:
     section_text = operator_body[start:end]
@@ -1018,8 +1022,8 @@ def _restore_owned_and_history(
     section_body_only = section_text[heading_len:]
     owner = _owner_of_section(section_body_only)
     tagged = _is_foreign_section(section_body_only)
-    if _parser.is_historian_section(section_body_only):
-      history_section = section_text
+    if _parser.is_journal_section(section_body_only):
+      journals.append(( _parser.is_log_section(section_body_only), section_text ))
       continue
 
     # spec inv 8: preserve every foreign tagged H1 section (any tag prefix, not only the 2-part
@@ -1055,8 +1059,10 @@ def _restore_owned_and_history(
     parts.append(new_content_body)
   for chunk in bottom_parts:
     parts.append(_ensure_leading_blank(parts[-1], chunk))
-  if history_section is not None:
-    parts.append(_ensure_leading_blank(parts[-1], history_section))
+
+  # the kept history comes first, the review log closes the document
+  for _is_log, journal in sorted(journals, key = lambda entry: entry[0]):
+    parts.append(_ensure_leading_blank(parts[-1], journal))
   return "".join(parts)
 
 
@@ -1106,7 +1112,7 @@ def _document_title_heading(body: str) -> str | None:
   """
   Return the heading line of the document's title.
 
-  The title is the first H1 that is neither the historian's `# History` section nor any tagged section — that is,
+  The title is the first H1 that is neither one of the review's journals nor any tagged section — that is,
   the document headline the operator authored. Returns None when the body carries no such H1.
 
   Args:
@@ -1121,8 +1127,8 @@ def _document_title_heading(body: str) -> str | None:
     heading_line = _heading_line_for(start, end, body)
     section_body_only = section_text[len(heading_line):]
 
-    # the historian's # History section is not the title
-    if _parser.is_historian_section(section_body_only):
+    # a journal of the review is not the title
+    if _parser.is_journal_section(section_body_only):
       continue
 
     # tagged sections (expert-owned, protected, consumer overlays) are not the title
@@ -1251,8 +1257,16 @@ def _reassemble_section(
     section_layout: dict[tuple[str, str], str] | None = None,
 ) -> str:
   """
-  Reassemble a section-writer round: operator body is authoritative, only the agent's owned
-  section is taken from the agent reply.
+  Reassemble a section-writer round around the operator's body.
+
+  The operator's body is authoritative; only the agent's owned section is taken from the agent reply.
+
+  Args:
+    operator_body: The operator's body, without frontmatter.
+    agent_body: The body the writer replied with.
+    new_fm_text: The frontmatter block of the reassembled document.
+    owned_owner: The `(flat_name, section_id)` pair of the section writer.
+    section_layout: The position of each owner's section; an owner absent from it goes to the bottom.
 
   Returns:
     The reassembled document text with the new frontmatter, operator body with the agent's
@@ -1262,8 +1276,8 @@ def _reassemble_section(
   # Pull only the agent's owned section.
   agent_owned = _extract_writer_section(agent_body, owned_owner, operator_body)
 
-  # operator body minus owned sections AND History — we re-add both
-  # below in canonical order (owned first, History last). Bug 30.
+  # operator body minus owned sections AND journals — we re-add both
+  # below in canonical order (owned first, journals last). Bug 30.
   op_body_no_owned = _drop_sections(
       operator_body,
       drop_owned=True,

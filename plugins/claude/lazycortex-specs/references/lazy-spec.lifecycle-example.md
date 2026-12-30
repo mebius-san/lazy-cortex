@@ -60,7 +60,7 @@ design.md approved in lazy-review (review_result: approved)
   → the report is accepted in review → the approval commit is pushed and pulled the same way as
     design.md's was → coordinator wakes, re-reads the same playbooks, evaluates the next gate's
     condition, flips it, reconciles the checkbox set again — the same loop, one
-    push-pull-decide cycle at a time, up to the `Publish` tick that stamps `spec_released` on
+    push-pull-decide cycle at a time, up to the `Close release` tick that stamps `spec_released` on
     the asset this example started from.
 ```
 

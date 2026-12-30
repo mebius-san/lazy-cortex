@@ -288,15 +288,15 @@ def _run_session(repo: Path, commands: list[str], env: dict[str, str], probe_tmp
   prompt_path, prompt = _write_probe_prompt(probe_tmp, commands)
   argv = build_expert_argv(
     repo, env, contract_path = prompt_path, model = _PROBE_MODEL, mcp_config = None, agent_ref = None,
-    prompt = prompt, settings = json.dumps(settings),
+    settings = json.dumps(settings),
   )
 
   # the wall time covers every command at its ceiling, plus the session's own turns
   timeout = len(commands) * _COMMAND_TIMEOUT_MS // _MS_PER_SEC + _SESSION_SLACK_SEC
   try:
     proc = subprocess.run(
-      argv, cwd = repo, env = env, capture_output = True, text = True, timeout = timeout, check = False,
-      encoding = _ENCODING, errors = _DECODE_ERRORS,
+      argv, cwd = repo, env = env, input = prompt, capture_output = True, text = True, timeout = timeout,
+      check = False, encoding = _ENCODING, errors = _DECODE_ERRORS,
     )
   except subprocess.TimeoutExpired as error:
     # the partial output of a timed-out run arrives as bytes even in text mode

@@ -75,4 +75,7 @@ __pycache__/
 # vault-nickname — per-device vault display name, must not sync across machines
 .obsidian/plugins/vault-nickname/data*.json
 .obsidian/
+# a test fixture, not a live vault
+!tests/obsidian/icon_sync/fixtures/vault/.obsidian/
 node_modules
+/specs/requests/.incoming

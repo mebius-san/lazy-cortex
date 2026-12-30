@@ -7,7 +7,7 @@ Extracted from `lazy-review.coordination-playbook.md` § 3 ("Opening the loop");
 
 ## What the entry verb already left
 
-- Bootstrap in place after `start` / `submit`: `review_result` cleared, the banner, the tagged `# History` section (Chapter 7), the round-machine keys.
+- Bootstrap in place after `start` / `submit`: `review_result` cleared, the banner, the tagged `# Review log` section (Chapter 7), the round-machine keys.
 - Fresh entry: the keys are seeded as `review_round: 1`, `review_approved: false`, `review_phase: main`, an empty `review_main_done`.
 - `/lazy-review.start` after `/lazy-review.stop`: `start` seeds only the missing keys and `stop` removed none, so the round, the approval, the phase and the done-lists stand as the stop left them; pick the ladder up from that state, not from an opening round.
 - `review_result` cleared: required on a re-entered document — finalize leaves that key behind, and downstream apply gates (specs' md-scan filter among them) select on it, so a document re-entering review still carrying `approved` is applied mid-review.

@@ -20,6 +20,9 @@ import shutil
 import stat
 import sys
 
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from rights_guard import refuse_from_routine  # pylint: disable=import-error
+
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   pass
@@ -100,6 +103,7 @@ def sync_one(
     - `chmod_x` is never applied to a target left in the `diverged` state.
     - A target the caller declared protected is neither read, written, nor re-permissioned;
       its only outcome is the `protected` state.
+    - In a process the daemon started for a routine a target that grants rights is refused and left as it is.
 
   Args:
     src: Path of the shipped source file.
@@ -112,6 +116,9 @@ def sync_one(
 
   Returns:
     One of `installed`, `unchanged`, `refreshed`, `diverged`, `protected`, `failed`.
+
+  Raises:
+    RightsWriteError: If a routine's process names a target that grants rights.
   """
 
   # Contract:
@@ -141,6 +148,9 @@ def sync_one(
   # guard: a target the caller declared foreign is left exactly as it is on disk
   if protected and norm_path(dst) in protected:
     return STATE_PROTECTED
+
+  # a routine never copies itself a right; the refusal leaves the call instead of becoming a failed state
+  refuse_from_routine(dst)
 
   # an absent, an identical, and a drifted target each get their own verdict before any write; a write the
   # file system refuses is a failed sync of this one target, never an error of the whole run
@@ -211,6 +221,10 @@ def sync_dir(
 
   Returns:
     One result dict per file: `{"file", "src", "dst", "state"}`.
+
+  Raises:
+    RightsWriteError: If a routine's process meets a target that grants rights.
+    OSError: If a directory cannot be listed or the target directory cannot be created.
   """
 
   # Contract:
@@ -282,6 +296,11 @@ def main(argv: list[str]) -> int:
   Returns:
     Process exit code — 0 on success, 2 on a missing source path, 3 when at
     least one written target failed its post-write byte comparison.
+
+  Raises:
+    RightsWriteError: If a routine's process names a target that grants rights.
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If a directory cannot be listed or the target directory cannot be created.
   """
   # the CLI surface: the source/target pair plus the dir-mode filters, the guard list, and the copy switches
   # waiver: argparse CLI signature and help strings, not domain keys (whole block below)

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Mapping, Sequence
+  from collections.abc import Iterable, Mapping, Sequence
 
 
 _BIN = Path(__file__).resolve().parent
@@ -79,6 +79,24 @@ import payload as _payload  # noqa: E402  # pylint: disable=import-error,wrong-i
 import review_error_report as _error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_journal as _journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_note_ops as _note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_part_landing as _part_landing  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_spec_doc as _spec_doc  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import size_gate as _size_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import structure_repair as _structure_repair  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -117,8 +135,22 @@ _RESULT_DIR = "result/"
 # The request field naming the decisions registries by repo-relative path; the same name the spec plugin's
 # dispatches use, so one expert protocol reads both.
 _DECISIONS_KEY = "decisions"
-# The payload key naming the plugin canon guideline files the expert reads in place, by absolute path.
+
+# The request field naming the separate history file of a document split into parts.
+_HISTORY_KEY = "history"
+
+# The request field naming the parts of a document split into parts, and the key of the text handed over for one.
+# What joins the folders of a part's place in the name of its copy.
+_PLACE_SEP = "--"
+
+# The key of a concern naming the part it stands in, relative to the document's folder.
+_CONCERN_FILE = "file"
+
+# The payload key naming the guideline files of the role, which core cuts into pieces when it queues the job.
 _GUIDELINES_KEY = "guidelines"
+
+# The key under which a verb's answer names files the job is handed too.
+_EMBED_KEY = "embed"
 
 # The context file a repair job finds its structural defect report under.
 _DEFECTS_FILE = "structure-defects.json"
@@ -451,7 +483,8 @@ def collect_concerns(class_cfg: dict, doc_body: str) -> list[dict]:
   # A main writer cannot edit a validation section, and yet it is the one who answers what the
   # validator found. So every validation section of the class that currently holds any text
   # travels to the main writer beside the document, named by its section and its author. A
-  # section that is absent or holds only blank lines says nothing and is left out.
+  # section that is absent or holds only blank lines says nothing and is left out. A finding that stands in a part of
+  # a split document travels the same way and also names that part.
 
   concerns: list[dict] = []
   for section_id, entry in _find_all_section_entries(class_cfg, Bucket.VALIDATION).items():
@@ -498,6 +531,27 @@ def _resolve_context_path(repo: Path, raw: str) -> str:
     return target.relative_to(repo).as_posix()
   except ValueError as error:
     raise DispatchRefusalError(f"context path is outside the repository: {raw}") from error
+
+
+def _anchor_guideline(repo: Path, settings_root: Path, path: str) -> str:
+  """
+  Name a collected guideline the way core reads it, relative to the repository root.
+
+  Args:
+    repo: The repository root.
+    settings_root: The directory of the settings that declare the guideline; its paths are relative to it.
+    path: The guideline as collected, absolute for a file of a plugin.
+
+  Returns:
+    The repository-relative path in POSIX form; an absolute path, and one that leads out of the repository or to no
+    file, as given.
+  """
+  target = (settings_root / path).resolve()
+
+  # guard: the file of a plugin is named by its absolute path, and a path that leads nowhere is core's to report
+  if Path(path).is_absolute() or not target.is_file() or not target.is_relative_to(repo.resolve()):
+    return path
+  return target.relative_to(repo.resolve()).as_posix()
 
 
 def _validate_unique_names(names: Sequence[str]) -> None:
@@ -751,9 +805,10 @@ def _run_context_verbs(repo: Path, rel_doc: str, class_cfg: dict | None) -> tupl
   # context for every writer of the class: the main writer, a validator and a terminal section
   # writer. The answers are data about the document, such as its product, its chain and the
   # project's runners, not keys of its frontmatter, and every writer whose work reads that data
-  # needs it. The answers are computed when the writer's turn is set up
-  # and exist in no file, so they travel as computed content, never as a path. The writer is
-  # meant to work from them, so any way an answer can fail to arrive refuses the turn before
+  # needs it. An answer may also name files of the repository that the work needs: each one that exists there is
+  # named to the writer beside the answer, and a name that points at no such file is passed over. The answers are
+  # computed when the writer's turn is set up and exist in no file, so they travel as computed content, never as a
+  # path. The writer is meant to work from them, so any way an answer can fail to arrive refuses the turn before
   # anything is written, for a validator or a terminal writer exactly as for the main writer:
   # a malformed declaration, a command no lookup finds, a command that
   # fails, one that hangs past the time limit, one that answers nothing, or a name that clashes
@@ -875,6 +930,180 @@ def _mark_protocols(refs: Sequence[str], mode: str, style: str) -> list[str | di
   return [ { _LINK_REF: ref, _LINK_EMBED: True } if ref in embedded else ref for ref in refs ]
 
 
+def _collect_all_concerns(class_cfg: dict, file_path: Path) -> list[dict]:
+  """
+  Gather the validation findings that stand in a document and in its parts.
+
+  Args:
+    class_cfg: The review class entry.
+    file_path: The review document.
+
+  Returns:
+    The findings of the document first; a finding in a part also names the part's place in the document's folder.
+
+  Raises:
+    OSError: When the document or a part cannot be read.
+  """
+  concerns = collect_concerns(class_cfg, read_body_view(file_path))
+  for part in _parts.list_parts(file_path):
+    place = part.relative_to(file_path.parent).as_posix()
+    found = collect_concerns(class_cfg, read_body_view(part))
+    concerns.extend({ **entry, _CONCERN_FILE: place } for entry in found)
+  return concerns
+
+
+def _find_part_texts(repo: Path, file_path: Path, mode: str, class_cfg: dict) -> dict[Path, str]:
+  """
+  Find the parts of the document a writer is handed as text.
+
+  Args:
+    repo: The repository root.
+    file_path: The review document.
+    mode: The writer's mode.
+    class_cfg: The review class entry.
+
+  Returns:
+    Each such part with its text: for a main writer the parts the operator acted in, a validator wrote in, or an
+    earlier job was handed and never answered, their edit markup as it stands; for a section writer the parts the
+    open review changed, the markup resolved.
+
+  Raises:
+    ValueError: When a history or the settings cannot be read.
+    OSError: When a part cannot be read.
+  """
+
+  # Domain(review.dispatch):
+  # # A writer is handed the parts its turn is about
+  # A large document is never handed over whole: its note always comes as text, with one line about each part, and
+  # every part is named by its path. The author also gets the text of the parts the operator wrote in and of those a
+  # validator found something in, since those are what the turn answers. Whoever judges the result gets the text of
+  # the parts the review changed. The author decides which other parts are touched and opens them. When an author's
+  # job fails, the next one is handed the same parts again, because nobody has answered what stands in them.
+
+  # guard: a writer that judges the result reads what the review changed
+  if mode != Phase.MAIN:
+    return { part: read_resolved_body_view(part) for part in _parts.list_changed(file_path) }
+  parts = { part: read_body_view(part) for part in _parts.list_parts(file_path) }
+
+  # guard: no part, so no history is read
+  if not parts:
+    return {}
+
+  # the operator's turn started when the author was last asked, or, the first time, at the review's own newest
+  # commit; what an earlier job was handed and never answered is owed again
+  markers = _job_markers.read(repo, file_path)
+  head = markers[JobMarker.DISPATCH_HEAD]
+  owed = str(markers[JobMarker.EDITED_PARTS] or "").split("\n")
+  try:
+    if head:
+      edited = { file_path.parent / place for place in _part_landing.list_stale(repo, file_path, head) }
+    else:
+      settings = _coordinator_dispatch.load_settings(_core_settings.query_settings_root_for(file_path))
+      edited = set(_coordinator_dispatch.list_operator_parts(repo, file_path, settings))
+  except (GitOpsError, RuntimeError) as error:
+    raise ValueError(f"what the operator changed in the parts cannot be told: {error}") from error
+  return { part: text for part, text in parts.items()
+           if part in edited or part.relative_to(repo).as_posix() in owed
+           or _note_ops.has_open_command(part.read_text(encoding = "utf-8"))
+           or _body.strip_answered_questions(text) != text or collect_concerns(class_cfg, text) }
+
+
+def _build_part_entries(repo: Path, file_path: Path, texts: Mapping[Path, str]) -> list[dict[str, str]]:
+  """
+  Name the document's parts for the request.
+
+  Args:
+    repo: The repository root.
+    file_path: The review document.
+    texts: The parts handed over as text.
+
+  Returns:
+    One entry per part with its repository-relative path, and with the job's own copy of its text when there is one.
+  """
+  return [
+      { JobKey.PATH: part.relative_to(repo).as_posix(),
+        **({ JobKey.SOURCE: f"{_SOURCE_DIR}{_name_source(file_path, part, texts)}" } if part in texts else {}) }
+      for part in _parts.list_parts(file_path)
+  ]
+
+
+def _name_source(file_path: Path, part: Path, texts: Mapping[Path, str]) -> str:
+  """
+  Name the job's own copy of a part's text.
+
+  Args:
+    file_path: The review document.
+    part: The part.
+    texts: The parts handed over as text.
+
+  Returns:
+    The part's file name, or, when another handed part bears it, its place in the document's folder as one name.
+  """
+  is_shared = sum(other.name == part.name for other in texts) > 1
+  return _PLACE_SEP.join(part.relative_to(file_path.parent).parts) if is_shared else part.name
+
+
+def _list_embedded(repo: Path, answers: Iterable[str]) -> list[str]:
+  """
+  List the files the class's verbs name to be handed over beside their answers.
+
+  Args:
+    repo: The repository root.
+    answers: The verbs' answers.
+
+  Returns:
+    The existing repository files named under the `embed` key of the answers that are JSON objects, relative to the
+    repository root; a path that names no such file is left out.
+  """
+  found: list[str] = []
+  for answer in answers:
+
+    # an answer has any form its verb chose; only an object can name files
+    try:
+      value = json.loads(answer)
+    except json.JSONDecodeError:
+      continue
+    named = value.get(_EMBED_KEY) if isinstance(value, dict) else None
+    for raw in named if isinstance(named, list) else []:
+      # guard: a name no file can bear, such as one with a null character, names none
+      try:
+        place = (repo / raw).resolve() if isinstance(raw, str) else None
+      except ValueError:
+        continue
+      if place is not None and place.is_file() and place.is_relative_to(repo.resolve()):
+        found.append(place.relative_to(repo.resolve()).as_posix())
+  return found
+
+
+def _add_context_parts(repo: Path, paths: Sequence[str]) -> dict[str, bool]:
+  """
+  Name the parts of every context document that is split into parts.
+
+  Args:
+    repo: The repository root.
+    paths: The context files, relative to the repository root.
+
+  Returns:
+    Each context file, a split document followed by its parts, mapped to whether its text is handed over: True for
+    the note of a split document alone.
+  """
+
+  # Domain(review.dispatch):
+  # # A split document in the context is handed over by its note
+  # An expert who needs another document that is split into parts gets the text of its note, and every part by its
+  # path, so it opens only the parts it needs.
+
+  # a document without parts stays a plain path
+  named: dict[str, bool] = {}
+  for path in paths:
+    place = repo / path
+    parts = _parts.list_parts(place) if _spec_doc.is_typed_document(place) else []
+    named[path] = named.get(path, False) or bool(parts)
+    for part in parts:
+      named.setdefault(part.relative_to(repo).as_posix(), False)
+  return named
+
+
 # waiver: too-many-locals — the bundle is one wire object whose every field is derived here, side by side
 def _build_bundle(  # pylint: disable=too-many-locals
     repo: Path, file_path: Path, expert: str, *,
@@ -891,18 +1120,27 @@ def _build_bundle(  # pylint: disable=too-many-locals
   neither. A frontmatter value that names no file is reported as a warning, while a failing verb refuses the
   dispatch.
 
-  A writer dispatch also carries the guidelines its role reads: repository-relative guideline paths join the
-  context, while the absolute paths of the plugin canon are named in the request's `guidelines` field. A repair
-  carries neither.
+  A writer dispatch also names the guidelines its role reads in the request's `guidelines` field, the plugin canon by
+  absolute path and the project's files by repository-relative path; core cuts them into pieces when it queues the
+  job. A repair carries none.
 
-  Repository files (the role's guidelines, the `--context` files, the files the frontmatter names, and a repair's own
+  A writer dispatch on a document whose history lies in a separate file names that file in the request's `history`
+  field. A repair names none.
+
+  A writer dispatch on a document split into parts names every part in the request's `parts` field, and carries the
+  job's own copy of the text of each part the writer is handed. A main writer is also told in the `oversize` field
+  which files of the document are above their size limit. A context document that is split into parts is handed over
+  as text, with each of its parts named by path.
+
+  Repository files (the `--context` files, the files the frontmatter names, and a repair's own
   document) are named in the request by repository-relative path with the `repo` root and read in place by the
-  expert. Only content that exists in no file (verb answers, a repair's defect report, the writer's body view) lives
+  expert. Only content that exists in no file (verb answers, a repair's defect report, the writer's body views) lives
   in the job's own `source/` and `context/` folders.
 
-  The runtime hands the expert as text the review protocol, for a main writer the edit-marker protocols, and the
-  document the job works on: a writer's body view, a repair's file. The protocols of the review settings and of the
-  document's class, and every context file, are handed over by name.
+  The runtime hands the expert as text the review protocol, for a main writer the edit-marker protocols, the
+  document the job works on (a writer's body view, a repair's file), and the table of contents of the cut
+  guidelines. The protocols of the review settings and of the document's class, and every other context file, are
+  handed over by name.
 
   A main-mode dispatch on a report class also tells the writer that its document is a report. Every dispatch on a
   report class (main writer, section writer or repair) withholds the right to commit in the repository; a job on a
@@ -920,7 +1158,7 @@ def _build_bundle(  # pylint: disable=too-many-locals
     is_repair: Whether the job repairs the document's structure instead of writing as an expert.
 
   Returns:
-    The bundle, whose request names the plugin canon's absolute guideline paths in its `guidelines` field, and the
+    The bundle, whose request names the role's guideline files in its `guidelines` field, and the
     warnings to report with the dispatch: the guideline warnings, one per frontmatter value that
     names no file, one per context a refused spec content root narrowed, the stderr lines of the class verbs that
     answered, and a repair's unavailable defect report.
@@ -932,6 +1170,8 @@ def _build_bundle(  # pylint: disable=too-many-locals
       the repository, a malformed frontmatter-key or verb declaration, a verb that cannot be resolved, cannot start,
       exits non-zero, times out or answers nothing, two verb answers that share a file name (repository files
       never clash), or a main-writer dispatch whose edit-marker style is not a supported one.
+    ValueError: If what the operator changed in the document's parts cannot be told.
+    OSError: If the document or one of its parts cannot be read.
   """
 
   # Domain(review.dispatch):
@@ -993,11 +1233,6 @@ def _build_bundle(  # pylint: disable=too-many-locals
   )
   warnings = list(guidelines[_guidelines_context.WARNINGS_KEY])
 
-  # the guideline paths split by where the expert reads them: an absolute path into a plugin tree is named in the
-  # payload's `guidelines`, a repo path joins the repository context ahead of what the coordinator named
-  canon_paths = [ path for path in guidelines[_guidelines_context.PATHS_KEY] if Path(path).is_absolute() ]
-  repo_guidelines = [ path for path in guidelines[_guidelines_context.PATHS_KEY] if not Path(path).is_absolute() ]
-
   # Decision: only the main writer reads the class's frontmatter keys, not every writer slot — section writers
   # judge the document, and a repair mends it; neither works from the request the document came from
 
@@ -1008,8 +1243,7 @@ def _build_bundle(  # pylint: disable=too-many-locals
   )
   warnings.extend(frontmatter_warnings)
   path_context = list(dict.fromkeys([
-      *repo_guidelines, *( _resolve_context_path(repo, raw) for raw in context_paths ),
-      *frontmatter_paths,
+      *( _resolve_context_path(repo, raw) for raw in context_paths ), *frontmatter_paths,
   ]))
 
   # Decision: the class's verbs answer for every writer slot (main, validation, terminal), not for the main writer
@@ -1029,6 +1263,10 @@ def _build_bundle(  # pylint: disable=too-many-locals
     answers, verb_warnings = _run_context_verbs(repo, rel_doc, class_cfg)
     inline_context.update(answers)
     warnings.extend(verb_warnings)
+    path_context = list(dict.fromkeys([ *path_context, *_list_embedded(repo, answers.values()) ]))
+
+  # a split document among the files is followed by its parts
+  context_files = _add_context_parts(repo, path_context)
 
   # a repair's defect report is a hint: when it cannot be computed the job goes without it, and says so
   if is_repair:
@@ -1058,16 +1296,26 @@ def _build_bundle(  # pylint: disable=too-many-locals
       round_ = round_,
       source_path = rel_doc if is_repair else f"{_SOURCE_DIR}{file_path.name}",
       source_in_repo = is_repair,
-      repo_context_paths = path_context,
+      repo_context_paths = context_files,
       context_paths = [ f"{_CONTEXT_DIR}{name}" for name in inline_context ],
       result_path = f"{_RESULT_DIR}{result_name}",
       edit_marker_style = style,
-      concerns = collect_concerns(class_cfg or {}, _fm.parse(text)[1]) if mode == Phase.MAIN else None,
+      concerns = _collect_all_concerns(class_cfg or {}, file_path) if mode == Phase.MAIN else None,
   )
   request[JobKey.TARGET_FILE] = str(file_path)
 
+  # Domain(review.dispatch):
+  # # A main writer is told which files are above their limit
+  # A main writer learns with every turn which files of the document are above their size limit, how large each is
+  # and whether its kind can be divided. It shortens such a file when its turn edits that file and leaves the others
+  # alone. No other writer is told, because no other writer owns the text.
+
+  # the files above their limit, for the writer that owns the text
+  if mode == Phase.MAIN and (oversize := _size_gate.list_over(file_path)):
+    request[_size_gate.OVERSIZE] = oversize
+
   # a job with no context file carries no context field at all
-  if not path_context and not inline_context:
+  if not context_files and not inline_context:
     del request[JobKey.CONTEXT]
 
   # Domain(review.dispatch):
@@ -1098,9 +1346,15 @@ def _build_bundle(  # pylint: disable=too-many-locals
   if mode == Bucket.VALIDATION and (class_cfg or {}).get(JobKey.SOURCE_VERDICTS) is True:
     request[JobKey.MAY_FIX_SOURCE] = True
 
-  # the plugin canon is named by absolute path, in resolver order; a dispatch without one carries no field
-  if canon_paths:
-    request[_GUIDELINES_KEY] = canon_paths
+  # Decision: the project's guidelines travel in the payload's `guidelines` beside the plugin canon, not in the
+  # context manifest — core cuts that list into pieces when it queues the job and joins a project's overlay to the
+  # canon section it changes, which it can only do when it gets both in one list.
+
+  # every guideline is named in resolver order, for core to cut; a dispatch without one carries no field
+  if guidelines[_guidelines_context.PATHS_KEY]:
+    request[_GUIDELINES_KEY] = [
+        _anchor_guideline(repo, settings_root, path) for path in guidelines[_guidelines_context.PATHS_KEY]
+    ]
 
   # Domain(review.dispatch):
   # # Decisions registries are named, never copied
@@ -1115,6 +1369,18 @@ def _build_bundle(  # pylint: disable=too-many-locals
   warnings.extend(decisions_warnings)
   if decisions:
     request[_DECISIONS_KEY] = decisions
+
+  # Domain(review.dispatch):
+  # # A writer is shown what was turned down before
+  # Every writer of a document sees what earlier reviews turned down or took out of it, so it does not bring such a
+  # thing back unknowingly. A document of one file carries that history in its own text. A document split into parts
+  # keeps it in a file of its own, and the writer is told where the file lies. A repair fixes structure and needs
+  # none.
+
+  # the document's own history is part of the text the writer gets; a separate file is named by its path
+  history_file = None if is_repair else _journal.find_history_file(file_path)
+  if history_file is not None and history_file.is_file():
+    request[_HISTORY_KEY] = history_file.relative_to(repo).as_posix()
 
   # Domain(review.dispatch):
   # # A section's title and landing position have three sources
@@ -1160,11 +1426,21 @@ def _build_bundle(  # pylint: disable=too-many-locals
     bundle[JobKey.SOURCE] = [ { JobKey.PATH: rel_doc, _LINK_EMBED: True } ]
   else:
     view = read_body_view(file_path) if mode == Phase.MAIN else read_resolved_body_view(file_path)
-    bundle[_SOURCE_INLINE] = { file_path.name: { _LINK_TEXT: view, _LINK_EMBED: True } }
+    texts = _find_part_texts(repo, file_path, mode, class_cfg or {})
+    bundle[_SOURCE_INLINE] = {
+        file_path.name: { _LINK_TEXT: view, _LINK_EMBED: True },
+        **{
+            _name_source(file_path, part, texts): { _LINK_TEXT: part_text, _LINK_EMBED: True }
+            for part, part_text in texts.items()
+        },
+    }
+    if entries := _build_part_entries(repo, file_path, texts):
+      request[JobKey.PARTS] = entries
 
   # the context buckets appear only when they hold something
-  if path_context:
-    bundle[JobKey.CONTEXT] = [ { JobKey.PATH: rel } for rel in path_context ]
+  if context_files:
+    bundle[JobKey.CONTEXT] = [ { JobKey.PATH: rel, **({ _LINK_EMBED: True } if is_text else {}) }
+                               for rel, is_text in context_files.items() ]
   if inline_context:
     bundle[_CONTEXT_INLINE] = inline_context
 
@@ -1263,7 +1539,7 @@ def _find_held_turn(repo: Path, expert: str, file_path: Path) -> tuple[str, str]
       named = request.get(JobKey.TARGET_FILE) if isinstance(request, dict) else None
       if not isinstance(named, str) or not named.strip() or request.get(JobKey.SECTION_ID) is not None:
         continue
-      if named != str(file_path) and Path(named).resolve() != target:
+      if named != str(file_path) and _spec_doc.follow(Path(named)).resolve() != target:
         continue
 
       # a finished job that failed has no answer to collect, so it holds nothing
@@ -1461,6 +1737,8 @@ def dispatch_writer(
   Notes:
     - A document history that cannot be read at a main writer's dispatch is reported on stderr, and the dispatch
       records no commit.
+    - A main writer's dispatch also records the repository's newest commit and the parts handed over as text in the
+      document's job markers.
 
   Args:
     repo: The repository root.
@@ -1473,7 +1751,8 @@ def dispatch_writer(
     is_repair: Whether the job repairs the document's structure instead of writing as an expert.
 
   Returns:
-    A report with `job_id`, `status` (`dispatched` or `already-queued`) and `warnings`.
+    A report with `job_id`, `status` (`dispatched` or `already-queued`) and `warnings`. The warnings include
+    those core reports for the queued job, such as a guideline it could not cut into pieces.
 
   Raises:
     DispatchRefusalError: If the request is invalid, or the dispatch cannot be prepared: an unreadable document,
@@ -1576,6 +1855,11 @@ def dispatch_writer(
   written: dict[str, str | None] = { JobMarker.ACTIVE_JOB: job_id }
   if is_main:
     written[JobMarker.DISPATCH_SHA] = dispatch_sha
+    # a part's own history need not hold the document's newest commit, so the parts are judged by the repository's
+    written[JobMarker.DISPATCH_HEAD] = _git_ops.read_head(repo)
+    written[JobMarker.EDITED_PARTS] = "\n".join(
+        entry[JobKey.PATH] for entry in bundle[JobKey.PAYLOAD].get(JobKey.PARTS, ()) if JobKey.SOURCE in entry
+    ) or None
   entry = _job_markers.read(repo, file_path)
   previous = { field: entry[field] for field in written }
   try:
@@ -1605,6 +1889,10 @@ def dispatch_writer(
     # any other way out without a queued job puts the marker back as well
     if not is_settled:
       _restore_marker(repo, file_path, previous)
+
+  # core tells what it could not do for the job it queued, such as a guideline it could not cut into pieces
+  told = answer.get(JobKey.WARNINGS)
+  warnings.extend(str(warning) for warning in (told if isinstance(told, list) else []))
 
   # Domain(review.jobs):
   # # A repeated request adopts the standing job

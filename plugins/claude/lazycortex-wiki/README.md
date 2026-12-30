@@ -4,7 +4,7 @@ Maintains a curated, LLM-navigable semantic wiki over a markdown+code base — s
 
 ## Why this plugin
 
-`lazycortex-wiki` turns a flat markdown- and code-base into a curated, LLM-navigable semantic wiki. On every node (markdown document or code file) a curator expert maintains a one-line summary, hierarchical topic tags, and a glossed See-also section; at the scope level it maintains a topic-index tree. Connections are kept in sync incrementally via two git-watch routines (one reacts to changed nodes per commit; one prunes dangling See-also links when a node is deleted) and a weekly full-scan routine (integrity sweep). The primary consumer is not a human but an LLM agent: glosses let the agent decide whether to open a linked node without opening it, and summaries make graph traversal cheap.
+`lazycortex-wiki` turns a flat markdown- and code-base into a curated, LLM-navigable semantic wiki. On every node (markdown document or code file) a curator expert maintains a one-line summary, hierarchical topic tags, and a glossed See-also section; at the scope level it maintains a topic-index tree. Connections are kept in sync incrementally via two git-watch routines (one reacts to changed nodes per commit; one prunes dangling See-also links when a node is deleted) and a weekly full-scan routine (a rescan for missed changes). The primary consumer is not a human but an LLM agent: glosses let the agent decide whether to open a linked node without opening it, and summaries make graph traversal cheap.
 
 ## Who it's for
 
@@ -29,10 +29,10 @@ Maintains a curated, LLM-navigable semantic wiki over a markdown+code base — s
 ## Quick start
 
 1. Install the plugin (`/plugin install lazycortex-wiki@lazycortex`).
-2. Run `/lazy-wiki.install` to register routines, compose the wiki.curator expert, and sync the navigation rule.
+2. Run `/lazy-wiki.install` to compose the terms, structure, and tag curator experts, and sync the navigation rule; the wiki routines and the wiki.curator expert are registered once the first scope exists.
 3. Run `/lazy-wiki.configure` to create your first scope (paths, tag axes, topics index location).
 4. Run `/lazy-wiki.relink <scope-id>` to curate all nodes in the scope and build the initial `topics.md`.
-5. From then on the git-watch routine handles incremental updates on each commit automatically.
+5. From then on the git-watch routine handles incremental updates on each commit automatically where the runtime daemon runs (without it, fire the routines with `/lazy-runtime.tick`).
 
 ## Dependencies
 

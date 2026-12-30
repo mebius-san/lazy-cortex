@@ -473,6 +473,79 @@ def restore_from_head(repo: Path, path: Path) -> None:
   _run_git(repo, "restore", "--source=HEAD", "--worktree", "--", _literal(path))
 
 
+def read_head(repo: Path) -> str | None:
+  """
+  Read the repository's newest commit.
+
+  Args:
+    repo: Absolute path to the repository root.
+
+  Returns:
+    The sha; `None` when the repository has no commit or git cannot tell.
+  """
+  try:
+    # waiver: git CLI vocabulary
+    return _run_git(repo, "rev-parse", "HEAD") or None
+  except (GitOpsError, OSError):
+    return None
+
+
+def list_deleted(repo: Path, folder: Path, since: str) -> list[str]:
+  """
+  List the files of a folder that a commit of the repository holds and its newest commit no longer does.
+
+  Args:
+    repo: Absolute path to the repository root.
+    folder: Absolute path to the folder, taken literally.
+    since: The commit to compare with.
+
+  Returns:
+    The repo-relative paths of those files, a moved file's old path among them.
+
+  Raises:
+    GitOpsError: When git fails, also because it does not know the commit.
+  """
+  # waiver: git CLI vocabulary
+  listing = _run_git(
+      repo, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=D", since, "HEAD", "--",
+      _literal(folder.relative_to(repo)), errors = _DECODE_PATHS,
+  )
+  return [ name for name in listing.split("\0") if name ]
+
+
+def read_changes(repo: Path, paths: list[Path], since: str | None) -> list[tuple[str, str, set[str]]]:
+  """
+  List the commits on some files with the files each of them changed.
+
+  Args:
+    repo: Absolute path to the repository root.
+    paths: Absolute paths of the files, each taken literally.
+    since: The commit after which the listing starts, or None for the whole history.
+
+  Returns:
+    The author address, the message body and the repo-relative paths changed among `paths` of each commit, newest
+    first.
+
+  Raises:
+    GitOpsError: When git fails, also because it does not know the commit.
+  """
+  # waiver: git CLI vocabulary; `%x01` opens a commit, `%x02` closes its address and its message
+  listing = _run_git(
+      repo, "log", "-z", "--name-only", "--format=%x01%ae%x02%B%x02",
+      # waiver: git revision-range syntax
+      *([ f"{since}..HEAD" ] if since else []),
+      "--", *( _literal(path.relative_to(repo)) for path in paths ),
+      errors = _DECODE_PATHS,
+  )
+  changes = []
+
+  # git puts a line break between a commit's message and its first name
+  for record in listing.split("\x01")[1:]:
+    email, body, names = record.split("\x02", 2)
+    changes.append(( email, body, { name for entry in names.split("\x00") if (name := entry.lstrip("\n")) } ))
+  return changes
+
+
 def repaint_inline(repo: Path, paths: list[str]) -> list[str]:
   """
   Repaint icon frontmatter for `paths` via the obsidian plugin's `sync-paths` op.
@@ -619,6 +692,7 @@ def commit_final(
     *,
     author: Mapping[str, str],
     message: str,
+    extra_paths: tuple[str, ...] = (),
 ) -> str:
   """
   Commit the finalized state of `path` with a `finalize` phase trailer.
@@ -628,16 +702,37 @@ def commit_final(
     path: Absolute path to the file being committed.
     author: Mapping with `name` and `email` keys for the commit author identity.
     message: Commit subject line.
+    extra_paths: Repo-relative paths to commit alongside `path`; each is taken literally, never as a pattern. When
+      the commit fails, neither they nor `path` stay staged.
 
   Returns:
     Full SHA of the new commit.
+
+  Raises:
+    GitOpsError: When a path cannot be staged or the commit fails.
+    WorkerTerminated: When the runtime asked the worker to stop; a commit under way is finished first.
   """
-  # the finalize-phase trailer closes the cycle
-  return _add_and_commit(
-      repo, path,
-      author = author,
-      message_text = _build_message(message, [ ( Trailer.PHASE, Phase.FINALIZE ) ]),
-  )
+  # a stop asked for between the staging and the commit waits for both, so nothing is left staged
+  with TerminationHold.hold():
+    try:
+      for extra in extra_paths:
+        # waiver: git CLI vocabulary
+        _run_git(repo, "add", "--", _literal(extra))
+
+      # the finalize-phase trailer closes the cycle
+      return _add_and_commit(
+          repo, path,
+          author = author,
+          message_text = _build_message(message, [ ( Trailer.PHASE, Phase.FINALIZE ) ]),
+          extra_paths = extra_paths,
+      )
+    except GitOpsError:
+      # the caller puts the files back, so the index must not keep them
+      for extra in ( path.relative_to(repo).as_posix(), *extra_paths ):
+        with contextlib.suppress(GitOpsError):
+          # waiver: git CLI vocabulary
+          _run_git(repo, "reset", "-q", "--", _literal(extra))
+      raise
 
 
 # ------------------------------------------------------- read_history_for_file
@@ -723,14 +818,15 @@ def parse_trailer_values(body: str, key: str) -> list[str]:
 
 def read_history_for_file(repo: Path, path: Path) -> list[CommitRecord]:
   """
-  Return commits touching `path`, most recent first.
+  Return commits touching `path`, most recent first, following the file back through its renames.
 
-  `path` may not exist on disk (deleted / never created); an empty list is returned in that case.
+  `path` need not exist on disk; a path no commit touched yields an empty list.
 
   Guarantees:
     - Commits are ordered most-recent-first.
     - The path is taken literally, never as a pattern: a name carrying pattern characters, such as `docs/fig?.md`,
       returns only the commits that touched exactly that file.
+    - A file that was renamed keeps its history: the commits made under each earlier name are returned too.
 
   Args:
     repo: Absolute path to the repository root.
@@ -739,6 +835,10 @@ def read_history_for_file(repo: Path, path: Path) -> list[CommitRecord]:
   Returns:
     List of `CommitRecord` entries in reverse-chronological order, or an empty list when no
     commits touch `path`.
+
+  Raises:
+    GitOpsError: If a `git` command fails.
+    ValueError: If an absolute `path` lies outside `repo`.
   """
 
   # Contract:
@@ -748,14 +848,45 @@ def read_history_for_file(repo: Path, path: Path) -> list[CommitRecord]:
   # The path is taken literally, NEVER as a pattern: a name carrying pattern characters, such as `docs/fig?.md`,
   # returns only the commits that touched exactly that file.
 
+  # Contract:
+  # A file that was renamed keeps its history: the commits made under each earlier name are returned too, so a commit
+  # recorded before the rename is still found.
+
   # the path comes from disk, so it is one literal name, never a pattern; reading history runs no hook, so the
   # global option is safe here
   rel = str(path.relative_to(repo)) if path.is_absolute() else str(path)
+  records: list[CommitRecord] = []
+  start = "HEAD"
+  while True:
+    found = _read_records(repo, rel, start)
+    records += found
+
+    # the oldest commit of a name either created the file or renamed it from the name it had before
+    earlier = _find_renamed_from(repo, found[-1].sha, rel) if found else None
+    if earlier is None:
+      return records
+    rel, start = earlier, f"{found[-1].sha}^"
+
+
+def _read_records(repo: Path, rel: str, start: str) -> list[CommitRecord]:
+  """
+  Read the commits that touched one path under one name.
+
+  Args:
+    repo: The repository root.
+    rel: The repo-relative path, taken literally.
+    start: The revision to read back from.
+
+  Returns:
+    The commits, most recent first; empty when none touched the path.
+
+  Raises:
+    GitOpsError: If `git` fails, as on a revision that does not exist.
+  """
   out = _run_git(
       repo,
       # waiver: git CLI vocabulary
-      "--literal-pathspecs", "log",
-      f"--format={_GIT_LOG_FORMAT}",
+      "--literal-pathspecs", "log", f"--format={_GIT_LOG_FORMAT}", start,
       "--",
       rel,
   )
@@ -792,3 +923,29 @@ def read_history_for_file(repo: Path, path: Path) -> list[CommitRecord]:
         )
     )
   return records
+
+
+def _find_renamed_from(repo: Path, sha: str, rel: str) -> str | None:
+  """
+  Name the path a commit renamed a file from.
+
+  Args:
+    repo: The repository root.
+    sha: The commit.
+    rel: The repo-relative path the file has after the commit.
+
+  Returns:
+    The repo-relative path before the commit; None when the commit did not rename the file, a copy included.
+
+  Raises:
+    GitOpsError: If `git` fails.
+  """
+  # waiver: git CLI vocabulary
+  out = _run_git(
+      repo, "diff-tree", "-r", "-M", "--diff-filter=R", "--name-status", "--no-commit-id", "-z", sha,
+      errors = _DECODE_PATHS,
+  )
+
+  # each rename is three fields: its score, the old path and the new one
+  fields = out.split("\x00")
+  return next(( old for old, new in zip(fields[1::3], fields[2::3], strict = False) if new == rel ), None)

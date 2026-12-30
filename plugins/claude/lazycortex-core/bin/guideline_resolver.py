@@ -14,18 +14,31 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from itertools import pairwise
 from pathlib import Path
-
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-import lazy_setup  # pylint: disable=import-error
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from plugin_locator import query_repo_root  # pylint: disable=import-error
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from plugin_manifests import find_plugin_root, read_manifest  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from typing import TypeGuard
+
+
+# The module's own flat bin/ directory first on the import path, so its sibling modules resolve
+_BIN = Path(__file__).resolve().parent
+if str(_BIN) not in sys.path:
+  sys.path.insert(0, str(_BIN))
+
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+import lazy_setup  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from plugin_locator import query_repo_root  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from plugin_manifests import find_plugin_root, read_manifest  # noqa: E402
 
 
 # Where a plugin keeps the reference files a key names
@@ -93,6 +106,21 @@ def _find_plugin_root(plugin: str, repo: Path, roots: dict[str, Path | None]) ->
   return roots[plugin]
 
 
+# waiver: `object` is the honest type — the value comes from a manifest as written and is narrowed here
+def _is_entry_list(value: object) -> TypeGuard[list[str]]:
+  """
+  Tell whether a value is a list of guideline entries.
+
+  Args:
+    value: Value as a manifest holds it.
+
+  Returns:
+    True when the value is a list of strings.
+  """
+
+  return isinstance(value, list) and all(isinstance(entry, str) for entry in value)
+
+
 def _read_provided(root: Path, role: str) -> list[str] | None:
   """
   Read the guideline entries a plugin provides for a role.
@@ -115,12 +143,85 @@ def _read_provided(root: Path, role: str) -> list[str] | None:
     return None
 
   # guard: the role's entries, when declared, must be a list of strings
-  entries = provided.get(role, [])
-  if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+  if not _is_entry_list(entries := provided.get(role, [])):
     return None
 
   # the entries the plugin provides for the role
   return entries
+
+
+def find_overlays(repo: Path, *, plugin: str | None = None, warnings: list[str] | None = None) -> dict[str, str]:
+  """
+  Find the overlays of the plugin canon files and the canon file each one refines.
+
+  An overlay is the repository path that directly follows a reference key in a role's list of a plugin's manifest,
+  whichever role lists it.
+
+  Guarantees:
+    - A repository path is an overlay of a key's file only when it directly follows that key in a role's list.
+    - An overlay is paired with one canon file, that of its first pairing, plugins taken in name order.
+    - A plugin that cannot be located, or whose declarations cannot be used, gives no pair of its own and one
+      warning; the other plugins are still read.
+
+  Notes:
+    - Neither the overlay nor the canon file is checked for existence.
+
+  Args:
+    repo: Repository root; its enabled plugins are read.
+    plugin: Name of the only plugin to read, enabled or not; `None` reads every enabled plugin.
+    warnings: List the warnings for plugins and manifests that cannot be used are appended to; `None` drops them.
+
+  Returns:
+    The absolute canon path by overlay path as the manifest writes it; of an overlay listed twice the first pairing.
+  """
+
+  # Contract:
+  # A repository path is the overlay of a key's file only when it directly follows that key in a role's list,
+  # whichever role that is; a key followed by another key has no overlay.
+
+  # Contract:
+  # An overlay MUST be paired with one canon file: of several pairings the first one, plugins taken in name order.
+
+  # Contract:
+  # A plugin whose declarations are read and that cannot be located, or declares them in an unusable shape, MUST cost
+  # only its own pairs and be told in `warnings`; the other plugins are still read.
+
+  # a path right after a key in a role's list is the overlay of that key's file, whichever role lists it
+  roots: dict[str, Path | None] = {}
+  overlays: dict[str, str] = {}
+  problems = warnings if warnings is not None else []
+
+  # the plugin asked for is read whether the repository enables it or not
+  for name in [ plugin ] if plugin is not None else sorted(lazy_setup.read_enabled_plugins(repo)):
+    # guard: a plugin no stage locates declares nothing and is reported
+    if (root := _find_plugin_root(name, repo, roots)) is None:
+      problems.append(_PLUGIN_NOT_FOUND.format(name))
+      continue
+
+    # guard: a declaration of the wrong shape pairs nothing and is reported
+    provided = (read_manifest(root) or { _PROVIDES: None }).get(_PROVIDES, {})
+    if not isinstance(provided, dict) or not all(_is_entry_list(entries) for entries in provided.values()):
+      problems.append(_MANIFEST_UNREADABLE.format(name))
+      continue
+
+    # every role's list is read pair by pair
+    for entries in provided.values():
+      for entry, follower in pairwise(entries):
+        # guard: a key followed by another key has no overlay, and a path is no canon
+        if (key := _split_key(entry)) is None or _split_key(follower) is not None:
+          continue
+
+        # guard: a key of a plugin no stage locates pairs nothing and is reported once
+        if (key_root := _find_plugin_root(key[0], repo, roots)) is None:
+          if (problem := _PLUGIN_NOT_FOUND.format(key[0])) not in problems:
+            problems.append(problem)
+          continue
+
+        # the overlay is paired with the canon file of the key ahead of it
+        overlays.setdefault(follower, str(key_root / _REFERENCES / f"{key[1]}.md"))
+
+  # each overlay with the canon file it refines
+  return overlays
 
 
 def resolve_guidelines(repo: Path, role: str, declared: list[str], *,

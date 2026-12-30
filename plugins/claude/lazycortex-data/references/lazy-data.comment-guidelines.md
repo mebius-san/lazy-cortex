@@ -2,10 +2,12 @@
 description: Comment canon for YAML, TOML, JSONC and JSON5 — which comment syntax to use, purpose comments, marker comments, waivers, and Contract and Domain knowledge blocks.
 ---
 # Comment Standards
+<!-- when: unsure whether a data comment rule is enforced by chk-data or judged in review -->
 
 The comment system is the one the project's other languages use, written in the comment syntax of each data format. Where a rule names a check in backticks (`block-comment`), the `dcf` phase of `chk-data` enforces it; a rule without one is judged in review.
 
 ## Which comment syntax
+<!-- when: adding a comment to a data file: which syntax, on which line, and what JSON allows -->
 
 | Format | Syntax |
 |---|---|
@@ -19,6 +21,7 @@ JSON and JSON Lines have no comments: nothing in them is commented, waived or an
 A comment stands on lines of its own. A comment that shares its line with data, such as one written after a value, is not used (`comment-placement`).
 
 ## Purpose comments (`block-comment`)
+<!-- when: starting a block of entries after a blank line, or wording the comment that opens it -->
 
 - Every logical block starts with a purpose comment. A block is any run of entries that follows a blank line.
 - The comment says what the block is for, in one line when possible. It starts with a lowercase letter; a marker and the text of a knowledge block keep their own capitals.
@@ -42,6 +45,7 @@ uploads:
 The content of a YAML block scalar, of a TOML multi-line string and of a JSON5 string continued over a line break is outside this rule.
 
 ## Marker comments (`marker-clause`)
+<!-- when: writing TODO, TMP, DBG, ref, opt, limit or Decision, or editing near an existing marker -->
 
 A marker is a comment whose text starts with a fixed prefix. The register of the prefix encodes its category: CAPS markers are temporary, Capitalized markers open standalone knowledge blocks, lowercase markers are one-line annotations. A marker already in a file is never removed, reworded or moved without the operator's approval; the review reads the diff for it.
 
@@ -66,11 +70,13 @@ mirror = "https://eu.example.org"
 ```
 
 ## Spec paths and inline code (`spec-link`, `comment-markup`)
+<!-- when: a data comment mentions a spec file or puts a name in backticks -->
 
 - A comment never points at a spec file by its path (`<spec-dir>/<name>-design.md`). A spec is renamed, split or deleted while the path in the data stays, and the pointer carries the history of a decision into the file instead of the rule itself: state the rule. A `Decision:` marker's `<path>#D-NNN` token is the one allowed link, because it names a decision record (check `spec-link`, on only when the `dcf` setting `spec_link_paths`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key spec_link_paths`, names the project's spec directories; `<data-cli>` is the plugin's `bin/lazycortex-data` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root lazycortex-data` prints).
 - Inline code references in comments and knowledge blocks are wrapped in a single backtick, never the double-backtick pair reStructuredText uses. A run of exactly two backticks in a comment is the wrong flavour, while a full triple-backtick fence is a different construct and is allowed (check `comment-markup`). Keys and string values are data, not prose, and are never judged by this rule.
 
 ## Waivers
+<!-- when: writing a waiver comment in a data file, or tempted by yamllint disable -->
 
 - A waiver is a `waiver: <reason>` comment on the line directly above the line a finding names. Comment lines between the waiver and that line belong to the same comment run and do not break the reach; a blank line or a line of data does.
 - The reason says why the data is right as written. An empty reason grants nothing.
@@ -91,10 +97,12 @@ mirror = "https://eu.example.org"
 ```
 
 ## Knowledge blocks
+<!-- when: placing blank lines around a Contract or Domain block in a data file -->
 
 A knowledge block is a standalone comment block that records what the data alone cannot say. It is separated by a blank line from the data around it and from any other comment (`marker-clause`). The start of the file counts as a separation above, and so does the opening line of the construct that holds the block when the block is indented deeper than that line: a line that opens a bracket, a mapping key or a sequence item whose value is nested below it. A TOML table header holds the unindented lines below it and counts as a separation above whatever their column. The end of the file counts as a separation below. The project's wiki tooling collects these blocks from every language, so their wording is published prose.
 
 ### Format
+<!-- when: looking for a sample of a well-formed Domain or Contract block in YAML or JSONC -->
 
 The header line opens the block; the comment lines directly below it are its text, up to the next header. Both shapes are valid in JSONC and JSON5; YAML and TOML have the run of one-line comments only:
 
@@ -114,6 +122,7 @@ The header line opens the block; the comment lines directly below it are its tex
 ```
 
 ### `Domain(<group>):`
+<!-- when: recording a product rule that a setting encodes, or picking its domain group -->
 
 - Describes a rule of the product the data encodes: what a setting means for the product, which values it may take, in which order entries apply, under which condition.
 - The group is lowercase with at least two dot-separated segments — the subject area, then the topic, each a lowercase letter followed by lowercase letters, digits and hyphens — and comes from the project's domain-groups dictionary. The shape is checked by `marker-clause`; membership in the dictionary is judged in review. A group is never invented; a block whose group is not in the dictionary yet is written `Domain(unfiled):` and reported until `/lazy-wiki.knowledge-sweep` adds the group and refiles the block.
@@ -121,6 +130,7 @@ The header line opens the block; the comment lines directly below it are its tex
 - The text names no key, table or file: it describes the product, never the data. Judged in review.
 
 ### `Contract:`
+<!-- when: a program, loader or test relies on a key or value and an edit could break it -->
 
 - Records a promise other code builds on and a plausible edit could silently break: a key a program reads by name, the shape of a value a loader expects, an entry a test pins.
 - `Contract:` stands alone on its line; the promise follows on the next lines.
@@ -128,6 +138,7 @@ The header line opens the block; the comment lines directly below it are its tex
 - A promise nobody builds on, or one no realistic edit can break, is not written. Judged in review.
 
 ### Where a block sits
+<!-- when: choosing the entry or TOML table a Contract or Domain block goes above -->
 
 - A block sits above the entry it describes: the mapping key with its value, the TOML key or `[table]` with its keys, the JSONC or JSON5 member directly below it. One blank line separates the block from that entry, which then opens with its own purpose comment. The separation is checked by `marker-clause`; whether the next entry is the one described is judged in review.
 
@@ -143,5 +154,6 @@ due_days = 30
 ```
 
 ## Language (`language`)
+<!-- when: the values or project documents are not in English and a data comment is being written -->
 
 Comments are English, whatever language the values hold and whatever language the project's documents use. The generated documentation is translated from the blocks; the source stays English.

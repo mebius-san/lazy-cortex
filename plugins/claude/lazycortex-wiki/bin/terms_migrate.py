@@ -864,8 +864,7 @@ class TermsMigration:
       legacy_paths = tuple(dict.fromkeys(paths)), drop_legacy = drop_legacy,
     )
 
-  @staticmethod
-  def _is_source_excluded(cfg: dict, rel: str) -> bool:
+  def _is_source_excluded(self, cfg: dict, rel: str) -> bool:
     """
     Tell whether a scope excludes a document as a term source.
 
@@ -874,10 +873,9 @@ class TermsMigration:
       rel: Repo-relative path of the document.
 
     Returns:
-      `True` when the document matches one of the scope's term-source exclusions.
+      `True` when one of the scope's term-source exclusions covers the document.
     """
-    matcher = _scope.GlobMatcher()
-    return any(matcher.match(rel, glob) for glob in _filter_strings(cfg, _KEY_SOURCE_EXCLUDE))
+    return _scope.is_excluded(self._repo, rel, _filter_strings(cfg, _KEY_SOURCE_EXCLUDE), _scope.GlobMatcher())
 
   def _pass_documents(self, cfg: dict, directory: str) -> dict[str, list]:
     """
@@ -1472,7 +1470,7 @@ class TermsSweep:
       claimed[scope_id] = [
         rel for rel in list_documents(self._repo, _filter_strings(cfg, _KEY_PATHS))
         if rel not in seen and self._is_swept(rel, wanted) and not self._is_owned_elsewhere(rel)
-        and not any(matcher.match(rel, glob) for glob in excluded)
+        and not _scope.is_excluded(self._repo, rel, excluded, matcher)
       ]
       seen.update(claimed[scope_id])
 
@@ -1781,11 +1779,10 @@ class TermsSweep:
       return False
 
     # a mirror document, a document inside a managed directory, and a folder note are never the curator's
-    pure = PurePosixPath(rel)
     return (
       _terms.is_under_mirror(rel, self._settings.mirrors)
       or any(rel.startswith(f"{base}/") for base in self._settings.managed if base)
-      or pure.stem == pure.parent.name
+      or _scope.is_folder_note(self._repo / rel)
     )
 
   def _is_swept(self, rel: str, wanted: list[str]) -> bool:

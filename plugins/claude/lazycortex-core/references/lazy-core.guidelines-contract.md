@@ -1,5 +1,5 @@
 ---
-description: "Meta-spec for the `provides_guidelines` field of a plugin manifest and the `guidelines-resolve` verb that turns a job role into the guideline files the job reads."
+description: "Meta-spec for the `provides_guidelines` field of a plugin manifest and the `guidelines-resolve` verb that turns a job role into the guideline files the job reads, and for the cutting of those files into the pieces and the table of contents a job receives."
 ---
 # Guidelines contract
 
@@ -34,7 +34,16 @@ An entry is a string of one of two forms:
 
 ### 2.2 Overlay order
 
-A plugin lists each canon file before the project overlay that refines it, because an overlay is read after the canon and overrides it on conflict. An overlay path names a file the plugin's install scaffolds in the consumer repository.
+A plugin lists each canon file right before the project overlay that refines it: a path entry that directly follows a reference key in a role's list is the overlay of that key's file. The overlay is read after the canon and overrides it on conflict. An overlay path names a file the plugin's install scaffolds in the consumer repository.
+
+### 2.3 Section markers
+
+A guideline file stays whole on disk; a job receives it in pieces, one per section (§ 4). Two optional HTML comments in a section steer the cutting. Each stands on a line of its own, after the section's heading and before its first text.
+
+- `<!-- when: <case> -->` — the case in which the section is needed, in the words of the work and not of the rule: `a function signature does not fit on one line`, not `Multi-line Wrapping`. The table of contents shows it. A section without one is listed by its heading.
+- `<!-- overrides: <heading> -->` — in an overlay only: the canon section this overlay section changes, for a section whose own heading differs from the canon's. Where the canon repeats a heading, the link names the enclosing headings too, outermost first, joined by ` > `: `<!-- overrides: Classes > General Rules -->`.
+
+Every section of a canon file that has text of its own carries a `when` marker. A section over about 4 KB is divided by subheadings in the same file, each with its own marker.
 
 ---
 
@@ -106,12 +115,69 @@ A caller passes every warning on to the place it already reports a missing guide
 
 ---
 
-## 4. Versioning
+## 4. The pieces a job receives
 
-The field and the verb are versioned with `lazycortex-core`'s `plugin.json`. Adding a role or an entry to a plugin's declaration is backward compatible. Changing the entry grammar, the order, the wire shape or a warning's wording is incompatible: it ships as a new verb or a new field name, and the old one stays until every collector has moved.
+`dispatch-job` cuts the files named in the payload's `guidelines` while it writes the job directory. Live sessions and the language plugins' own agents read the whole files; nothing here concerns them.
+
+### 4.1 How a file is cut
+
+- A section is a heading of any level with its text up to the next heading of any level. A `#` line inside a code fence or an HTML comment is not a heading. The file's frontmatter belongs to no section.
+- A heading with no text of its own and with subheadings gives no piece; its title is named in the pieces under it.
+- Text before the first heading is a section of its own when it holds anything but comments. A file without headings is one piece, and so is a file that is not Markdown (`.md`, `.markdown`), such as a schema: its `#` lines are comments, not headings.
+- A file with at most one heading and no text besides comments, such as an untouched overlay stub, gives no piece and no line in the table of contents.
+- Every section with text of its own lands in exactly one piece.
+
+### 4.2 How an overlay joins its canon
+
+- An overlay section joins the canon section its `overrides` marker names, else the canon section of the same heading. Headings are compared without case, backticks, repeated spaces and a final period. Of several canon sections with that heading, the one whose enclosing headings match the overlay section's closest is taken; no single closest one means no pair.
+- An overlay section with no pair of its own follows its enclosing overlay section into that section's piece, unless the canon section there is a first-level one. A section whose own `overrides` marker failed follows nothing. The marker of the text before the first heading holds for that text alone.
+- A joined piece holds the canon text, then the project's text under a line saying that the project's text wins on conflict. The pieces of the canon's subsections name the joined piece of the enclosing section.
+- Any other overlay section is a piece of its own, marked as the project's. A marker that names no canon section, or several, never loses the section.
+- An overlay whose canon is not among the job's guidelines, and any project guideline that is no overlay, is cut the same way, each piece marked as the project's.
+
+### 4.3 What lies in the job
+
+```
+<job-dir>/guidelines/index.md          the table of contents
+<job-dir>/guidelines/<group>/<NNN>.md  one piece each
+```
+
+- `<group>` is the canon's or the project file's name without its `lazy-` prefix and its `guidelines` ending; a repeated name gets a `-2`, `-3` ending.
+- `index.md` opens with the instruction on how to use the pieces and names its own absolute path. Under one heading per group it holds one line per piece: the case, or the heading of a section without one, and the path of the piece.
+- `request.json` lists `index.md` in `_inputs` under the kind `guidelines`, and the pump puts its text into the expert's first message.
+- A job whose guidelines gave no piece carries no `guidelines` directory and no such link.
+
+### 4.4 A file that cannot be cut
+
+- A file that cannot be read as UTF-8 text stays in the payload's `guidelines` by its path, and the dispatch answer carries the warning `guideline not cut: <entry>: <reason>` in `warnings`. When the pieces themselves cannot be written, every entry stays that way.
+- The payload's `guidelines` of a queued job holds only such entries; the key is absent when there are none.
+- The dispatch goes out in every case. A caller reports `warnings` of the dispatch answer where it reports the warnings of § 3.3; the answer has no `warnings` key when there is nothing to report.
+
+### 4.5 The `guidelines-overlay-check` verb
+
+```
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> guidelines-overlay-check --plugin <plugin> [--cwd DIR]
+```
+
+It answers which `overrides` markers in the overlays of one plugin's canon do not name exactly one canon section; the audits of the language plugins report them. stdout holds one JSON line, exit 0:
+
+```json
+{
+  "stale": [ { "overlay": "<repo-relative path>", "heading": "<overlay heading>", "names": "<marker text>", "canon": "<plugin>:<name>" } ],
+  "warnings": [ "<warning>" ]
+}
+```
+
+`warnings` names an overlay or a canon file that could not be read, and a plugin or manifest that could not be used, in the wording of § 3.3 or § 4.4. A missing overlay is no finding.
 
 ---
 
-## 5. Validation expectations
+## 5. Versioning
 
-The resolver itself reports every declaration problem at dispatch time, as the warnings in § 3.3. No audit checks declarations statically yet. The verb's behaviour is pinned by `tests/core/guidelines/test_guideline_resolver.py` in the authoring repository.
+The field, the verbs, the markers and the layout of the pieces are versioned with `lazycortex-core`'s `plugin.json`. Adding a role or an entry to a plugin's declaration is backward compatible. Changing the entry grammar, the order, the wire shape or a warning's wording is incompatible: it ships as a new verb or a new field name, and the old one stays until every collector has moved.
+
+---
+
+## 6. Validation expectations
+
+The resolver itself reports every declaration problem at dispatch time, as the warnings in § 3.3. The audits of the language plugins check the `overrides` markers of their overlays through the verb of § 4.5; no audit checks declarations statically yet. The verb's behaviour is pinned by `tests/core/guidelines/test_guideline_resolver.py`, the cutting by `tests/core/guidelines/test_guideline_pieces.py`, both in the authoring repository.

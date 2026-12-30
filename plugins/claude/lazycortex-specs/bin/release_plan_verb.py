@@ -59,6 +59,9 @@ import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-impo
 import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -118,9 +121,9 @@ _SEARCHES = "searches"
 
 
 
-def _is_published(releases_dir: Path, number: int) -> bool:
+def _is_closed(releases_dir: Path, number: int) -> bool:
   """
-  Tell whether a release of a product was published.
+  Tell whether a release of a product was closed.
 
   Args:
     releases_dir: The product's releases folder.
@@ -176,17 +179,19 @@ def _find_unknown_name(owner_root: Path, records: list[dict], conditions: object
   listed = [ entry.get(ReleasePlanKey.RULES) for entry in conditions if isinstance(entry, dict) ]
   rules = [ rule for group in listed if isinstance(group, list) for rule in group if isinstance(rule, dict) ]
   for rule in rules:
-    # every asset the rule names must have its own note, spelled exactly as the delta names the asset
+    # every asset the rule names must have its own note, found under the token the delta names the asset by,
+    # whichever shelf it lies on
     excepted = rule.get(ReleasePlanKey.RULE_EXCEPT)
     tokens = [ rule.get(ReleasePlanKey.RULE_ASSET), *(excepted if isinstance(excepted, list) else []) ]
     for token in tokens:
-      if isinstance(token, str) and (
-          token.endswith("/") or not (owner_root / token / f"{Path(token).name}{_MD}").is_file()):
+      if isinstance(token, str) and ( token.endswith("/") or asset_shelves.locate(
+          owner_root, owner_root / token / f"{Path(token).name}{_MD}") is None ):
         return f"no such asset: {token}"
 
     # so must the folder and the asset type, wherever among the owner's products the type is declared
     under = rule.get(ReleasePlanKey.RULE_UNDER)
-    if isinstance(under, str) and not (owner_root / under).is_dir():
+    if isinstance(under, str) and ( ( folder := asset_shelves.locate(owner_root, owner_root / under) ) is None
+                                    or not folder.is_dir() ):
       return f"no such folder: {under}"
     asset_type = rule.get(ReleasePlanKey.RULE_TYPE)
     if isinstance(asset_type, str) and \
@@ -201,7 +206,7 @@ def write(repo: Path, owner_key: str, *, digest: str, conditions: object, produc
   Store the conditions translated from a product's plan and queue the searches its features still owe.
 
   Notes:
-    - The stored conditions are committed, together with the removal of every described release already published.
+    - The stored conditions are committed, together with the removal of every described release already closed.
     - A search that cannot be queued is reported as a warning to the core error ledger and fails nothing.
 
   Args:
@@ -228,7 +233,7 @@ def write(repo: Path, owner_key: str, *, digest: str, conditions: object, produc
   # are what every later question is answered from. An asset approved long after that reading joins its release by
   # the same conditions, with no new reading. A reading of a text the operator has changed meanwhile is refused, and
   # so is one that names an asset, a folder or a kind the product does not have. A passage about a release that was
-  # published while the plan stood unread leaves the text on the first reading after it.
+  # closed while the plan stood unread leaves the text on the first reading after it.
 
   owner_root = spec_paths.spec_content_root(repo) / products[owner_key][_SPEC_PATH_KEY]
   plan = release_plan.read_plan(repo, owner_key, owner_root)
@@ -242,14 +247,14 @@ def write(repo: Path, owner_key: str, *, digest: str, conditions: object, produc
                                     conditions)) is not None:
     return { _STATUS: _REFUSED, _REASON: unknown }
 
-  # the conditions are stored, then the sections of releases already published leave the text
+  # the conditions are stored, then the sections of releases already closed leave the text
   held = { path: path.read_bytes() if path.is_file() else None
            for path in ( plan.path, release_plan.state_path(repo, owner_key) ) }
   try:
     release_plan.write_conditions(repo, owner_key, owner_root, conditions)
     stored = release_plan.read_plan(repo, owner_key, owner_root)
     for planned in stored.releases if stored is not None else ():
-      if _is_published(owner_root / ReleaseKey.FOLDER, planned.release):
+      if _is_closed(owner_root / ReleaseKey.FOLDER, planned.release):
         release_plan.drop_release(repo, owner_key, owner_root, planned.release)
     release_version.commit_paths(spec_locator.query_repo_root(repo), list(held), author = _AUTHOR,
                                  subject = f"{_AUTHOR}: plan of {owner_key} read")

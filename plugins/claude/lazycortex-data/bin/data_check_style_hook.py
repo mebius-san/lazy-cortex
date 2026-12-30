@@ -15,9 +15,8 @@ Behavior (every branch exits 0; the hook never blocks an edit and writes nothing
   The project is the directory `CLAUDE_PROJECT_DIR` names; without the variable it is the root of the checkout
   the payload's `cwd` sits in (that directory itself outside git).
 - The edited file is gone, or is not a file: no-op.
-- The file is of no kind the plugin checks (another extension, a file inside a dependency folder, vendored
-  code, a virtual environment or the settings folder of an Obsidian vault or an editor), or the
-  plugin manifest that tells the kinds cannot be read: no-op.
+- The file is of no kind the plugin checks (another extension, or a file the built-in rule skips and `include` does
+  not bring back), or the plugin manifest or the settings that decide on a skipped file cannot be read: no-op.
 - `bin/dcf.py` is missing from the plugin: one `additionalContext` line saying the style check did not run.
 - `dcf` cannot start on the project's settings (it exits 2): one `additionalContext` line saying the style check
   did not run and why.
@@ -189,24 +188,25 @@ def is_checked_kind(real_file: str, project_dir: str) -> bool:
 
   Notes:
     - Reads the plugin manifest, and runs `git` to find the repository root.
+    - Only for a file the built-in rule skips, reads the nearest `project.toml` and may run `git` again.
 
   Args:
     real_file: Resolved absolute path of the edited file.
     project_dir: Absolute path of the project the file belongs to.
 
   Returns:
-    True when the file is one a data check reads; False otherwise, including when the plugin manifest cannot be
-    read.
+    True when the file is one a data check reads; False otherwise, including when the plugin manifest, or the
+    settings that decide on a skipped file, cannot be read.
   """
 
   # Domain(datatool.scan-scope):
   # # Which edited file is checked on the spot
   # A file is checked right after it is edited when it is one of the files a data check reads: its name
-  # ends with an extension the plugin declares for its languages, and it is not inside a dependency folder,
-  # vendored code, a virtual environment or the settings folder of an Obsidian vault or an editor. Unlike a file
-  # named to the checker by hand, an edited file obeys the exclude globs of its project: an edit under an
-  # excluded path is checked by nothing, because the project has said those files are not its own to keep
-  # clean. The edited file is judged by the file its links resolve to.
+  # ends with an extension the plugin declares for its languages, and it is not a file that programs write,
+  # unless the project's include globs bring it back. Unlike a file named to the checker by hand, an edited
+  # file obeys the exclude globs of its project: an edit under an excluded path is checked by nothing, because
+  # the project has said those files are not its own to keep clean. The edited file is judged by the file its
+  # links resolve to.
 
   # the file as a data check would take it; a file of another kind gives no target
   try:

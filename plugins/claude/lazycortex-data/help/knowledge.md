@@ -5,9 +5,10 @@ no_diagram: true
 source_skills:
   - lazycortex-data
   - data_blocks.py
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
 surface_sha: 933ae393c58def73f1127317e26a07e833954ec691ab342fecac28725e9d4b55
+code_sha: c0ab10e80e36350b398357221316d435de0621507f43c85be3565a7c65f8b240
 ---
 
 # Knowledge blocks in data files
@@ -26,7 +27,10 @@ You rarely call it yourself. The wiki's domain tooling calls it when it reads yo
 
 A block is a run of adjacent comment lines that opens with a header line the request names, such as a `Contract:` line or a `Domain(group):` line. The block runs while the next line is a comment line too. It ends at the first line that is not a comment, or at the next header, which opens a block of its own.
 
-- A blank line between two comments separates two blocks.
+- A comment line is a line that holds comments and nothing else. A comment that shares its line with data, a trailing comment, never opens a block and never extends one.
+- A blank line between two comments ends the run. The comment lines after it form a new block only if one of them matches a requested header.
+- A blank line inside a `/* */` comment is an empty comment line, so it splits nothing.
+- When the first or last line of a multi-line `/* */` comment also holds data, only that line is not a comment line.
 - Comment lines that no header opened belong to no block.
 - Adjacent comment lines of different comment kinds still form one run.
 
@@ -80,7 +84,7 @@ The verb and its module are one unit: the CLI routes `knowledge-blocks` to `data
 2. The `dcf` phase of `chk-data` keeps those comments within the canon: syntax, purpose comments, markers and waivers.
 3. The wiki's domain tooling asks the `knowledge-blocks` verb which blocks a data file holds, which entry each describes and whether that entry has changed since, and builds its domain documents from the answer.
 
-Reach for the verb directly only when you are building or debugging something that consumes these blocks, for example to see why a comment is or is not picked up. To see why, check against the rules above: the header must match a pattern the request names, the comment must be adjacent to the next, and a blank line starts a new block.
+Reach for the verb directly only when you are building or debugging something that consumes these blocks, for example to see why a comment is or is not picked up. To see why, check against the rules above. The header line must match a pattern the request names, and it must be a comment line, not a comment that trails data. The lines that follow belong to the block only while each is a comment line and none matches another header. A blank line between comments ends the run, but a blank line inside a `/* */` comment does not.
 
 ## Where this fits
 

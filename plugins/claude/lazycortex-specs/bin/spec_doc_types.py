@@ -7,8 +7,9 @@ product declares its own under `products[<key>].doc_types.<type>` in `.claude/la
 A declaration carries three independent flags — `stages` (the document carries `spec_stage` and
 is the only kind `lazy-spec.set-stage` accepts), `review` (the document goes through the review
 loop under the same-named class), `append_only` (the file is only ever appended to) — the
-optional `icon` / `color` pair a fresh document of the type is painted with at creation, and an
-optional `template` naming the linear per-type template file.
+optional `icon` / `color` pair a fresh document of the type is painted with at creation, an
+optional `template` naming the linear per-type template file, and the pair `max_kb` / `split` that
+says how large one file of the document may grow and on what basis it is split.
 
 Every consumer asks here instead of comparing a basename against a closed list; validation
 everywhere is "a declaration for this type exists", never "this name is in the enum".
@@ -34,6 +35,12 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -119,12 +126,18 @@ class DocTypeFlag:
   """
   Flag names a document-type declaration carries.
 
+  Guarantees:
+    - A declaration that sets no `max_kb` resolves to the largest limit, `MAX_KB`.
+    - A declaration that sets no `split` resolves to `DocSplit.PARTS`.
+
   Attributes:
     STAGES: Whether the type carries `spec_stage` and is settable by `lazy-spec.set-stage`.
     REVIEW: Whether the type goes through the review loop under its same-named class.
     APPEND_ONLY: Whether the file may only be appended to, never rewritten.
     ICON: Iconize icon name a document of the type is seeded with at creation.
     COLOR: Optional iconize colour paired with the icon.
+    MAX_KB: The most kilobytes one file of the document may hold.
+    SPLIT: The basis the document is split on, one of the `DocSplit` values.
   """
 
   # Whether the type carries `spec_stage` and is settable by `lazy-spec.set-stage`.
@@ -137,6 +150,46 @@ class DocTypeFlag:
   ICON = "icon"
   # Optional iconize colour paired with the icon.
   COLOR = "color"
+
+  # Contract:
+  # A declaration that sets no `max_kb` MUST resolve to the largest limit, the module's `MAX_KB`.
+
+  # The most kilobytes one file of the document may hold.
+  MAX_KB = "max_kb"
+
+  # Contract:
+  # A declaration that sets no `split` MUST resolve to `DocSplit.PARTS`.
+
+  # The basis the document is split on, one of the `DocSplit` values.
+  SPLIT = "split"
+
+
+# ----------------------------------------------------------------------------------------
+class DocSplit:
+  """
+  The bases a document is split on.
+
+  Guarantees:
+    - Each basis keeps its spelling, because the declarations in project settings carry it as written.
+
+  Attributes:
+    PARTS: Split by meaning into parts its author chooses.
+    BUILDS: Split by build, one file each.
+    NONE: Never split.
+    ALL: Every legal basis.
+  """
+
+  # Contract:
+  # Each basis MUST keep its spelling: the declarations in project settings carry it as written.
+
+  # Split by meaning into parts its author chooses.
+  PARTS = "parts"
+  # Split by build, one file each.
+  BUILDS = "builds"
+  # Never split.
+  NONE = "none"
+  # Every legal basis.
+  ALL = ( PARTS, BUILDS, NONE )
 
 
 # ----------------------------------------------------------------------------------------
@@ -188,12 +241,17 @@ class _K:
   SPEC_PATH = "spec_path"
 
 
+# The largest limit any declaration may set, in kilobytes: a file of this size still fits into one read.
+MAX_KB = 70
+
 # Flag defaults applied to any declaration that omits them — a project type declaring only
 # `{"review": true}` is a review-only, non-staged, rewritable document, never an error.
 _FLAG_DEFAULTS = {
     DocTypeFlag.STAGES: False,
     DocTypeFlag.REVIEW: False,
     DocTypeFlag.APPEND_ONLY: False,
+    DocTypeFlag.MAX_KB: MAX_KB,
+    DocTypeFlag.SPLIT: DocSplit.PARTS,
 }
 
 
@@ -274,7 +332,8 @@ def declared_types(repo: Path, product: str | None = None, *, products: dict | N
 
   Raises:
     ValueError: If a settings file the declarations depend on cannot be read (unreadable, not UTF-8, invalid JSON,
-      or not a JSON object); a `spec_paths.SettingsError` naming the settings file.
+      or not a JSON object); a `spec_paths.SettingsError` naming the settings file. Also if a product's declaration
+      of a type is not an object.
   """
 
   # Domain(spec.declarations):
@@ -296,6 +355,9 @@ def declared_types(repo: Path, product: str | None = None, *, products: dict | N
 
   merged = read_shipped_defaults()
   for name, decl in _product_types(repo, product, products = products).items():
+    # guard: a declaration that is no object sets no flag
+    if not isinstance(decl, dict):
+      raise ValueError(f"document type {name!r}: the declaration of product {product!r} is {decl!r}, not an object")
     merged[name] = { **_FLAG_DEFAULTS, **merged.get(name, {}), **decl }
   return merged
 
@@ -319,7 +381,8 @@ def resolve(repo: Path, doc_type: str, product: str | None = None, *, products: 
 
   Raises:
     ValueError: If a settings file the declarations depend on cannot be read (unreadable, not UTF-8, invalid JSON,
-      or not a JSON object); a `spec_paths.SettingsError` naming the settings file.
+      or not a JSON object); a `spec_paths.SettingsError` naming the settings file. Also if a product's declaration
+      of a type is not an object.
   """
 
   # Contract:
@@ -558,7 +621,7 @@ class _TypeDeriver:
     # guard: a role outside the catalog's roles names no type at all
     if (by_place := _TYPE_BY_ROLE.get(role)) is None:
       return "", f"role `{role}` is not a spec role, so it names no document type"
-    folder = self._find_place(path.parent)
+    folder = self._find_place(doc_paths.home(path))
 
     # guard: a role in a place it is never legal in names no type there
     if (doc_type := by_place.get(folder.place)) is None:
@@ -623,7 +686,7 @@ class _TypeDeriver:
 
     # a status note not typed yet takes the type the asset-type backfill gives it from its group folder
     asset_type = (str(fm_values.get(spec_keys.AssetTypeKey.TYPE, "")).strip()
-                  or self._folder_types.get(folder.parent.name, ""))
+                  or self._folder_types.get(asset_shelves.group_folder(folder).name, ""))
 
     # a release note's folder is a release
     if asset_type == spec_keys.ReleaseKey.ASSET_TYPE:
@@ -844,7 +907,7 @@ def is_ladder_document(path: Path, basenames: frozenset[str] | None = None) -> b
 
   Returns:
     True when `path` is a file this ladder tracks as one of its documents; False when the path
-    is gone between scan and dispatch, is its own folder's note, or carries no document type.
+    is gone between scan and dispatch, or carries no document type, as an asset's own note does not.
   """
   # guard: a path gone between scan and dispatch is no document on either ladder
   if not path.is_file():
@@ -854,9 +917,9 @@ def is_ladder_document(path: Path, basenames: frozenset[str] | None = None) -> b
   if basenames is not None:
     return path.name in basenames
 
-  # guard: an expert's non-markdown attachment carries no frontmatter to read, and a folder's own
-  # note is the coordination object rather than one of its documents
-  if path.suffix != _MD_SUFFIX or path.name == f"{path.parent.name}{_MD_SUFFIX}":
+  # guard: an expert's non-markdown attachment carries no frontmatter to read, and a folder's own note is the
+  # coordination object rather than one of its documents, unless it is a document that has its own folder
+  if path.suffix != _MD_SUFFIX or ( path.stem == path.parent.name and not doc_paths.is_document(path) ):
     return False
 
   # Decision: mirror the `lazy-spec.asset-coordinator-watch` routine's `filter.any_of` predicate (presence of a
@@ -1092,6 +1155,9 @@ def rename(repo: Path, old: str, new: str) -> dict:
     - No existing file is ever overwritten: a template copy, linear template, or catalog
       document already sitting under the new name keeps its own content — the source stays
       in place and the pair is not counted.
+    - A catalog document counts as sitting under the new name in either form, as a lone file or as the note of its
+      own folder, and nothing is renamed then.
+    - A renamed document that is its folder's note takes the folder along under the new name.
     - A document retyped only through its `spec_role` keeps its filename; the on-disk rename
       requires the `spec_doc_type` match.
 
@@ -1112,7 +1178,7 @@ def rename(repo: Path, old: str, new: str) -> dict:
   # Idempotent, commit-free, and overwrite-free — a second run finds nothing under the
   # retired name and reports zero in every counter, and nothing is ever staged or committed:
   # every change lands in the worktree for the caller to fold into its own commit. A file already
-  # existing under the new name — template copy, linear template, or catalog document — keeps its
+  # existing under the new name — template copy, linear template, or catalog document in either form — keeps its
   # own content, the source staying in place and the pair uncounted. The on-disk rename fires
   # only on a `spec_doc_type` match; a document retyped through `spec_role` alone keeps its
   # filename.
@@ -1122,6 +1188,7 @@ def rename(repo: Path, old: str, new: str) -> dict:
   docs = 0
   files = 0
   roles = 0
+  folders: list[Path] = []
   for dirpath, _dirnames, filenames in os.walk(content_root):
     for name in filenames:
       # guard: only markdown files carry spec frontmatter
@@ -1141,11 +1208,22 @@ def rename(repo: Path, old: str, new: str) -> dict:
       if typed and name == f"{old}{_MD_SUFFIX}":
         renamed = path.with_name(f"{new}{_MD_SUFFIX}")
 
-        # move the file only when no sibling already holds the new name — that one keeps its content
-        if not renamed.exists():
+        # a document that is its folder's note takes the folder along, so the new name has to be free for both
+        in_folder = path.parent.name == old and doc_paths.is_document(path)
+        base = path.parent.parent if in_folder else path.parent
+        taken = [ renamed, base / f"{new}{_MD_SUFFIX}", base / new ]
+
+        # move the file only when nothing already holds the new name — that one keeps its content
+        if not any(place.exists() for place in taken):
           shutil.copy2(path, renamed)
           path.unlink()
           files += 1
+          if in_folder:
+            folders.append(path.parent)
+
+  # a document's own folder follows its note once the walk has left it
+  for folder in folders:
+    folder.rename(folder.with_name(new))
   return { _OUT_DECLARATION: _rename_declaration(old, new), _OUT_DOCS: docs, _OUT_FILES: files,
            _OUT_TEMPLATE: _rename_template(old, new), _OUT_CLASSES: _rename_classes(repo, old, new),
            _OUT_COPIES: _rename_copies(repo, old, new), _OUT_ROLES: roles }

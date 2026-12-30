@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import time
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 from typing import TYPE_CHECKING
@@ -41,11 +44,25 @@ from icon_keys import (  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
+from callback_host import CallbackSession  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from obsidian_termination_hold import TerminationHold, WorkerTerminated  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from repaint_progress import RepaintProgress  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
 from shebang_launch import ShebangError, argv_for  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from frontmatter_rewriter import rewrite_file, rewrite_frontmatter  # noqa: E402
+from frontmatter_rewriter import (  # noqa: E402
+  remove_stray_temps, restore_file, rewrite_file, rewrite_frontmatter, strip_icon_keys,
+)
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import obsidian_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -69,6 +86,18 @@ EXIT_OK = 0
 EXIT_VALIDATION = 1
 EXIT_VERSION_DRIFT = 5
 EXIT_COMMIT_FAILED = 6
+EXIT_UNFINISHED = 7
+EXIT_TERMINATED = 143
+
+# Notes a commit-triggered repaint resolves, writes and commits together. A termination waits for one part to land,
+# so a part stays small enough to land within the runtime's grace period even on a starved host.
+_PART_SIZE = 25
+# The seconds a routine's worker may run before the runtime daemon asks it to stop, exported to every routine
+_ROUTINE_TIMEOUT_ENV = "LAZY_ROUTINE_TIMEOUT_SEC"
+# The share of that time after which a repaint starts on no further note, so the notes at hand can land in the rest
+_BUDGET_SHARE = 0.5
+# Seconds one callback request may take
+_CALLBACK_TIMEOUT_SEC = 10
 
 # The `sync` path argument that means "read the Claude Code hook payload from stdin", and the
 # suffix of the only files the hook repaints.
@@ -90,13 +119,8 @@ _MAP_ENCODING, _TMP_SUFFIX = "utf-8", ".tmp"
 # in history and by any watcher that filters on them.
 ICON_COMMIT_SUBJECT = "chore(icons): repaint after commit"
 
-# The two frontmatter lines this worker owns — the only divergence from HEAD an automated
-# repaint commit is allowed to carry (`_has_non_icon_divergence`).
-_ICON_LINE_RE = re.compile(r"^\s*iconize_(?:icon|color)\s*:")
 # A frontmatter scalar the flat parser reads as an integer: ASCII digits with at most one leading minus.
 _INT_SCALAR_RE = re.compile(r"-?[0-9]+")
-# A unified-diff hunk header, capturing the first old-side and new-side line numbers.
-_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 # Bot identity + trailer on every repaint commit. The `@bot.` email marks the commit as
 # system-authored for sibling coordinators (specs matches the substring; review matches a
@@ -146,6 +170,9 @@ _SELF_BORROW_TOKEN = f"{{{{frontmatter.{_NOTE_ICON_KEY}}}}}"
 # waiver: module-level mutable — ambient callback-root of the matcher being evaluated; threading it
 # through eval_when → _build_entry → _invoke_callback would widen four signatures for one read
 _ACTIVE_CB_ROOT: Path | None = None
+# waiver: module-level mutable — ambient callback session of the running repaint; threading it through eval_when →
+# _build_entry → _invoke_callback would widen four signatures for one read
+_ACTIVE_CB_SESSION: CallbackSession | None = None
 
 # A note's leading YAML frontmatter block, capturing the lines between the two `---` fences.
 FM_BLOCK_RE = re.compile(r"(?ms)\A---\s*\n(.*?\n)^---\s*\n")
@@ -197,6 +224,14 @@ BASENAME_IN_NOT_LIST = "'basename_in' must be a list, got {kind}"
 WHEN_PREDICATE_UNKNOWN = "unknown 'when' predicate: {key!r}"
 # The `--version` report line, formatted with the `protocol` and `hook` versions.
 VERSION_LINE = "protocol_version={protocol} hook_version={hook}"
+# Reason a repainted note stays out of the repaint commit when its difference from HEAD is not the repaint's alone.
+REPAINT_FOREIGN = "the note differs from HEAD in more than its icon, so its repaint was not committed"
+# Error for repainted notes whose earlier text could not be written back, formatted with the `count` and the `paths`.
+REPAINT_NOT_TAKEN_BACK = "{count} note(s) were repainted, not committed, and could not be put back: {paths}"
+# Reason a repaint stops before its last note, formatted with the `count` of the notes left.
+REPAINT_UNFINISHED = "{count} note(s) are left for the next run of this commit"
+# Reason a note keeps its icon when a callback its rules ask did not answer, formatted with the `callback` id.
+CALLBACK_UNANSWERED = "callback {callback!r} did not answer in time"
 # Phrase every inert-hook diagnostic carries.
 HOOK_INERT = "hook inert"
 # Diagnostic for an icon-map that fails to load, formatted with the load `error` and the `inert` phrase.
@@ -276,6 +311,12 @@ class IconizeError(Exception):
     """
     super().__init__(message)
     self.code = code
+
+
+class CallbackUnansweredError(Exception):
+  """
+  Failure of a callback a note's rules ask to answer in time, which leaves the note's icon unknown.
+  """
 
 
 def find_vault_git_root() -> Path | None:
@@ -656,7 +697,10 @@ def _load_icon_map_or_inert(vault: Path, override: str | None) -> dict | None:
   # for it. Only a run that was not pointed at a particular map judges an external check gone. Absence counts
   # only when the view is complete. When no plugin is found at all, the search is broken and proves nothing
   # about any rule file or external check. While a rule file is dropped as unusable, its rules are missing from
-  # the set, so no external check is judged gone.
+  # the set, so no external check is judged gone. A note whose repaint could not be committed
+  # has an incident of its own. It closes when a later commit-triggered repaint goes through that note
+  # without a failure, or when the note is gone or has become a template. A renamed note counts as
+  # gone, even when only the letter case of its path changed.
 
   # any load failure is reported to the ledger and turned into None rather than propagated
   repo = _find_repo_root(vault)
@@ -1641,7 +1685,7 @@ def _commit_notes(vault: Path, rels: list[str]) -> str | None:
 
   Args:
     vault: Resolved vault root.
-    rels: Vault-relative POSIX paths to commit, each taken literally and never as a glob.
+    rels: Vault-relative POSIX paths of tracked notes to commit, each taken literally and never as a glob.
 
   Returns:
     None when the notes are committed or the list was empty; a one-line reason when git
@@ -1664,17 +1708,9 @@ def _commit_notes(vault: Path, rels: list[str]) -> str | None:
   # taken literally, so a name carrying glob characters never pulls a sibling into the bot commit;
   # `core.hooksPath=/dev/null` keeps the consumer's own git hooks from re-entering this worker
   literal = [ f"{_LITERAL_PATHSPEC}{rel}" for rel in rels ]
-  added = subprocess.run(
-    [ "git", "-C", str(vault), "-c", "core.hooksPath=/dev/null", "add", "--", *literal ],
-    capture_output = True, text = True, check = False, encoding = "utf-8",
-    # waiver: stdlib decode-error mode, not a domain constant
-    errors = "replace")
 
-  # guard: nothing reached the index — committing now would produce an empty or partial commit
-  if added.returncode != 0:
-    return added.stderr.strip() or "git add failed"
-
-  # the same pathspec on the commit keeps a concurrently-parked index out of the snapshot;
+  # the pathspec takes the notes from the working tree, so nothing is staged first and a refused commit leaves the
+  # index as it was; the same pathspec keeps a concurrently-parked index out of the snapshot;
   # the bot identity + trailer make the commit recognisable as system-authored to the
   # review / specs coordinators, so a repaint never fires their operator-edit wake
   committed = subprocess.run(
@@ -1687,7 +1723,7 @@ def _commit_notes(vault: Path, rels: list[str]) -> str | None:
 
   # guard: the repaint stayed uncommitted, which is exactly the dirty tree this run exists to avoid
   if committed.returncode != 0:
-    return committed.stderr.strip() or "git commit failed"
+    return " ".join(committed.stderr.split()) or "git commit failed"
   return None
 
 
@@ -1726,7 +1762,7 @@ def _has_diverged_from_head(vault: Path, rel: str) -> bool:
 
   Returns:
     True when the working copy carries content HEAD does not, including a note git does
-    not track yet. False on any git failure, so a broken probe never triggers a commit.
+    not track yet, and on any git failure, so a broken probe never passes a repainted note for clean.
   """
   # the note is asked about literally, and its listing is read as bytes: only its emptiness matters
   proc = subprocess.run(
@@ -1734,118 +1770,789 @@ def _has_diverged_from_head(vault: Path, rel: str) -> bool:
       f"{_LITERAL_PATHSPEC}{rel}" ],
     capture_output = True, check = False)
 
-  # guard: git failure — treat as unchanged so a broken probe never commits blind
-  if proc.returncode != 0:
-    return False
-  return bool(proc.stdout.strip(b"\0"))
+  # a failed probe proves nothing, so the note counts as diverged
+  return proc.returncode != 0 or bool(proc.stdout.strip(b"\0"))
 
 
-def _has_non_icon_divergence(vault: Path, rel: str) -> bool:
+# opt: a vault never moves inside its checkout during one run, so its place is looked up once per process
+@functools.cache
+def _find_git_prefix(vault: Path) -> bytes | None:
   """
-  Report whether a note's divergence from HEAD reaches past its own icon frontmatter lines.
+  Find where in its repository a vault sits.
+
+  Args:
+    vault: Resolved vault root.
+
+  Returns:
+    The vault's path from the repository root with a trailing slash, empty at the root itself; None on git failure.
+  """
+  proc = subprocess.run([ "git", "--no-optional-locks", "-C", str(vault), "rev-parse", "--show-prefix" ],
+                        capture_output = True, check = False)
+  return proc.stdout.rstrip(b"\n") if proc.returncode == 0 else None
+
+
+def _match_listed(rels: list[str], listed: list[bytes], prefix: bytes) -> set[str] | None:
+  """
+  Find which of the asked notes git listed.
+
+  Args:
+    rels: Vault-relative POSIX paths git was asked about.
+    listed: The raw names git answered with, each starting at the repository root.
+    prefix: The vault's path from the repository root, as git spells it.
+
+  Returns:
+    The listed notes; None when a listed name cannot be told to be one of the asked notes, or two asked notes cannot
+    be told apart by name.
+  """
+  # git may spell a name in another Unicode form than the file system does
+  asked = { _composed(rel): rel for rel in rels }
+  found: set[str] = set()
+  for name in listed:
+    rel = asked.get(_composed(os.fsdecode(name.removeprefix(prefix)))) if name.startswith(prefix) else None
+    if rel is None:
+      return None
+    found.add(rel)
+
+  # two asked spellings of one name cannot be told apart by it
+  return found if len(asked) == len(rels) else None
+
+
+def _find_diverged(vault: Path, rels: list[str]) -> list[str]:
+  """
+  Find the notes whose working copy or index entry differs from HEAD.
+
+  Args:
+    vault: Resolved vault root.
+    rels: Vault-relative POSIX paths of the notes, each once.
+
+  Returns:
+    The diverged notes in the given order, a note git does not track among them; a note git cannot be asked about
+    counts as diverged.
+  """
+  # guard: an empty pathspec would ask about the whole tree
+  if not rels:
+    return []
+
+  # one question for all the notes; renames stay off, so every record is a state and one name
+  prefix = _find_git_prefix(vault)
+  proc = subprocess.run(
+    [ "git", "--no-optional-locks", "-C", str(vault), "-c", "status.renames=false", "-c", "diff.renames=false",
+      "status", "--porcelain=v1", "-z", "--untracked-files=all", "--",
+      *( f"{_LITERAL_PATHSPEC}{rel}" for rel in rels ) ],
+    capture_output = True, check = False)
+  if proc.returncode == 0 and prefix is not None:
+    # a record is two state letters, a space and the name
+    found = _match_listed(rels, [ record[3:] for record in proc.stdout.split(b"\0") if record ], prefix)
+    if found is not None:
+      return [ rel for rel in rels if rel in found ]
+
+  # an answer that cannot be matched to the notes is replaced by one question per note
+  return [ rel for rel in rels if _has_diverged_from_head(vault, rel) ]
+
+
+def _read_recorded(vault: Path, rels: list[str]) -> dict[str, tuple[bytes, bytes] | None]:
+  """
+  Read what HEAD and the index hold for each of the notes.
+
+  Args:
+    vault: Resolved vault root.
+    rels: Vault-relative POSIX paths of the notes.
+
+  Returns:
+    The HEAD bytes and the index bytes per note; None for a note one of them does not hold, and on git failure.
+  """
+  # one exchange answers for all the notes; a name with a line break does not fit it
+  sides: dict[str, tuple[bytes, bytes] | None] = {}
+  askable = [ rel for rel in rels if "\n" not in rel ]
+  wanted = [ os.fsencode(f"{revision}:./{rel}") for rel in askable for revision in ( "HEAD", "" ) ]
+  proc = subprocess.run([ "git", "--no-optional-locks", "-C", str(vault), "cat-file", "--batch" ],
+                        input = b"".join(name + b"\n" for name in wanted), capture_output = True, check = False)
+
+  # every answer is a header line, followed by the content and a line break when the object is there
+  blobs: list[bytes | None] = []
+  at = 0
+  for _ in wanted if proc.returncode == 0 else ():
+    end = proc.stdout.index(b"\n", at)
+    header, at = proc.stdout[at:end], end + 1
+    if header.endswith(b" missing"):
+      blobs.append(None)
+      continue
+    kind, size = header.split()[1:]
+    blobs.append(proc.stdout[at:at + int(size)] if kind == b"blob" else None)
+    at += int(size) + 1
+
+  # each note's two answers stand side by side
+  for rel, head, index in zip(askable, blobs[::2], blobs[1::2], strict = False):
+    if head is not None and index is not None:
+      sides[rel] = ( head, index )
+
+  # git matches the Unicode form of a name given as an argument but not of one read from the exchange, so a note
+  # without an answer is asked about on its own
+  return { rel: sides.get(rel) or _read_recorded_alone(vault, rel) for rel in rels }
+
+
+def _read_recorded_alone(vault: Path, rel: str) -> tuple[bytes, bytes] | None:
+  """
+  Read what HEAD and the index hold for one note.
 
   Args:
     vault: Resolved vault root.
     rel: Vault-relative POSIX path of the note.
 
   Returns:
-    True when the note is untracked, when git fails, when the note's diff against HEAD or its HEAD
-    revision is not UTF-8 text (it cannot be judged, so it counts as foreign), or when any changed
-    line of the note's whole diff against HEAD (staged plus unstaged) is not an `iconize_icon:` /
-    `iconize_color:` frontmatter line; False when every changed line is an icon line.
+    The HEAD bytes and the index bytes; None when one of them does not hold the note, and on git failure.
   """
-  # the note is asked about literally, never as a pattern that could match a sibling
-  pathspec = f"{_LITERAL_PATHSPEC}{rel}"
-  status = subprocess.run(
-    [ "git", "--no-optional-locks", "-C", str(vault), "status", "--porcelain=v1", "-z", "--", pathspec ],
-    capture_output = True, check = False)
+  sides: list[bytes] = []
+  for revision in ( "HEAD", "" ):
+    shown = subprocess.run(
+      [ "git", "--no-optional-locks", "-C", str(vault), "show", f"{revision}:./{rel}" ],
+      capture_output = True, check = False)
 
-  # guard: git failure, or an untracked note — someone else's in-flight file, never swept
-  if status.returncode != 0 or status.stdout.startswith(b"??"):
+    # guard: one missing side is enough, the note cannot be compared
+    if shown.returncode != 0:
+      return None
+    sides.append(shown.stdout)
+  return sides[0], sides[1]
+
+
+def _has_non_icon_divergence(vault: Path, rel: str, recorded: tuple[bytes, bytes] | None) -> bool:
+  """
+  Report whether a note's divergence from HEAD reaches past what a repaint writes.
+
+  Args:
+    vault: Resolved vault root.
+    rel: Vault-relative POSIX path of the note.
+    recorded: The bytes HEAD and the index hold for the note, or None when they could not be read.
+
+  Returns:
+    True when HEAD or the index does not hold the note, when git fails, when either side is not UTF-8 text (it cannot
+    be judged, so it counts as foreign), or when the two sides, or the index, differ in anything besides the
+    `iconize_icon` / `iconize_color` keys and a frontmatter fence that holds nothing else; False otherwise.
+  """
+  # guard: git failure, or a note HEAD or the index does not hold — someone else's in-flight file, never swept
+  if recorded is None:
     return True
 
-  # the whole worktree-vs-HEAD diff (staged plus unstaged) is what the repaint commit would carry
-  diff = subprocess.run(
-    [ "git", "--no-optional-locks", "-C", str(vault), "diff", "HEAD", "--", pathspec ],
-    capture_output = True, check = False)
-
-  # the HEAD revision's text locates the frontmatter a removed line may belong to
-  head = subprocess.run(
-    [ "git", "--no-optional-locks", "-C", str(vault), "show", f"HEAD:./{rel}" ],
-    capture_output = True, check = False)
-
-  # guard: git failure — assume foreign content so a broken probe never sweeps blind
-  if diff.returncode != 0 or head.returncode != 0:
-    return True
-
-  # a diff or a HEAD revision that is not UTF-8 text cannot be judged line by line: it counts as
-  # foreign content, so this one note stays out of the commit and the walk goes on
+  # a side that is not UTF-8 text cannot be judged: it counts as foreign content, so this one note stays out of
+  # the commit and the walk goes on
   try:
-    diff_text = diff.stdout.decode("utf-8")
-    head_text = head.stdout.decode("utf-8")
-  except UnicodeDecodeError:
+    head, index = ( strip_icon_keys(side.decode("utf-8")) for side in recorded )
+    work = strip_icon_keys((vault / rel).read_bytes().decode("utf-8"))
+  except (OSError, UnicodeDecodeError):
     return True
 
-  # the working copy's text locates the frontmatter an added line may belong to; a deleted note has none
+  # guard: the index carries someone's staged work, which the commit would sweep or lose
+  if index != head:
+    return True
+
+  # without the icon keys the note reads as in HEAD, so a repaint accounts for the whole difference
+  if work == head:
+    return False
+
+  # a checkout that converts line endings holds other bytes than HEAD, so the note is compared as git would store it
+  stored = subprocess.run(
+    [ "git", "--no-optional-locks", "-C", str(vault), "hash-object", "--stdin", "--path", rel ],
+    input = work.encode("utf-8"), capture_output = True, check = False)
+  in_head = subprocess.run(
+    [ "git", "--no-optional-locks", "-C", str(vault), "hash-object", "--stdin", "--no-filters" ],
+    input = head.encode("utf-8"), capture_output = True, check = False)
+  return stored.returncode != 0 or in_head.returncode != 0 or stored.stdout != in_head.stdout
+
+
+def _find_reading_as_head(vault: Path, rels: list[str]) -> list[str]:
+  """
+  Find the notes whose working copy already holds what HEAD records, whatever the index says.
+
+  Args:
+    vault: Resolved vault root.
+    rels: Vault-relative POSIX paths of the notes, each once.
+
+  Returns:
+    The notes with nothing to commit, in the given order; none when git fails or its answer cannot be matched to the
+    notes.
+  """
+  # guard: an empty pathspec would ask about the whole tree
+  if not rels:
+    return []
+  prefix = _find_git_prefix(vault)
+  proc = subprocess.run(
+    [ "git", "--no-optional-locks", "-C", str(vault), "-c", "diff.relative=false", "diff", "--no-renames",
+      "--name-only", "-z", "HEAD", "--", *( f"{_LITERAL_PATHSPEC}{rel}" for rel in rels ) ],
+    capture_output = True, check = False)
+
+  # an answer that cannot be matched to the notes proves none of them unchanged
+  differing = (_match_listed(rels, [ name for name in proc.stdout.split(b"\0") if name ], prefix)
+               if proc.returncode == 0 and prefix is not None else None)
+  return [] if differing is None else [ rel for rel in rels if rel not in differing ]
+
+
+def _settle_index(vault: Path, rels: list[str]) -> str | None:
+  """
+  Clear the staged icon drift of notes whose working copy already reads as HEAD.
+
+  Such a note has nothing to commit, yet its stale index entry alone would keep the tree dirty.
+
+  Args:
+    vault: Resolved vault root.
+    rels: Vault-relative POSIX paths of the notes, each taken literally and never as a glob.
+
+  Returns:
+    None when nothing of the notes is staged any more or the list was empty; a one-line reason when git refused.
+  """
+  # guard: an empty pathspec names no note to settle
+  if not rels:
+    return None
+
+  # HEAD's own entries are put into the index without reading the working copy, so an edit saved meanwhile is never
+  # staged
+  cleared = subprocess.run(
+    [ "git", "-C", str(vault), "reset", "-q", "HEAD", "--", *( f"{_LITERAL_PATHSPEC}{rel}" for rel in rels ) ],
+    capture_output = True, text = True, check = False, encoding = "utf-8",
+    # waiver: stdlib decode-error mode, not a domain constant
+    errors = "replace")
+  return None if cleared.returncode == 0 else " ".join(cleared.stderr.split()) or "git reset failed"
+
+
+def _resolve_landing(vault: Path, icon_map: dict, rel: str) -> str | None:
+  """
+  Name the note a repaint of the given path writes to.
+
+  Args:
+    vault: Resolved vault root.
+    icon_map: Composed icon-map dict.
+    rel: Vault-relative POSIX path of the note.
+
+  Returns:
+    The path itself for an ordinary note; for a symlink, the vault-relative path of the file it leads to. None when
+    that file must not be painted: it lies outside the vault or in a directory never painted, is a template, or is
+    outside the paint roots.
+  """
+  # guard: an ordinary note is written where it stands
+  if not (vault / rel).is_symlink():
+    return rel
+
+  # a link leading out of the vault names a file this vault's repaint commit cannot carry
   try:
-    # waiver: stdlib encoding / error-mode idiom
-    work = (vault / rel).read_text(encoding = "utf-8", errors = "ignore")
-  except OSError:
-    work = ""
+    landing = (vault / rel).resolve().relative_to(vault.resolve()).as_posix()
+  except ValueError:
+    return None
+  hidden = any(part in _EXCLUDED_DIRS for part in PurePosixPath(landing).parts)
+  return None if hidden or is_template_path(landing) or not _is_in_paint_roots(icon_map, landing) else landing
 
-  # each side's frontmatter interior as 1-based line numbers: the lines between the two fences
-  old_fm, new_fm = (
-    range(2, 2 + fm.group(1).count("\n")) if fm else range(0)
-    for fm in ( FM_BLOCK_RE.match(head_text), FM_BLOCK_RE.match(work) ))
 
-  # any changed line that is not an icon line inside its side's frontmatter is foreign work in flight
-  old_no = new_no = 0
-  in_hunk = False
-  for line in diff_text.splitlines():
-    # a hunk header resets both sides' line counters
-    if hunk := _HUNK_RE.match(line):
-      old_no, new_no, in_hunk = int(hunk[1]), int(hunk[2]), True
-      continue
+def _take_back_repaint(vault: Path, held: dict[str, tuple[bytes, bytes]]) -> tuple[list[str], list[str]]:
+  """
+  Put back the notes a run repainted but could not commit.
 
-    # guard: file headers before the first hunk and empty lines carry no content
-    if not in_hunk or not line:
-      continue
+  Notes:
+    - A note someone changed since the repaint keeps its present text.
 
-    # a context line advances both sides and changes nothing
-    tag = line[0]
-    if tag == " ":
-      old_no += 1
-      new_no += 1
-      continue
+  Args:
+    vault: Resolved vault root.
+    held: The notes to put back by vault-relative path, each with its bytes before and after the repaint.
 
-    # a removed line is placed on the HEAD side, an added one on the working-copy side
-    if tag == "-":
-      in_fm = old_no in old_fm
-      old_no += 1
-    elif tag == "+":
-      in_fm = new_no in new_fm
-      new_no += 1
-    else:
-      continue
+  Returns:
+    The paths put back, and the paths whose earlier text could not be written.
+  """
+  restored: list[str] = []
+  stranded: list[str] = []
+  for rel, (original, written) in held.items():
+    try:
+      if restore_file(vault / rel, written = written, original = original):
+        restored.append(rel)
+    except OSError as error:
+      sys.stderr.write(f"iconize_sync: {rel}: {type(error).__name__}: {error}\n")
+      stranded.append(rel)
+  return restored, stranded
 
-    # a changed line outside the frontmatter, or a non-icon one, is foreign work: the answer is found
-    if not (in_fm and _ICON_LINE_RE.match(line[1:])):
+
+def _composed(name: str) -> str:
+  """
+  Return a file name or path in composed Unicode, the one spelling incident keys and comparisons use.
+
+  Args:
+    name: The name as git or the file system spells it.
+
+  Returns:
+    The composed spelling.
+  """
+  # waiver: stdlib Unicode-form idiom
+  return unicodedata.normalize("NFC", name)
+
+
+def _is_note_present(vault: Path, rel: str) -> bool:
+  """
+  Report whether a note exists under exactly the given spelling of its path.
+
+  Args:
+    vault: Resolved vault root.
+    rel: Vault-relative POSIX path of the note.
+
+  Returns:
+    True when every part of the path is listed as spelled, so a rename that changed only letter case counts as the
+    old note being gone even on a case-insensitive disk. Composed and decomposed Unicode count as one spelling.
+  """
+  folder = vault
+  for part in PurePosixPath(rel).parts:
+    # a folder that is missing or not a folder holds no such note
+    try:
+      # the listing may hold a decomposed name where the path carries the composed one
+      spelled = next(( name for name in os.listdir(folder) if _composed(name) == _composed(part) ), None)
+    except OSError:
+      return False
+
+    # guard: nothing is listed under this name in either Unicode form
+    if spelled is None:
+      return False
+
+    # the listed spelling leads on, because a file system may tell the two forms apart
+    folder = folder / spelled
+  return True
+
+
+def _close_note_incidents(vault: Path, settled: set[str]) -> None:
+  """
+  Close the incidents of the notes whose repaint went through or can no longer happen.
+
+  Args:
+    vault: Resolved vault root.
+    settled: Vault-relative paths of the notes this run processed without a failure.
+  """
+  repo = _find_repo_root(vault)
+  landed = { _composed(rel) for rel in settled }
+
+  # a note that is gone, or that became a template, is never repainted again, so nothing else would close it
+  for incident in obsidian_error_report.list_marked(repo, IncidentKey.NOTE_PREFIX):
+    rel = incident.removeprefix(IncidentKey.NOTE_PREFIX)
+    if rel in landed or is_template_path(rel) or not _is_note_present(vault, rel):
+      obsidian_error_report.resolve_marked(repo, incident)
+
+
+def _read_deadline() -> float | None:
+  """
+  Read until when a commit-triggered repaint may go on starting notes.
+
+  Returns:
+    The monotonic time half of the runtime's timeout from now, or None when the runtime names no usable timeout.
+  """
+  # guard: a timeout that is absent or no number sets no limit
+  try:
+    timeout = float(os.environ.get(_ROUTINE_TIMEOUT_ENV, ""))
+  except ValueError:
+    return None
+  return time.monotonic() + timeout * _BUDGET_SHARE if timeout > 0 else None
+
+
+def _is_own_commit(vault: Path, sha: str) -> bool:
+  """
+  Report whether a commit was made by a commit-triggered repaint.
+
+  Args:
+    vault: Resolved vault root.
+    sha: The commit.
+
+  Returns:
+    True when the repaint bot committed it; False on git failure, and for its commit amended by someone else.
+  """
+  proc = subprocess.run([ "git", "--no-optional-locks", "-C", str(vault), "log", "-1", "--format=%ce", sha, "--" ],
+                        capture_output = True, check = False)
+  return proc.returncode == 0 and proc.stdout.strip() == BOT_EMAIL.encode()
+
+
+def _digest_rules(icon_map: dict) -> str:
+  """
+  Digest the icon rules in force, so notes painted by other rules are told apart.
+
+  Args:
+    icon_map: Composed icon-map dict.
+
+  Returns:
+    The digest.
+  """
+  # waiver: a value JSON does not know, such as a plugin path, is digested as its text
+  return hashlib.sha256(json.dumps(icon_map, sort_keys = True, default = str).encode()).hexdigest()
+
+
+class _CommitRepaint:
+  """
+  One commit-triggered repaint: what its parts wrote, committed, put back and could not do.
+
+  Attributes:
+    touched_count: Number of notes rewritten and not put back.
+    committed_count: Number of notes committed.
+    restored: Vault-relative paths of the notes put back.
+    stranded: Vault-relative paths of the notes that could not be put back.
+    unpainted: Vault-relative paths of the notes that could not be repainted.
+    failure: Why a commit was refused, or None.
+    unsettled: Why a stale index entry could not be cleared, or None.
+  """
+
+  def __init__(self, vault: Path, icon_map: dict, progress: RepaintProgress):
+    """
+    Start with nothing done.
+
+    Args:
+      vault: Resolved vault root.
+      icon_map: Composed icon-map dict.
+      progress: The memory of this commit's repaint.
+    """
+    self._vault = vault
+    self._icon_map = icon_map
+    self._progress = progress
+    # how many notes were rewritten and not put back, and how many were committed
+    self.touched_count = 0
+    self.committed_count = 0
+    # the notes put back, the notes that could not be, and the notes that could not be repainted
+    self.restored: list[str] = []
+    self.stranded: list[str] = []
+    self.unpainted: list[str] = []
+    # why a commit was refused, and why a stale index entry could not be cleared
+    self.failure: str | None = None
+    self.unsettled: str | None = None
+
+  def run(self, leftovers: list[str], rels: list[str], deadline: float | None) -> int:
+    """
+    Repaint the notes part by part until all are handled, the time is up or a commit is refused.
+
+    Notes:
+      - Rewrites and commits notes, updates the progress memory and reports incidents.
+      - A callback that ran past its time is not waited for again during the call.
+
+    Args:
+      leftovers: Vault-relative POSIX paths of the notes a cut-off run was writing; they go first.
+      rels: Vault-relative POSIX paths of the commit's own notes.
+      deadline: The monotonic time from which no note but the first is started, or None for no limit.
+
+    Returns:
+      How many of the notes were not handled.
+
+    Raises:
+      WorkerTerminated: When a SIGTERM stopped the run; every part begun is landed or not written at all.
+    """
+    # waiver: a genuine module-level rebind — the callback engine reads the running repaint's session from here
+    global _ACTIVE_CB_SESSION  # noqa: PLW0603  # pylint: disable=global-statement
+    handled = 0
+    rels = list(dict.fromkeys([ *leftovers, *rels ]))
+    with CallbackSession(self._vault) as session:
+      _ACTIVE_CB_SESSION = session
+      try:
+        while handled < len(rels) and not self.failure:
+          # the part's icons are decided first, while nothing of it is written and a stop costs nothing
+          part: list[tuple[str, str | None, tuple[str | None, str | None] | None]] = []
+          has_time = True
+          for rel in rels[handled:handled + _PART_SIZE]:
+            # guard: too little time is left to start another note; the first one is always attempted
+            has_time = deadline is None or handled + len(part) == 0 or time.monotonic() < deadline
+            if not has_time:
+              break
+            part.append(self._resolve(rel))
+
+          # guard: the time was up before the part's first note
+          if not part:
+            break
+
+          # the part is written, committed and reported as one step no termination comes between; what a cut-off run
+          # wrote is landed even when its icon cannot be decided now
+          with TerminationHold.hold():
+            self._report(self._land([ entry for entry in part
+                                      if entry[0] not in self.unpainted or entry[0] in leftovers ], leftovers))
+          handled += len(part)
+
+          # guard: what was resolved is landed, and the rest waits for the next run
+          if not has_time:
+            break
+      finally:
+        _ACTIVE_CB_SESSION = None
+    return len(rels) - handled
+
+  def _resolve(self, rel: str) -> tuple[str, str | None, tuple[str | None, str | None] | None]:
+    """
+    Decide a note's icon without writing anything.
+
+    Args:
+      rel: Vault-relative POSIX path of the note.
+
+    Returns:
+      The note, the file its repaint is written to and its icon and colour; both None when the note is not repainted.
+      A note that could not be judged is also listed among the unpainted ones.
+    """
+    # the per-note boundary — a note that raises is reported and the run goes on with the others
+    try:
+      resolved = _resolve_icon_pair(self._icon_map, self._vault, rel)
+      landing = _resolve_landing(self._vault, self._icon_map, rel) if resolved is not None else None
+    # waiver: the per-note boundary catches every failure type on purpose — no single note may stop the others
+    except Exception as error:  # pylint: disable=broad-exception-caught
+      self._drop(rel, error)
+      return rel, None, None
+    return rel, landing, resolved if landing is not None else None
+
+  def _drop(self, rel: str, error: Exception) -> None:
+    """
+    Name a note that could not be repainted.
+
+    Args:
+      rel: Vault-relative POSIX path of the note.
+      error: What went wrong with it.
+    """
+    sys.stderr.write(f"iconize_sync: {rel}: {type(error).__name__}: {error}\n")
+    self.unpainted.append(rel)
+
+  def _write(self, part: list[tuple[str, str | None, tuple[str | None, str | None] | None]],
+             leftovers: list[str]) -> tuple[list[str], dict[str, tuple[bytes, bytes]]]:
+    """
+    Write the decided icons of one part.
+
+    Notes:
+      - Remembers the notes about to be rewritten before the first write.
+      - A note that cannot be written is listed among the unpainted ones.
+
+    Args:
+      part: The notes with the file each is written to and its icon and colour.
+      leftovers: Vault-relative POSIX paths of the notes a cut-off run was writing.
+
+    Returns:
+      The paths to judge for the commit, and per written file its bytes before and after.
+    """
+    # what is about to be written is remembered first, so a run killed before the commit is finished by a later one
+    if writing := [ landing for rel, landing, pair in part
+                    if landing is not None and pair is not None and self._is_due(rel, pair) ]:
+      self._progress.begin(writing)
+
+    # an unclaimed note is not rewritten but stays in the commit sweep — divergence from HEAD, not this run's
+    # rewrites, decides the commit set
+    seen: list[str] = []
+    written: dict[str, tuple[bytes, bytes]] = {}
+    for rel, landing, pair in part:
+      try:
+        if landing is not None and pair is not None:
+          note_path = self._vault / rel
+          icon, color = pair
+          before = note_path.read_bytes()
+          if rewrite_file(note_path, icon = icon, color = color):
+            # both texts are kept, so a repaint that cannot be committed is taken back exactly; a file written
+            # twice goes back to the text before the first write, unless someone changed it in between
+            painted = rewrite_frontmatter(before.decode("utf-8"), icon = icon, color = color)
+            first = written.get(landing)
+            original = first[0] if first is not None and first[1] == before else before
+            written[landing] = ( original, painted.encode("utf-8") )
+      # waiver: the per-note boundary catches every failure type on purpose — a note that is not
+      # UTF-8 text raises from the rewriter, and no single note may strand the others uncommitted
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        self._drop(rel, error)
+
+        # guard: a note that kept its text has nothing of this run to land, unless a cut-off run wrote it
+        if rel not in leftovers:
+          continue
+
+      # a file painted through a link is judged and committed under its own path
+      seen.append(rel)
+      if landing is not None and landing != rel:
+        seen.append(landing)
+    return list(dict.fromkeys(seen)), written
+
+  def _is_due(self, rel: str, pair: tuple[str | None, str | None]) -> bool:
+    """
+    Report whether a note would be rewritten.
+
+    Args:
+      rel: Vault-relative POSIX path of the note.
+      pair: Its icon and colour.
+
+    Returns:
+      True when the note carries other icon keys, or cannot be read.
+    """
+    try:
+      return _is_repaint_needed(self._vault / rel, *pair)
+    # waiver: a note that cannot be read is met again by the write, which names it
+    except (OSError, ValueError):
       return True
-  return False
+
+  def _land(self, part: list[tuple[str, str | None, tuple[str | None, str | None] | None]],
+            leftovers: list[str]) -> dict[str, str]:
+    """
+    Land the icon-only changes of one part in a commit of their own.
+
+    A repainted note that cannot be committed gets its earlier text back.
+
+    Notes:
+      - Updates the run's counts, note lists and failure reasons, and the progress memory.
+      - Closes the incidents of the notes that went through.
+
+    Args:
+      part: The notes with the file each is written to and its icon and colour.
+      leftovers: Vault-relative POSIX paths of the notes a cut-off run was writing.
+
+    Returns:
+      The reason per repainted note that could not be committed.
+    """
+    seen, written = self._write(part, leftovers)
+
+    # notes whose working copy no longer matches HEAD are the ones to land — but only while the whole divergence is
+    # icon lines: any other changed line is someone's work in flight and must never ride a bot commit
+    diverged = _find_diverged(self._vault, seen)
+    recorded = _read_recorded(self._vault, diverged)
+    foreign = { rel for rel in diverged if _has_non_icon_divergence(self._vault, rel, recorded[rel]) }
+    pending = [ rel for rel in diverged if rel not in foreign ]
+
+    # a note that reads as HEAD again diverges in the index alone, so it has nothing to commit
+    index_only = _find_reading_as_head(self._vault, pending)
+    drifted = [ rel for rel in pending if rel not in index_only ]
+
+    # the icon-only drift lands in one bot-authored commit; a refused one leaves the index as it was
+    self.failure = _commit_notes(self._vault, drifted)
+
+    # a git that ended badly after it moved HEAD did commit the notes, and may have left their index entries stale
+    landed = _find_reading_as_head(self._vault, drifted) if self.failure else drifted
+    if self.failure:
+      pending = [ rel for rel in pending if rel not in landed ]
+      if len(landed) == len(drifted):
+        self.failure = None
+      index_only = landed if self.failure else [ *index_only, *landed ]
+    self.committed_count += len(landed)
+    self.unsettled = _settle_index(self._vault, index_only) or self.unsettled
+
+    # a note repainted but not committed gets its earlier text back, so the part leaves no dirty tree
+    reasons = { rel: REPAINT_FOREIGN for rel in written if rel in foreign }
+    if self.failure:
+      reasons.update({ rel: self.failure for rel in pending if rel in written })
+    restored, stranded = _take_back_repaint(self._vault, { rel: written[rel] for rel in reasons })
+    self.restored.extend(restored)
+    self.stranded.extend(stranded)
+    self.touched_count += len(written) - len(restored)
+
+    # a refused commit settles none of the notes it carried, and a note without a decided icon is asked about again
+    refused = set(pending) if self.failure else set()
+    unsettled = { *reasons, *refused, *self.unpainted }
+
+    # a cut-off run's note still uncommitted, or one that could not be put back, stays remembered as being written
+    open_writes = { *( rel for rel in refused if rel not in written or rel in leftovers ), *stranded }
+    settled = [ rel for rel in seen if rel not in unsettled ]
+
+    # a note that could not be written is over as well, or every later run would take it up again
+    handled = { *seen, *( name for rel, landing, _ in part for name in ( rel, landing ) if name is not None ) }
+    self._progress.settle(settled, handled - open_writes)
+
+    # an incident closes only for a note this very run brought through
+    _close_note_incidents(self._vault, set(settled))
+    return reasons
+
+  def _report(self, refusals: dict[str, str]) -> None:
+    """
+    Open an incident per note that could not be committed.
+
+    Args:
+      refusals: The reason per repainted note that could not be committed.
+    """
+    repo = _find_repo_root(self._vault)
+
+    # one incident per note, so each closes on its own once that note's repaint lands
+    for rel, reason in refusals.items():
+      obsidian_error_report.report_marked_warning(repo, cause = PluginErrorCause.REPAINT_NOT_COMMITTED,
+                                                  incident = IncidentKey.NOTE_PREFIX + _composed(rel),
+                                                  detail = f"{rel}: {reason}")
+
+
+def _collect_notes(vault: Path, prefixes: list[str]) -> list[str]:
+  """
+  Collect the notes of the given directories and everything below them.
+
+  Args:
+    vault: Resolved vault root.
+    prefixes: Vault-relative directories; an empty one is the vault root.
+
+  Returns:
+    Vault-relative POSIX paths, a note reached through several directories once.
+  """
+  return list(dict.fromkeys(rel for prefix in prefixes for rel in walk_md_files(vault, prefix or None)))
+
+
+def _collect_leftovers(vault: Path, progress: RepaintProgress) -> list[str]:
+  """
+  Collect the notes a killed run was writing, clearing the temp files it left beside them.
+
+  Notes:
+    - Removes those temp files, and old progress files with them.
+
+  Args:
+    vault: Resolved vault root.
+    progress: The memory of this commit's repaint.
+
+  Returns:
+    Vault-relative POSIX paths of the notes that still exist and are not templates.
+  """
+  found: list[str] = []
+  for rel in progress.collect_leftovers():
+    remove_stray_temps(vault / rel)
+    if (vault / rel).is_file() and not is_template_path(rel):
+      found.append(rel)
+  return found
+
+
+def _plan_commit_repaint(vault: Path, icon_map: dict, prefixes: list[str]) -> int:
+  """
+  Print what a commit-triggered repaint would write, changing nothing.
+
+  Args:
+    vault: Resolved vault root.
+    icon_map: Composed icon-map dict.
+    prefixes: Vault-relative directories the commit touched.
+
+  Returns:
+    `EXIT_OK`, or `EXIT_VALIDATION` when a note could not be judged; the plan's `error` then names it.
+  """
+  planned: list[dict] = []
+  unjudged: list[str] = []
+  for rel in _collect_notes(vault, prefixes):
+    try:
+      resolved = _resolve_icon_pair(icon_map, vault, rel)
+
+      # only a claimed note reaches the plan — unclaimed ones will not be rewritten
+      if (resolved is not None and _resolve_landing(vault, icon_map, rel) is not None
+          and _is_repaint_needed(vault / rel, *resolved)):
+        planned.append({ ResultKey.PATH: rel, ResultKey.ICON: resolved[0], ResultKey.COLOR: resolved[1] })
+    # waiver: the per-note boundary catches every failure type on purpose, as the real run does
+    except Exception as error:  # pylint: disable=broad-exception-caught
+      sys.stderr.write(f"iconize_sync: {rel}: {type(error).__name__}: {error}\n")
+      unjudged.append(rel)
+
+  # a note that could not be judged makes the plan incomplete — it says so and the run fails
+  plan = { ResultKey.OP: "reconcile-commit", ResultKey.DRY_RUN: True,
+           ResultKey.PREFIXES: prefixes, ResultKey.PLANNED: planned }
+  if unjudged:
+    plan[ResultKey.ERROR] = f"{len(unjudged)} note(s) could not be judged: {', '.join(unjudged)}"
+
+  # escaped to ASCII: a walked name holding an undecodable byte must not make the print itself raise
+  print(json.dumps(plan, ensure_ascii = True))
+  return EXIT_VALIDATION if unjudged else EXIT_OK
 
 
 def cmd_reconcile_commit(args: argparse.Namespace) -> int:
   """
-  Repaint every directory a commit touched, then commit the notes whose icons drifted.
+  Repaint every directory a commit touched, committing the notes whose icons drifted part by part.
 
   The unit of work is a whole directory rather than a single file, because a note's color
   depends on its siblings, and the commit that triggers a repaint need not touch a markdown
   file itself.
 
   Guarantees:
-    - Commits only a note whose whole diff against HEAD is confined to its own `iconize_icon` /
-      `iconize_color` frontmatter lines; a note whose divergence reaches any other changed line, or
-      that git does not yet track, is left uncommitted.
+    - Commits only a note whose whole diff against HEAD, staged plus unstaged, is its `iconize_icon` /
+      `iconize_color` keys and, when the frontmatter holds nothing else, the whole frontmatter fence; a note
+      whose divergence reaches anything else, or that git does not yet track, is left uncommitted with its
+      foreign text untouched. A scaffolding template is never committed.
+    - A note repainted but not committed gets its previous bytes back, unless someone changed it since, so the
+      run never leaves the tree dirty by its own write; a note that cannot be written back is named in `error`.
+    - Every repainted note that could not be committed is reported as a warning incident of its own, which
+      closes when a later run processes the note without a failure, or finds it gone or turned into a template.
+    - The result's `restored` key names every note whose previous bytes were put back.
+    - Leaves nothing staged by itself; a refused commit leaves the index as it was.
+    - Works in parts: a part is written and committed before the next one is written, and a SIGTERM never comes
+      between the two, so a run asked to stop leaves no write of its own uncommitted.
+    - A run for the same commit after one that did not end clean does not handle again the notes the earlier run
+      settled, unless the icon rules changed since. Notes a killed run wrote and did not commit are judged first by
+      the next run that repaints, for whatever commit, and by later ones while a refused commit leaves them behind.
+    - A commit the repaint bot made repaints nothing and ends with `EXIT_OK`.
+    - In a run that writes, a note whose icon depends on a callback that did not answer in time keeps its icon
+      keys and is named in `error`.
     - Every repaint commit is authored as `lazy-obsidian.repaint` / `lazy-obsidian.repaint@bot.invalid` and its
       message carries the `Lazy-Bot: lazy-obsidian.repaint` trailer after the subject, so sibling coordinators
       classify it as system-authored rather than as an operator edit.
@@ -1866,9 +2573,14 @@ def cmd_reconcile_commit(args: argparse.Namespace) -> int:
   Returns:
     Process exit code: `EXIT_OK` on a clean run, `EXIT_COMMIT_FAILED` when the repaint commit
     did not land (the notes that could not be repainted are then named in `error` beside the commit failure),
-    `EXIT_VALIDATION` when a note could not be repainted. With `--dry-run` a note that could not be
-    judged is named in the printed plan's `error` and the code is `EXIT_VALIDATION`; otherwise `EXIT_OK`.
+    `EXIT_VALIDATION` when a note could not be repainted or put back, or a stale staged icon could not be cleared,
+    `EXIT_UNFINISHED` when the run stopped by itself with notes left, because half of the time the runtime allows
+    had passed, and `EXIT_TERMINATED` when a SIGTERM stopped it.
+    With `--dry-run` a note that could not be judged is named in the printed plan's `error` and the code is
+    `EXIT_VALIDATION`; otherwise `EXIT_OK`.
   """
+  # the time allowed counts from the start of the command
+  deadline = _read_deadline()
   vault = find_vault(args.vault)
   icon_map = _load_icon_map_or_inert(vault, args.icon_map)
 
@@ -1881,6 +2593,14 @@ def cmd_reconcile_commit(args: argparse.Namespace) -> int:
 
   # guard: the driving item names no commit — nothing to scope the repaint to
   if not sha:
+    return EXIT_OK
+
+  # Contract:
+  # A commit the repaint bot committed repaints nothing: the run writes no note, makes no commit and ends with
+  # EXIT_OK, so a repaint never sets off another one.
+
+  # guard: a repaint's own commit changed icon keys alone, and no note's icon depends on another note's icon keys
+  if _is_own_commit(vault, sha):
     return EXIT_OK
 
   # every path the commit carried decides which directories to repaint, markdown or not
@@ -1904,88 +2624,55 @@ def cmd_reconcile_commit(args: argparse.Namespace) -> int:
   # A note outside the declared paint roots is never rewritten by this command, and no icon
   # rule is matched against it.
 
-  # the accumulators the per-prefix walks fill
-  seen: list[str] = []
-  rewritten: list[str] = []
-  planned: list[dict] = []
-  unpainted: list[str] = []
-
   # Contract:
   # One note that cannot be repainted never stops the walk: every other claimed note is still
   # repainted and committed in the same run, and the note is named in the run's `error` with a
   # non-zero exit. A dry run holds the same promise for its plan: a note that could not be judged
   # is named in the plan's `error`, and the exit is non-zero.
 
-  # recompute the icon for every note in each affected directory and rewrite its frontmatter
-  for prefix in prefixes:
-    for rel in walk_md_files(vault, prefix or None):
-      # the per-note boundary — a note that raises is reported and the walk goes on, so the
-      # notes repainted before it still reach the commit below instead of staying dirty
-      try:
-        resolved = _resolve_icon_pair(icon_map, vault, rel)
-        note_path = vault / rel
-        if args.dry_run:
-          # only a claimed note reaches the plan — unclaimed ones will not be rewritten
-          if resolved is not None and _is_repaint_needed(note_path, resolved[0], resolved[1]):
-            planned.append({ ResultKey.PATH: rel, ResultKey.ICON: resolved[0], ResultKey.COLOR: resolved[1] })
-          continue
-
-        # an unclaimed note is not rewritten but stays in the commit sweep — divergence
-        # from HEAD, not this run's rewrites, decides the commit set
-        if resolved is not None:
-          icon, color = resolved
-          if rewrite_file(note_path, icon = icon, color = color):
-            rewritten.append(rel)
-      # waiver: the per-note boundary catches every failure type on purpose — a note that is not
-      # UTF-8 text raises from the rewriter, and no single note may strand the others uncommitted
-      except Exception as error:  # pylint: disable=broad-exception-caught
-        sys.stderr.write(f"iconize_sync: {rel}: {type(error).__name__}: {error}\n")
-        unpainted.append(rel)
-        continue
-      seen.append(rel)
+  # Contract:
+  # In a run that writes, a note whose icon depends on a callback that did not answer in time MUST keep its icon keys
+  # and MUST be named in the run's `error`. An unanswered callback is NEVER read as a rule that does not match.
 
   # a dry run reports the plan and leaves the worktree untouched
   if args.dry_run:
-    plan = { ResultKey.OP: "reconcile-commit", ResultKey.DRY_RUN: True,
-             ResultKey.PREFIXES: prefixes, ResultKey.PLANNED: planned }
-
-    # a note that could not be judged makes the plan incomplete — it says so and the run fails
-    if unpainted:
-      plan[ResultKey.ERROR] = f"{len(unpainted)} note(s) could not be judged: {', '.join(unpainted)}"
-    # escaped to ASCII: a walked name holding an undecodable byte must not make the print itself raise
-    print(json.dumps(plan, ensure_ascii = True))
-    return EXIT_VALIDATION if unpainted else EXIT_OK
+    return _plan_commit_repaint(vault, icon_map, prefixes)
 
   # Contract:
   # A diverged note enters this commit only when its whole diff against HEAD (staged plus
-  # unstaged) touches nothing but `iconize_icon:` / `iconize_color:` frontmatter lines. A note
-  # whose divergence reaches any other changed line is left uncommitted and untouched — an
-  # operator gesture or a sibling writer's payload must never ride a bot commit. An untracked
-  # note is never swept. The one exception is the template trees the walk never enumerates: a
-  # dirty template stays out of `seen`, so the daemon never auto-commits an operator's
-  # in-progress edit of a shipped template.
+  # unstaged) is its `iconize_icon` / `iconize_color` keys and, when the frontmatter holds
+  # nothing else, the whole frontmatter fence. A note whose divergence reaches anything else is
+  # left uncommitted, and that foreign text is left untouched — an operator gesture or a sibling
+  # writer's payload must never ride a bot commit. An untracked note is never swept. A
+  # scaffolding template never enters the commit, however it diverged, so the daemon never
+  # auto-commits an operator's in-progress edit of a shipped template.
 
   # Domain(obsidian.icon-repaint):
   # # A commit-triggered repaint commits only drift that is icon-only
-  # When a repaint is scoped to a single commit, a note joins that commit only when two things are
-  # both true: its working copy differs from the last recorded revision, and every one of those
-  # differences is confined to the icon fields this system owns. A note an operator session already
-  # corrected by hand for its icon is carried into the commit, since that correction is already right
-  # on disk and leaving it out would dirty the tree for no reason the repaint caused. A note whose
-  # drift reaches any other content — an operator's edit in progress, another automation's payload —
-  # is left exactly as it stands; icon resolution never rides someone else's unfinished work into a
-  # commit. A note git does not yet track at all is treated the same way, never swept. The one
-  # deliberate exception on top of this rule is a scaffolding template: it never enters the set of
-  # candidates in the first place, so an operator's in-progress edit to a shipped template is never
-  # swept into an automated commit either.
-
-  # notes whose working copy no longer matches HEAD are the ones this run has to land — but
-  # only while the whole divergence is icon lines: any other changed line is someone's work in
-  # flight (an operator gesture, a writer's payload) and must never ride a bot commit
-  pending = [
-      rel for rel in seen
-      if _has_diverged_from_head(vault, rel) and not _has_non_icon_divergence(vault, rel)
-  ]
+  # When a repaint is scoped to a single commit, a note joins the repaint's own commit only when two
+  # things are both true: its working copy differs from the last recorded revision, and every one of those
+  # differences is something a repaint writes. That means the icon fields this system owns. A
+  # frontmatter block holding nothing but those fields counts as icon-only as a whole, so a note
+  # that had no frontmatter before it was painted still lands. A note an operator session already
+  # corrected by hand for its icon is carried into the commit, since that correction is already
+  # right on disk and leaving it out would dirty the tree for no reason the repaint caused. A note
+  # whose drift reaches any other content, staged or not — an operator's edit in progress, another
+  # automation's payload — is not committed, because icon resolution never rides someone else's
+  # unfinished work into a commit. A note git does not yet track at all is treated the same way,
+  # never swept. The one deliberate exception on top of this rule is a scaffolding template: it
+  # never enters the set of candidates in the first place, so an operator's in-progress edit to a
+  # shipped template is never swept into an automated commit either.
+  # A note whose icon change is staged while its working copy already reads as the last recorded
+  # revision has nothing to commit. Its stale staged entry is cleared, and only when the commit made
+  # alongside it was not refused.
+  # A note reached through a link is painted, judged, committed or put back as the file the link
+  # leads to. It is not painted when that file lies outside the vault, in a directory that is never
+  # painted, is a template, or is outside the paint roots.
+  # A run that is not killed outright also does not leave the tree dirty by its own write. A note it
+  # repainted but may not commit, or whose commit was refused, gets back the text it had before the
+  # repaint. An edit made by someone else is never touched: it stays in that earlier text, and a note
+  # changed after the repaint is left as it is now. Each repainted note that could not be committed is
+  # reported as a failure of its own.
 
   # Contract:
   # Every repaint commit MUST be authored as `lazy-obsidian.repaint` /
@@ -2000,33 +2687,105 @@ def cmd_reconcile_commit(args: argparse.Namespace) -> int:
   # driving git-watch routine can tell an uncommitted repaint apart from a clean run and
   # retry or escalate instead of treating the dirty tree as resolved.
 
-  # land the icon-only drift in one bot-authored commit
-  failure = _commit_notes(vault, pending)
+  # Contract:
+  # The run MUST NEVER leave anything staged by itself: a refused commit leaves the index as it
+  # was.
+
+  # Contract:
+  # A note this run repainted but could not commit, because its divergence is foreign or git
+  # refused the commit, MUST get the bytes it held before the repaint back, so the run never
+  # leaves the tree dirty by its own write. A note someone changed since the repaint keeps its
+  # present text, and a note whose earlier bytes cannot be written back is named in the run's
+  # `error`.
+
+  # Contract:
+  # Every repainted note that could not be committed MUST be reported as a warning incident of
+  # its own. The incident closes when a later run processes the note without a failure, or finds
+  # that the note is gone or has become a template.
+
+  # Contract:
+  # The result's `restored` key names every note whose earlier bytes this run put back.
+
+  # Contract:
+  # A SIGTERM MUST NEVER leave a note written and uncommitted by this run: a part's write and its
+  # commit finish first, and the run then ends with EXIT_TERMINATED.
+
+  # Contract:
+  # A run for the same commit after a cut-off one MUST NOT handle again the notes the earlier run
+  # settled, unless the icon rules changed since. Notes a killed run wrote and did not commit are
+  # judged first by the next run that repaints, for whatever commit, under the same rules as every
+  # other note, and by later runs while a refused commit leaves them behind.
+
+  # Domain(obsidian.icon-repaint):
+  # # A large repaint works in parts and resumes where it stopped
+  # A commit can put more notes up for repainting than one run has time for, so the work goes in parts.
+  # Each part is written and committed before the next one is started, and a request to stop waits for
+  # the part under way, so stopping never strands a written note outside a commit. A refused commit ends
+  # the run.
+  # Once half of the time the runtime allows has passed, no further note is started, which leaves the
+  # other half for the notes at hand to land. A run always attempts at least one note. The rest belongs
+  # to the next run for the same commit, which does not repeat the settled notes unless the icon rules
+  # have changed since.
+  # A run killed outright can still leave notes written and uncommitted. The next run that repaints, for
+  # whatever commit, judges those first and under the usual rules, so someone else's edit in such a note
+  # is never committed or overwritten.
+  # A commit made by the repaint itself is not repainted: it changed icon fields alone, and no note's
+  # icon depends on the icon fields of another note.
+
+  # what a cut-off run left written goes first, then the commit's own notes not settled yet
+  progress = RepaintProgress(_find_repo_root(vault), vault, sha, _digest_rules(icon_map))
+  repaint = _CommitRepaint(vault, icon_map, progress)
+  stop: WorkerTerminated | None = None
+  left = 0
+  with TerminationHold.listen():
+    try:
+      left = repaint.run(_collect_leftovers(vault, progress),
+                         [ rel for rel in _collect_notes(vault, prefixes) if rel not in progress.done ], deadline)
+
+      # a run without a single note still closes the incidents of the notes that are gone
+      _close_note_incidents(vault, set())
+    except WorkerTerminated as error:
+      stop = error
 
   # emit the machine-readable result record for the caller
   record = { ResultKey.OP: "reconcile-commit", ResultKey.PREFIXES: prefixes,
-             ResultKey.TOUCHED_COUNT: len(rewritten), ResultKey.COMMITTED: 0 if failure else len(pending) }
+             ResultKey.TOUCHED_COUNT: repaint.touched_count, ResultKey.COMMITTED: repaint.committed_count }
 
-  # the notes that could not be repainted, worded once for whichever branch reports them
-  unpainted_note = f"{len(unpainted)} note(s) could not be repainted: {', '.join(unpainted)}" if unpainted else ""
+  # a repaint taken back is named, so a caller learns why the note keeps its old icon
+  if repaint.restored:
+    record[ResultKey.RESTORED] = repaint.restored
 
-  # guard: an uncommitted repaint leaves the dirty tree this run exists to clear
-  if failure:
-    # the commit failure leads, and a note that could not be repainted is still named beside it
-    record[ResultKey.ERROR] = f"{failure}; {unpainted_note}" if unpainted_note else failure
-    print(json.dumps(record, ensure_ascii = True))
-    return EXIT_COMMIT_FAILED
+  # every trouble of the run is worded once; what stopped the run leads
+  troubles = [ repaint.failure ] if repaint.failure else []
+  if stop is not None:
+    troubles.append(str(stop))
+  if left and not repaint.failure:
+    troubles.append(REPAINT_UNFINISHED.format(count = left))
+  if repaint.unpainted:
+    troubles.append(f"{len(repaint.unpainted)} note(s) could not be repainted: {', '.join(repaint.unpainted)}")
+  if repaint.stranded:
+    troubles.append(REPAINT_NOT_TAKEN_BACK.format(count = len(repaint.stranded),
+                                                  paths = ", ".join(repaint.stranded)))
+  if repaint.unsettled:
+    troubles.append(repaint.unsettled)
+  if troubles:
+    record[ResultKey.ERROR] = "; ".join(troubles)
 
-  # the commit landed, but some note could not be repainted — the run still failed for it
-  if unpainted_note:
-    record[ResultKey.ERROR] = unpainted_note
-    print(json.dumps(record, ensure_ascii = True))
-    return EXIT_VALIDATION
+  # a run with nothing left to do forgets what it did, so a later one for the same commit judges every note anew
+  else:
+    progress.finish()
 
-  # the caller reads the record, escaped to ASCII like every record above; a clean run says so with the
-  # standard OK code
+  # the caller reads the record, escaped to ASCII like every record above
   print(json.dumps(record, ensure_ascii = True))
-  return EXIT_OK
+  if stop is not None:
+    return EXIT_TERMINATED
+
+  # a refused commit outranks notes left for later, and those outrank a single note's trouble
+  if repaint.failure:
+    return EXIT_COMMIT_FAILED
+  if left:
+    return EXIT_UNFINISHED
+  return EXIT_VALIDATION if troubles else EXIT_OK
 
 
 # ----------------------------------------------------------------------------------------
@@ -3128,6 +3887,8 @@ def _invoke_callback(callback_id: str, payload: dict) -> dict | None:
   Notes:
     - A failure is also reported to the core error ledger as a warning incident of that callback.
     - An answer closes an earlier incident of that callback.
+    - Inside a commit-triggered repaint a callback that ran past its time raises instead of answering None, and is
+      not waited for or reported again in that run.
 
   Args:
     callback_id: Filename of the callback script under the callback directory.
@@ -3135,6 +3896,9 @@ def _invoke_callback(callback_id: str, payload: dict) -> dict | None:
 
   Returns:
     Parsed JSON response from the callback, or None on any failure.
+
+  Raises:
+    CallbackUnansweredError: When the callback did not answer in time inside a commit-triggered repaint.
   """
 
   # Domain(plugin.boundaries):
@@ -3162,12 +3926,28 @@ def _invoke_callback(callback_id: str, payload: dict) -> dict | None:
   except ShebangError as error:
     _fail_callback(callback_id, f"callback {callback_id!r} unusable: {error}\n")
     return None
+
+  # Domain(obsidian.icon-repaint):
+  # # An external check that does not answer in time is not a refusal
+  # A rule may ask an external check whether it applies to a note, or what the note should look like.
+  # When the check does not answer in time during a commit-triggered repaint, the note's icon is unknown,
+  # which is different from the rule saying no. Reading silence as a no would repaint the note as if the
+  # rule did not exist. The note therefore keeps the icon it has and is not counted as settled, so a
+  # later run tries it again. A check that has hung once is not waited for again in the same run, because
+  # waiting on it for every note would use up the time the other notes need.
+
+  # one failure of a hanging callback is enough: it is neither waited for nor reported again in the same run
+  session = _ACTIVE_CB_SESSION
+  if session is not None and session.is_timed_out(argv):
+    raise CallbackUnansweredError(CALLBACK_UNANSWERED.format(callback = callback_id))
   try:
-    # waiver: inline numeric literal
-    completed = subprocess.run(argv, input = json.dumps(payload), cwd = _CALLBACK_VAULT_CACHE,
-                               capture_output = True, text = True, timeout = 10, check = False,
-                               # waiver: stdlib decode-error mode, not a domain constant
-                               encoding = "utf-8", errors = "replace")
+    if session is not None:
+      completed = session.run(argv, json.dumps(payload), _CALLBACK_TIMEOUT_SEC)
+    else:
+      completed = subprocess.run(argv, input = json.dumps(payload), cwd = _CALLBACK_VAULT_CACHE,
+                                 capture_output = True, text = True, timeout = _CALLBACK_TIMEOUT_SEC, check = False,
+                                 # waiver: stdlib decode-error mode, not a domain constant
+                                 encoding = "utf-8", errors = "replace")
   except subprocess.TimeoutExpired as error:
     out = "".join(
       # waiver: stdlib encoding-mode idiom
@@ -3175,6 +3955,10 @@ def _invoke_callback(callback_id: str, payload: dict) -> dict | None:
       for stream in (error.stdout, error.stderr)
     )
     _fail_callback(callback_id, f"callback {callback_id!r} timed out: {out}\n")
+
+    # a repaint under way leaves the note alone, because an unanswered question is not a "no"
+    if session is not None:
+      raise CallbackUnansweredError(CALLBACK_UNANSWERED.format(callback = callback_id)) from error
     return None
   except OSError as error:
     _fail_callback(callback_id, f"callback {callback_id!r} failed: {error}\n")

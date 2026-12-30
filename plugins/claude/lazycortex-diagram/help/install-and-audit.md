@@ -1,12 +1,13 @@
 ---
 chapter_type: block
-summary: Bootstrap lazycortex-diagram in your project — sync the authoring rule, seed agent-model tiers, and clean up orphans.
-last_regen: 2026-11-25
+summary: "Bootstrap lazycortex-diagram: sync the authoring rule, seed agent-model tiers, and report leftover rules without deleting them."
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-diagram.install
 source_sha: 88d47d0ab4a4435e3073f0c0cd294cb8c976cd21
 surface_sha: 68adc87bac15444db1f48b277f3415341e3ef25f7437e582dcc473f3189491ab
+code_sha: none
 ---
 # Install lazycortex-diagram
 
@@ -18,7 +19,7 @@ One command wires the plugin into whichever scope you enabled it at. The bootstr
 
 ## How it works
 
-Run `/lazy-diagram.install` once after enabling the plugin. The skill detects your install scope automatically, then syncs its rule files without a single prompt: each one is byte-compared against the shipped source — absent means it's copied, byte-identical means nothing happens, and anything that has drifted is overwritten from the shipped source, since a rule mirror isn't an editing surface. A rule the plugin no longer ships is left in place rather than deleted. It reports what it did per file. After rule sync, it seeds the `agent_models` entries it owns — an entry already set to a different value locally is kept as-is rather than overwritten. When the run completes, `/lazy-diagram.draw` and `/lazy-diagram.fix` are ready to use. If any rule was newly installed or updated, restart Claude Code so the updated rule loads into your next session.
+Run `/lazy-diagram.install` once after enabling the plugin. The skill detects your install scope automatically, then syncs its rule files without a single prompt: each one is byte-compared against the shipped source — absent means it's copied, byte-identical means nothing happens, and anything that has drifted is overwritten from the shipped source, since a rule mirror isn't an editing surface. A rule the plugin no longer ships is left in place rather than deleted. It reports what it did per file. After rule sync, it seeds the `agent_models` entries it owns. A missing entry gets the current shipped tier, and an entry the installer wrote and you never changed follows that tier when it moves. A bare tier name that matches the current shipped tier counts as installer-written; so does one matching an earlier shipped tier, when the plugin's git history is available to recognise it. A value you set yourself is kept as-is. When the run completes, `/lazy-diagram.draw` and `/lazy-diagram.fix` are ready to use. If any rule was newly installed or updated, restart Claude Code so the updated rule loads into your next session.
 
 To check overall plugin health after install, run `/lazy-core.doctor`. lazycortex-diagram has no user-facing audit skill; doctor is the right tool for health verification.
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-observe install, uninstall, and audit — symptoms, likely causes, and fixes."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree rooted at the operator's situation: top-level branch on whether the shipper is installed at all (answer file present?); if not-installed, branch further on whether the Step 0 pre-flight found an already-covered host (routes to --integrate-only or --force-standalone guidance) versus a genuinely clear host (routes to plain install); if installed, branch on whether the host runs in integrate mode (scrape-targets file present and current vs missing/stale) or standalone mode — standalone then branches on whether the service is active, whether local /metrics is reachable, whether agent self-metrics show successful remote_write (token vs observer-reachability vs WAL-recovery sub-branches), and whether WAL is oversized. Separate top-level branch for uninstall failures (launchctl error 5 vs systemctl unit-not-found). Each leaf cites the troubleshooting entry that resolves it."
@@ -10,10 +10,17 @@ source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: b30f282593988e2a6a31aa233abbb4cedcfdb023
-surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
+source_sha: f20de49f0dbc27a2ad1ab8c23ac1963199dcf037
+surface_sha: 7879e63eb4fa3db95326687045700c7ff2f82be5f7371c9367b86ab5d35615b1
+code_sha: 67d2c0fdcd4ed6f5e86de29e6a4df1401e04a8cbbf5db8a636b328c3eadcca02
 ---
 # Troubleshooting
+
+Some fixes below run a command directly. In them `<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<observe-plugin>` is the installed `lazycortex-observe` plugin directory, and `<checkout>` is the repository whose daemon you mean. Claude Code can run these commands for you.
+
+Re-running `/lazy-observe.install` with no flags on a host where the pre-flight finds the shipper unit (loaded on macOS, active on Linux) only refreshes the Grafana dashboards and alert rules. It does not re-render the agent config, rotate the token, or change the URL or authentication.
+
+---
 
 ## Install skips the shipper steps: "collection is already covered on this host"
 
@@ -21,7 +28,9 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: The Step 0 pre-flight found lazycortex-observe's own shipper unit already registered on this host. Registering a second copy under the same launchctl label / unit name would fail, and touching a working shipper gains nothing, so the skill leaves it alone by default. The Grafana steps still run so that a plugin update reaches your dashboards and alert rules. This only happens for our own already-installed shipper — a foreign collector (Prometheus, otelcol, Alloy, or grafana-agent already scraping this host, with no lazycortex-observe unit of its own) switches the run into integrate mode instead; see the next entry.
 
-**Fix**: Nothing to fix — this is the intended behavior on a host that already runs the shipper. Check the Step 10.5 and Step 10.6 lines in the report to confirm the dashboards and alert rules were provisioned (or skipped for a reason covered in the entries below). If you genuinely want to re-render the shipper anyway (for example after editing a template), re-run `/lazy-observe.install --force-standalone`.
+**Fix**: Nothing to fix — this is the intended behavior on a host that already runs the shipper. Check the Step 10.5 and Step 10.6 lines in the report to confirm the dashboards and alert rules were provisioned (or skipped for a reason covered in the entries below). If you want to re-render the shipper anyway, for example after a template change, run `/lazy-observe.install --force-standalone`. The forced run reuses the recorded agent kind, URL, and authentication without asking. Its load step does not reload a service that is already loaded, so restart the shipper yourself afterwards: `launchctl kickstart -k gui/$UID/com.lazycortex.observe` on macOS, or `systemctl --user restart lazycortex-observe.service` on Linux. If the service unit file itself changed, a restart is not enough on macOS; run `/lazy-observe.uninstall` and then the install again. On Linux run `systemctl --user daemon-reload` before the restart.
+
+To change a recorded URL, record the new value first with `"${LAZYCORTEX_PYTHON:-python3}" <observe-plugin>/bin/install.py set-answer remote_write_url=<url>`, then run the forced install and restart the shipper.
 
 ---
 
@@ -29,7 +38,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Symptom**: `/lazy-observe.install` with no flags prints detected coverage signals, states outcome `auto-integrate`, writes `mode = "integrate"` into `observe.toml`, and jumps straight to publishing a scrape-targets file — no shipper gets installed and no question is asked.
 
-**Likely cause**: The Step 0 pre-flight found a foreign collector (a local or remote Prometheus, otelcol, Alloy, or grafana-agent process) already scraping this host, with no lazycortex-observe service unit present. Coverage in fact — not whether `observe.toml` exists — is what the pre-flight acts on, so it switches the run into integrate mode automatically instead of asking or aborting.
+**Likely cause**: The Step 0 pre-flight found signs of a foreign collector, with no lazycortex-observe service unit present. The signs are a live connection into a daemon's metrics port, or at least two different scraper processes (Prometheus, otelcol, Alloy, grafana-agent) running on the host. Coverage in fact — not whether `observe.toml` exists — is what the pre-flight acts on, so it switches the run into integrate mode automatically instead of asking or aborting.
 
 **Fix**: This is the intended default — a host already covered by another stack gets fed a scrape-targets file, not a second shipper. If you want a dedicated lazycortex-observe shipper anyway, re-run `/lazy-observe.install --force-standalone`.
 
@@ -71,7 +80,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: The agent process crashed at startup or was stopped externally. The service unit is registered but not running.
 
-**Fix**: Check the agent's logs before restarting — on macOS open `~/Library/Logs/lazycortex-observe/`, on Linux run `journalctl --user -u lazycortex-observe.service`. Once you understand the crash reason, restart via `launchctl kickstart -k gui/$UID com.lazycortex.observe` (macOS) or `systemctl --user restart lazycortex-observe.service` (Linux).
+**Fix**: Check the agent's logs before restarting — on macOS open `~/Library/Logs/lazycortex-observe/`, on Linux run `journalctl --user -u lazycortex-observe.service`. Once you understand the crash reason, restart via `launchctl kickstart -k gui/$UID/com.lazycortex.observe` (macOS) or `systemctl --user restart lazycortex-observe.service` (Linux).
 
 ---
 
@@ -81,7 +90,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: The agent binary crashed after startup — the supervisor has not yet restarted it, or it is crash-looping and the supervisor gave up.
 
-**Fix**: Inspect the agent's stderr log: `~/Library/Logs/lazycortex-observe/` on macOS or `journalctl --user -u lazycortex-observe.service` on Linux. A common cause is a config rendering error — re-run `/lazy-observe.install` (it is idempotent) to regenerate the agent config and reload the service.
+**Fix**: Inspect the agent's stderr log: `~/Library/Logs/lazycortex-observe/` on macOS or `journalctl --user -u lazycortex-observe.service` on Linux. A common cause is a config rendering error. Run `/lazy-observe.install --force-standalone` to regenerate the agent config, then restart the shipper with `launchctl kickstart -k gui/$UID/com.lazycortex.observe` (macOS) or `systemctl --user restart lazycortex-observe.service` (Linux).
 
 ---
 
@@ -91,7 +100,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: The lazycortex-core daemon for that checkout is not running, or runtime metrics are disabled for it. On a host running several lazycortex-core daemons, each gets its own port allocated sequentially from 9464 — check which `repo_label` the audit report flags before restarting the wrong daemon.
 
-**Fix**: Run `/lazy-core.daemon-setup` for the affected checkout and answer "Yes" at its metrics prompt if you haven't already (see `references/lazy-core.metrics-schema.md` for what the setting controls). `/lazy-core.install` never touches the daemon, so it cannot enable this. Then restart that checkout's daemon supervisor. On macOS: `launchctl kickstart -k gui/$UID com.lazycortex.runtime`. On Linux: `systemctl --user restart lazycortex-runtime.service`.
+**Fix**: Run `/lazy-core.daemon-setup` for the affected checkout and answer "Yes" at its metrics prompt if you haven't already (see `references/lazy-core.metrics-schema.md` for what the setting controls). `/lazy-core.install` never touches the daemon, so it cannot enable this. Then restart that checkout's daemon with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> daemon-unit restart --repo-root <checkout>`. The restart needs no password, and it cuts off a job the daemon is running.
 
 ---
 
@@ -105,13 +114,13 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 ---
 
-## Dashboard shows "No data" for the "Expert health" panel
+## Dashboard shows "No data" in the "Experts" table
 
-**Symptom**: Most panels in the imported Grafana dashboard populate normally, but the "Expert health ($period)" table stays empty ("No data") for one or more repos.
+**Symptom**: Most panels in the imported Grafana dashboard populate normally, but the "Experts ($period)" table shows no rows ("No data") for one or more repos.
 
-**Likely cause**: This panel reads `lazycortex_runtime_expert_jobs_total`, a series that lazycortex-core only started emitting from version 5.17.1 onward. A repo shows "No data" here when its checkout is still on an older lazycortex-core, its daemon hasn't been restarted since upgrading past 5.17.1, or the daemon is current but hasn't attempted an expert job yet — the series only appears after the first expert job attempt.
+**Likely cause**: This table reads `lazycortex_runtime_expert_jobs_total`, a series that lazycortex-core only started emitting from version 5.17.1 onward. A repo has no rows when its checkout is still on an older lazycortex-core, its daemon hasn't been restarted since upgrading past 5.17.1, or the daemon is current but hasn't attempted an expert job yet — the series only appears after the first expert job attempt.
 
-**Fix**: Confirm the checkout is on lazycortex-core ≥ 5.17.1, then restart that checkout's daemon supervisor to pick up the version: `launchctl kickstart -k gui/$UID com.lazycortex.runtime` (macOS) or `systemctl --user restart lazycortex-runtime.service` (Linux). Dispatch or wait for at least one expert job on that checkout — the panel populates after the first attempt. If you haven't re-imported the dashboard since it gained this panel, re-import `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json`.
+**Fix**: Confirm the checkout is on lazycortex-core ≥ 5.17.1, then restart that checkout's daemon to pick up the version: `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> daemon-unit restart --repo-root <checkout>`. Dispatch or wait for at least one expert job on that checkout — the table populates after the first attempt. If you haven't re-imported the dashboard since it gained this table, re-import `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json`.
 
 ---
 
@@ -119,9 +128,9 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Symptom**: `/lazy-observe.audit` reports `WARN zero-rate` on the agent self-metrics check (Step 5). The agent is running and its self-metrics endpoint is reachable, but `prometheus_remote_storage_succeeded_samples_total` (Alloy) or `otelcol_exporter_sent_metric_points` (otelcol) shows a zero rate.
 
-**Likely cause**: Three common causes in order of likelihood: the auth token is wrong or expired; the observer URL is unreachable (Step 6 of the audit will also flag this); or the agent's WAL is still draining from a previous outage.
+**Likely cause**: Three common causes: the auth token is wrong or expired; the observer URL is unreachable (Step 6 of the audit will also flag this); or the agent's WAL is still draining from a previous outage.
 
-**Fix**: Check Step 6 of the audit report first — if the observer URL is unreachable, that is the root cause. If the URL is reachable, rotate the token by re-running `/lazy-observe.install` Step 5 (which rewrites the token file and reloads the service). If the token is valid and the observer is up, the WAL is recovering on its own — wait and recheck.
+**Fix**: Check Step 6 of the audit report first — if the observer URL is unreachable, that is the root cause. If the URL is reachable, replace the token as described under "Agent self-metrics show failed remote_write (401 or 403)" below. If the token is valid and the observer is up, the WAL is recovering on its own — wait and recheck.
 
 ---
 
@@ -131,7 +140,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: The rendered agent config has a typo in the self-metrics listener address or port.
 
-**Fix**: Re-run `/lazy-observe.install`. It re-renders the agent config from the shipped templates and reloads the service. The render step is idempotent and uses the answers already on disk.
+**Fix**: Run `/lazy-observe.install --force-standalone`. It re-renders the agent config from the shipped template, using the answers already on disk. Then restart the shipper with `launchctl kickstart -k gui/$UID/com.lazycortex.observe` (macOS) or `systemctl --user restart lazycortex-observe.service` (Linux).
 
 ---
 
@@ -141,7 +150,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: The observer URL is wrong, the observer is down, or a firewall or DNS change is blocking the connection. The fix is on the operator's infrastructure, not in this plugin.
 
-**Fix**: Verify the URL from outside Claude Code (`curl -I <your_remote_write_url>`). If the observer host is healthy but the URL has changed, re-run `/lazy-observe.install` — Step 4 lets you update the URL without changing any other setting.
+**Fix**: Verify the URL from outside Claude Code (`curl -I <your_remote_write_url>`). If the observer host is healthy but the URL has changed, record the new one with `"${LAZYCORTEX_PYTHON:-python3}" <observe-plugin>/bin/install.py set-answer remote_write_url=<url>`. Then run `/lazy-observe.install --force-standalone` and restart the shipper with `launchctl kickstart -k gui/$UID/com.lazycortex.observe` (macOS) or `systemctl --user restart lazycortex-observe.service` (Linux). A forced run alone reuses the old URL without asking.
 
 ---
 
@@ -157,31 +166,41 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 ## Install fails with "already loaded" error
 
-**Symptom**: `/lazy-observe.install` fails at Step 8 or Step 10 with a `bootstrap` or `enable` error containing "already loaded" or an equivalent message from launchctl or systemctl.
+**Symptom**: `/lazy-observe.install` fails at Step 10 with a `bootstrap` or `enable` error containing "already loaded" or an equivalent message from launchctl or systemctl.
 
 **Likely cause**: A previous install left a registered service unit under the same label (`com.lazycortex.observe` on macOS or `lazycortex-observe.service` on Linux). The new install cannot register a second copy.
 
-**Fix**: Run `/lazy-observe.uninstall` first to remove the existing registration, then re-run `/lazy-observe.install`.
+**Fix**: Run `/lazy-observe.uninstall` first to remove the existing registration, then re-run `/lazy-observe.install`. If you only re-rendered the agent config and the unit file did not change, restarting the loaded shipper is enough: `launchctl kickstart -k gui/$UID/com.lazycortex.observe` (macOS) or `systemctl --user restart lazycortex-observe.service` (Linux).
 
 ---
 
 ## Install fails because no daemon on this host has metrics enabled
 
-**Symptom**: `/lazy-observe.install` aborts at Step 2 with outcome `core-metrics-disabled`.
+**Symptom**: `/lazy-observe.install` aborts at Step 2 with outcome `core-metrics-disabled`. The audit's equivalent is `FAIL no-daemons-registered`.
 
-**Likely cause**: No lazycortex-core daemon on this host has runtime metrics turned on yet, or one was turned on but its daemon hasn't been restarted since.
+**Likely cause**: No daemon installed on this host has `daemon.metrics.enabled` on in its repository's settings. A daemon that merely has not been restarted does not cause this; it is still listed, and its endpoint is reported as `False`.
 
-**Fix**: Run `/lazy-core.daemon-setup` for the checkout you want scraped. It enables the daemon for that checkout, installs its supervisor unit, and — when you answer "Yes" at its metrics prompt — enables the endpoint and provisions a port automatically. `/lazy-core.install` never touches the daemon, and the metrics prompt is only reached once the supervisor is installed for that checkout. If you already answered "Yes" previously, restart that checkout's daemon supervisor to pick up the change: `launchctl kickstart -k gui/$UID com.lazycortex.runtime` (macOS) or `systemctl --user restart lazycortex-runtime.service` (Linux). Then re-run `/lazy-observe.install`.
+**Fix**: Run `/lazy-core.daemon-setup` for the checkout you want scraped. It installs the daemon's supervisor unit and, when you answer "Yes" at its metrics prompt, enables the endpoint and provisions a port. `/lazy-core.install` never touches the daemon. If you answered "No" earlier, the skill does not ask again. Turn the setting on with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set daemon --key metrics/enabled --value true --cwd <checkout>`, then run `/lazy-core.daemon-setup` again so it provisions the port. Restart the daemon with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> daemon-unit restart --repo-root <checkout>`, then re-run `/lazy-observe.install`.
 
 ---
 
-## Install reports remote_write 401 or 403 in agent self-metrics
+## Install reports "loaded-but-not-up"
 
-**Symptom**: `/lazy-observe.install` completes at Step 10 with outcome `loaded-but-not-up`, and the agent's self-metrics show `prometheus_remote_storage_failed_samples_total` non-zero.
+**Symptom**: `/lazy-observe.install` completes Step 10 with outcome `loaded-but-not-up`.
 
-**Likely cause**: The bearer token or basic-auth password is wrong, expired, or missing the required scope for the observer's `remote_write` endpoint.
+**Likely cause**: Within 30 seconds of loading the shipper, no local daemon's `/metrics` endpoint served runtime series. This check reads only the daemons on this host; it says nothing about delivery to your observer.
 
-**Fix**: Rotate the credential at the observer side, then re-run `/lazy-observe.install`. At Step 5 you can update the token-source kind or write a new token file without changing any other setting.
+**Fix**: Check that the daemons are running and restart the affected one with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> daemon-unit restart --repo-root <checkout>`. Then run `/lazy-observe.audit`; its Step 4 names each daemon that does not answer. The agent's own self-metrics are at `http://127.0.0.1:12345/-/ready` (Alloy) or `http://127.0.0.1:8888/metrics` (otelcol).
+
+---
+
+## Agent self-metrics show failed remote_write (401 or 403)
+
+**Symptom**: The agent's self-metrics show `prometheus_remote_storage_failed_samples_total` non-zero, and the agent's log reports 401 or 403 from the observer.
+
+**Likely cause**: The bearer token or basic-auth password is wrong, expired, or missing the required scope for the observer's `remote_write` endpoint. It can also be that the shipper process never received it. Both agent configs read the secret from the `LAZYCORTEX_OBSERVE_TOKEN` environment variable.
+
+**Fix**: Rotate the credential on the observer side. If you keep the secret in the token file, store the new value by feeding it on standard input to `"${LAZYCORTEX_PYTHON:-python3}" <observe-plugin>/bin/install.py write-token`. On macOS the shipped service unit passes only the token file's path, so make sure `LAZYCORTEX_OBSERVE_TOKEN` itself is set in the launchd environment. On Linux, make sure the file named on the unit's `EnvironmentFile=` line supplies `LAZYCORTEX_OBSERVE_TOKEN=<token>`. Then restart the shipper with `launchctl kickstart -k gui/$UID/com.lazycortex.observe` (macOS) or `systemctl --user restart lazycortex-observe.service` (Linux). A plain re-run of the install does not rotate the token, and a forced run does not ask about authentication again.
 
 ---
 
@@ -191,7 +210,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: Step 10.5 tries to auto-provision the shipped dashboards by copying their JSON straight into Grafana's own provisioning directory, resolved in this order: a `grafana_dashboards_dir` value already on record, the config of a running local `grafana server` process, then the packaged `grafana.ini` default locations. None of those probes found a provisioning directory — Grafana isn't installed on this host, isn't running, or keeps its provisioning tree somewhere the probe doesn't check (a remote/hosted Grafana, a container-mounted path, a non-default `grafana.ini`).
 
-**Fix**: A skip here isn't necessarily wrong — a remote or hosted Grafana can't be auto-provisioned from this host at all, and importing `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json` there by hand is the expected path. If Grafana IS local and the probe just missed it, record the absolute dashboards directory as `grafana_dashboards_dir` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml`, then re-run `/lazy-observe.install` — Step 10.5 picks it up on the next pass and writes the dashboard JSON directly. Grafana's own file provider reloads the directory on its configured interval, so no restart or manual import is needed after that.
+**Fix**: A skip here isn't necessarily wrong — a remote or hosted Grafana can't be auto-provisioned from this host at all, and importing `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json` there by hand is the expected path. If Grafana IS local and the probe just missed it, record the absolute dashboards directory with `"${LAZYCORTEX_PYTHON:-python3}" <observe-plugin>/bin/install.py set-answer grafana_dashboards_dir=<dir>`, then re-run `/lazy-observe.install` — Step 10.5 picks it up on the next pass and writes the dashboard JSON directly. Grafana's own file provider reloads the directory on its configured interval, so no restart or manual import is needed after that.
 
 ---
 
@@ -231,7 +250,7 @@ surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 
 **Likely cause**: `missing` means Grafana is on this host but the plugin's alert rules were never installed, so a daemon halt alerts nobody. `stale` means the installed rules differ from the shipped ones. `skipped-no-datasource` means no single Prometheus data source with a `uid` was found beside Grafana's alerting directory: none is provisioned from a file, it carries no `uid`, or several exist and none is marked default.
 
-**Fix**: For `missing` and `stale`, run `/lazy-observe.install`, then restart Grafana, because it reads alert rules only at startup. Grafana also sends an alert only to the contact point its notification policy names, and setting that up is yours. For `skipped-no-datasource`, record the data source's UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` (and the alerting directory as `grafana_alerting_dir` if Grafana's own probe missed it), then re-run `/lazy-observe.install`. Uninstall retires the alert rules at Step 3.5, and Grafana drops them when it restarts. After an uninstall the audit reports `INFO removed`, not `stale`. That is expected and needs no repair; run `/lazy-observe.install` only if you want the rules back.
+**Fix**: For `missing` and `stale`, run `/lazy-observe.install`, then restart Grafana, because it reads alert rules only at startup. Grafana also sends an alert only to the contact point its notification policy names, and setting that up is yours. For `skipped-no-datasource`, record the data source's UID with `"${LAZYCORTEX_PYTHON:-python3}" <observe-plugin>/bin/install.py set-answer grafana_datasource_uid=<uid>` (add `grafana_alerting_dir=<dir>` if the probe missed the alerting directory), then re-run `/lazy-observe.install`. Uninstall retires the alert rules at Step 3.5, and Grafana drops them when it restarts. After an uninstall the audit reports `INFO removed`, not `stale`. That is expected and needs no repair; run `/lazy-observe.install` only if you want the rules back.
 
 ---
 

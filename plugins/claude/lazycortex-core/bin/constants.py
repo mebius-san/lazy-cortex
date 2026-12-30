@@ -9,6 +9,8 @@ corruption in the running loop.
 """
 from __future__ import annotations
 
+from enum import StrEnum
+
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   pass
@@ -21,6 +23,8 @@ BOT_EMAIL_DOMAIN = "@bot.invalid"
 
 # The repository-relative root of the expert job queue: one folder per expert, one bundle per job.
 JOBS_BASE = ".experts/.jobs"
+# The whole of a window or a budget, in percent
+FULL_PERCENT = 100
 
 # The registry name of the routine that spawns one queued expert job per tick.
 PUMP_ROUTINE = "lazy-expert.pump"
@@ -52,8 +56,8 @@ class StateKey:
       stored inside a `git_watch` entry; retried before fresh items on the next tick.
     LAST_CLEANUP_AT: The wall-clock timestamp of the last housekeeping pass.
     FORBIDDEN_COMMITS: The list of found forbidden commits, one record per job, kept until the operator resumes.
-    TRANSIENT_PAUSE_STREAK: How many halts for a failure a pause cures came in a row since the last clean run.
-    RATE_LIMIT_ACCOUNT: The account identity the daemon's pump spends under, as the rate-limit flag scopes it.
+    RATE_LIMIT_RELEASED_AT: When the operator last released the queue; earlier rate-limit records no longer hold it.
+    PROVIDER_HOLDS: The per-provider stops after a refusal or an outage, each with the time it lets go.
   """
 
   # The optional halt-reason block written when the daemon stops.
@@ -76,10 +80,10 @@ class StateKey:
   LAST_CLEANUP_AT = "last_cleanup_at"
   # The list of found forbidden commits, one record per job, kept until the operator resumes.
   FORBIDDEN_COMMITS = "forbidden_commits"
-  # How many halts for a failure a pause cures came in a row since the last clean run.
-  TRANSIENT_PAUSE_STREAK = "transient_pause_streak"
-  # The account identity the daemon's pump spends under, as the rate-limit flag scopes it.
-  RATE_LIMIT_ACCOUNT = "rate_limit_account"
+  # When the operator last released the queue; earlier rate-limit records no longer hold it.
+  RATE_LIMIT_RELEASED_AT = "rate_limit_released_at"
+  # The per-provider stops after a refusal or an outage, each with the time it lets go.
+  PROVIDER_HOLDS = "provider_holds"
 
 
 # ----------------------------------------------------------------------------------------
@@ -182,6 +186,7 @@ class PluginFile:
     MANIFEST_DIR: The directory that holds the plugin manifest.
     NAME: The plugin-scope key inside the manifest payload.
     VERSION: The version key inside the manifest payload.
+    ROUTINES: The filename of the plugin's declaration of its routine commands, beside the manifest.
   """
 
   # The plugin manifest filename.
@@ -192,6 +197,8 @@ class PluginFile:
   NAME = "name"
   # The version key inside the manifest payload.
   VERSION = "version"
+  # The filename of the plugin's declaration of its routine commands, beside the manifest.
+  ROUTINES = "routines.json"
 
 
 # ----------------------------------------------------------------------------------------
@@ -234,6 +241,11 @@ class RoutineKey:
       run. Inert on the `expert` dispatch shape, whose session is spawned by the pump routine and
       therefore carries the pump's list.
     GIT_AUTHOR: The git identity block for any commits the routine's own subprocess makes.
+    PARALLEL: The object that lets every job of the routine run beside another one and names what the job changes;
+      accepted on the `expert` dispatch shape only.
+    PROVIDER: The provider the routine's jobs run on, in place of the expert's own.
+    MODEL: The model tier the routine's jobs run on, in place of the expert's own.
+    RUN_WHEN: The list of condition rules (`RunConditionKey`), one of which must hold for the routine to queue work.
   """
 
   # The routine's registered name.
@@ -263,6 +275,83 @@ class RoutineKey:
   HOOKS_ENABLED = "hooks_enabled"
   # The git identity block for any commits the routine's own subprocess makes.
   GIT_AUTHOR = "git_author"
+  # The object that lets every job of the routine run beside another one and names what the job changes; accepted on
+  # the `expert` dispatch shape only.
+  PARALLEL = "parallel"
+  # The provider the routine's jobs run on, in place of the expert's own.
+  PROVIDER = "provider"
+  # The model tier the routine's jobs run on, in place of the expert's own.
+  MODEL = "model"
+  # The list of condition rules (`RunConditionKey`), one of which must hold for the routine to queue work.
+  RUN_WHEN = "run_when"
+
+
+# ----------------------------------------------------------------------------------------
+class RunConditionKey:
+  """
+  Keys of one rule in a routine's `run_when` list; every key a rule carries must hold.
+
+  Attributes:
+    SPENT_BELOW: The spent percent of the provider's weekly window is below the value.
+    SPENT_ABOVE: The spent percent of the provider's weekly window is above the value.
+    DAY_FROM: The first day of the weekly window the rule holds on, 1 being the day that starts at the reset.
+    DAY_TO: The last day of the weekly window the rule holds on.
+    PACE_BELOW: The spend relative to the elapsed part of the window is below the value; 100 is an even spend.
+    PACE_ABOVE: The spend relative to the elapsed part of the window is above the value.
+    HOURS_TO_RESET_BELOW: Fewer hours than the value are left to the window's reset.
+    HOURS_TO_RESET_ABOVE: More hours than the value are left to the window's reset.
+  """
+
+  # The spent percent of the provider's weekly window is below the value.
+  SPENT_BELOW = "spent_below_percent"
+  # The spent percent of the provider's weekly window is above the value.
+  SPENT_ABOVE = "spent_above_percent"
+  # The first day of the weekly window the rule holds on, 1 being the day that starts at the reset.
+  DAY_FROM = "window_day_from"
+  # The last day of the weekly window the rule holds on.
+  DAY_TO = "window_day_to"
+  # The spend relative to the elapsed part of the window is below the value; 100 is an even spend.
+  PACE_BELOW = "pace_below_percent"
+  # The spend relative to the elapsed part of the window is above the value.
+  PACE_ABOVE = "pace_above_percent"
+  # Fewer hours than the value are left to the window's reset.
+  HOURS_TO_RESET_BELOW = "hours_to_reset_below"
+  # More hours than the value are left to the window's reset.
+  HOURS_TO_RESET_ABOVE = "hours_to_reset_above"
+
+
+# ----------------------------------------------------------------------------------------
+class AccountKey:
+  """
+  Keys of one account in the machine-wide `provider_accounts` section, its prices included.
+
+  Attributes:
+    WEEKLY_LIMIT_USD: The dollars the account may spend in one week.
+    WEEK_RESETS_AT: Any one moment the account's week resets at, as an ISO 8601 time with an offset.
+    PRICES: The prices of the account's models, keyed by the provider's own model name.
+    PRICE_INPUT: The price of a million input tokens.
+    PRICE_CACHE_READ: The price of a million tokens read from the cache.
+    PRICE_CACHE_WRITE: The price of a million tokens written to the cache.
+    PRICE_OUTPUT: The price of a million output tokens.
+    PRICE_KEYS: Every key a model's price block must carry.
+  """
+
+  # The dollars the account may spend in one week.
+  WEEKLY_LIMIT_USD = "weekly_limit_usd"
+  # Any one moment the account's week resets at, as an ISO 8601 time with an offset.
+  WEEK_RESETS_AT = "week_resets_at"
+  # The prices of the account's models, keyed by the provider's own model name.
+  PRICES = "prices_usd_per_mtok"
+  # The price of a million input tokens.
+  PRICE_INPUT = "input"
+  # The price of a million tokens read from the cache.
+  PRICE_CACHE_READ = "cache_read"
+  # The price of a million tokens written to the cache.
+  PRICE_CACHE_WRITE = "cache_write"
+  # The price of a million output tokens.
+  PRICE_OUTPUT = "output"
+  # Every key a model's price block must carry.
+  PRICE_KEYS = ( PRICE_INPUT, PRICE_CACHE_READ, PRICE_CACHE_WRITE, PRICE_OUTPUT )
 
 
 # ----------------------------------------------------------------------------------------
@@ -358,6 +447,7 @@ class SupervisorKey:
     LOGIN_SHELL: Whether the unit gives the daemon a login-equivalent environment.
     ENV_FILES: The ordered environment files the unit sources before the daemon starts.
     DEV_MODE: Whether the unit runs the daemon from the checkout's plugin sources instead of the installed plugins.
+    START_AT_BOOT: Whether macOS starts the daemon at boot instead of at the operator's login.
   """
 
   # Whether the unit gives the daemon a login-equivalent environment.
@@ -366,6 +456,8 @@ class SupervisorKey:
   ENV_FILES = "env_files"
   # Whether the unit runs the daemon from the checkout's plugin sources instead of the installed plugins.
   DEV_MODE = "dev_mode"
+  # Whether macOS starts the daemon at boot instead of at the operator's login.
+  START_AT_BOOT = "start_at_boot"
 
 
 # ----------------------------------------------------------------------------------------
@@ -375,50 +467,51 @@ class RateLimitGuardKey:
 
   Attributes:
     ENABLED: The master on/off switch for the guard.
-    ON_ALLOWED_WARNING: Whether a pre-exhaustion warning frame trips the guard.
+    ON_ALLOWED_WARNING: Whether a utilization at or above the threshold trips the guard.
     ON_REJECTED: Whether an already-closed window trips the guard.
     ON_OVERAGE: Whether spend having crossed into paid overage trips the guard.
-    WARNING_UTILIZATION_THRESHOLD: Window utilization at or above which a warning frame trips
-      the guard; a warning below it — or one carrying no utilization reading — never does.
+    STOP_AT_PERCENT: The spent percent of a window at or above which the project starts no job, per provider name; a
+      reading below it, or one carrying no utilization, never trips the guard.
   """
 
   # The master on/off switch for the guard.
   ENABLED = "enabled"
-  # Whether a pre-exhaustion warning frame trips the guard.
+  # Whether a utilization at or above the threshold trips the guard.
   ON_ALLOWED_WARNING = "on_allowed_warning"
   # Whether an already-closed window trips the guard.
   ON_REJECTED = "on_rejected"
   # Whether spend having crossed into paid overage trips the guard.
   ON_OVERAGE = "on_overage"
-  # Window utilization at or above which a warning frame trips the guard; a warning below it — or one carrying no
-  # utilization reading — never does.
-  WARNING_UTILIZATION_THRESHOLD = "warning_utilization_threshold"
+  # The spent percent of a window at or above which the project starts no job, per provider name; a reading below it,
+  # or one carrying no utilization, never trips the guard.
+  STOP_AT_PERCENT = "stop_at_percent"
 
 
 # ----------------------------------------------------------------------------------------
 class RateLimitTrigger:
   """
-  Closed-set trigger tokens naming why the rate-limit flag was raised.
+  Closed-set trigger tokens naming why a project starts no job.
 
-  The first two are byte-identical to the provider's own `status` values, so a frame's status
-  is compared against them directly; `OVERAGE` has no status counterpart and is derived from
-  the overage field instead.
+  The first two are byte-identical to the provider's own `status` values, though only the status of a closed window
+  is compared against a frame directly; `OVERAGE` has no status counterpart and is derived from the overage field
+  instead.
 
   Attributes:
-    ALLOWED_WARNING: The provider signalled the window is close to exhaustion.
+    ALLOWED_WARNING: The window is spent to the project's threshold.
     REJECTED: The provider refused the call because the window is closed.
     OVERAGE: The window was passed and spend continues as paid overage.
   """
 
   # Domain(runtime.job-execution):
   # # Rate-limit window signal classification
-  # A subscription usage window's state is classified into one of three triggers. Two of them
-  # are read directly off the billing provider's own status vocabulary, so no translation
-  # happens between what the provider reports and what this runtime records. The third — spend
-  # continuing past the window as paid overage — has no matching provider status; it is inferred
-  # instead from a separate overage indicator carried on the same signal.
+  # What keeps a project from starting work is classified into one of three triggers. A closed
+  # window is read directly off the billing provider's own status. Spend continuing past the
+  # window as paid overage has no matching provider status; it is inferred from a separate
+  # overage indicator carried on the same signal. A window spent to the project's own threshold
+  # is not the provider's verdict at all: it is the measured share compared with that threshold,
+  # whatever status the provider gives the window.
 
-  # The provider signalled the window is close to exhaustion.
+  # The window is spent to the project's threshold.
   ALLOWED_WARNING = "allowed_warning"
   # The provider refused the call because the window is closed.
   REJECTED = "rejected"
@@ -429,32 +522,46 @@ class RateLimitTrigger:
 # ----------------------------------------------------------------------------------------
 class RateLimitRecordKey:
   """
-  Keys in a per-window record file under the host-local rate-limit flag directory.
+  Keys in a per-window reading or stop record under the host-local rate-limit flag directory.
 
   Attributes:
     RESETS_AT: The epoch-second timestamp at which this window reopens.
-    STATUS: The provider status token carried by the frame that raised the record.
+    STATUS: The provider status token carried by the frame behind the record.
     IS_USING_OVERAGE: Whether the frame reported spend already running as paid overage.
-    TRIGGER: The closed-set trigger token that raised the record.
+    TRIGGER: The trigger token of a stop record, or of a record returned as holding a project.
     WRITER: The label of the process that wrote the record.
-    WRITTEN_AT: The epoch-second timestamp at which the record was written.
+    WRITTEN_AT: The epoch-second timestamp at which the stop was measured, or written when no measurement time was
+      given; stop records only.
     ACCOUNT: The identity of the account whose window the record describes.
+    UTILIZATION: The spent share of the window, or None when the provider named none; readings only.
+    OVERAGE_RESETS_AT: The epoch-second timestamp at which paid overage ends, or None without overage; readings only.
+    MEASURED_AT: The epoch-second timestamp at which the provider's frame was measured; readings only.
+    WINDOW: The name of the usage window; carried by a record handed to a caller, never stored in the file.
   """
 
   # The epoch-second timestamp at which this window reopens.
   RESETS_AT = "resets_at"
-  # The provider status token carried by the frame that raised the record.
+  # The provider status token carried by the frame behind the record.
   STATUS = "status"
   # Whether the frame reported spend already running as paid overage.
   IS_USING_OVERAGE = "is_using_overage"
-  # The closed-set trigger token that raised the record.
+  # The trigger token of a stop record, or of a record returned as holding a project.
   TRIGGER = "trigger"
   # The label of the process that wrote the record.
   WRITER = "writer"
-  # The epoch-second timestamp at which the record was written.
+  # The epoch-second timestamp at which the stop was measured, or written when no measurement time was given;
+  # stop records only.
   WRITTEN_AT = "written_at"
   # The identity of the account whose window the record describes.
   ACCOUNT = "account"
+  # The spent share of the window, or None when the provider named none; readings only.
+  UTILIZATION = "utilization"
+  # The epoch-second timestamp at which paid overage ends, or None without overage; readings only.
+  OVERAGE_RESETS_AT = "overage_resets_at"
+  # The epoch-second timestamp at which the provider's frame was measured; readings only.
+  MEASURED_AT = "measured_at"
+  # The name of the usage window; carried by a record handed to a caller, never stored in the file.
+  WINDOW = "window"
 
 
 # ----------------------------------------------------------------------------------------
@@ -528,11 +635,15 @@ class JobConfigKey:
     HALT_EXEMPT: Whether the pump still serves this job while the system is halted or dirty;
       written only by a dispatcher whose job is the triage of that very condition.
     ROUTINE: The name of the scheduled routine that queued the job; absent on every other job.
+    DISPATCHED_BY: The name of the routine of any type that queued the job, whose provider and model the job takes;
+      absent on a job no routine queued.
     PLUGIN_VERSIONS: The versions of the plugins the expert depends on, taken when the job was queued; carried by
       a `reflect` job only.
     ALLOW_NO_COMMIT: Whether an isolated job continuing a branch that existed before its first attempt may finish
       with the branch unmoved when it reports success; a first run on a fresh branch keeps its commit obligation.
       Written only by a dispatcher whose continuation may legitimately have nothing to commit.
+    PARALLEL: The object that lets the job run beside another one and names what the job changes (`ParallelKey`);
+      written only when the dispatcher passed one.
     MCP_CONFIG: Explicit MCP-config path(s) the spawn loads under strict mode, or unset for none.
     SETTING_SOURCES: Setting scopes the spawn loads (`user`/`project`/`local`), or unset for the hermetic default.
     PLUGINS: The plugins, of any publisher, the expert's session keeps besides its agent's plugin and the core
@@ -563,11 +674,17 @@ class JobConfigKey:
   # unmoved when it reports success; a first run on a fresh branch keeps its commit obligation. Written only by a
   # dispatcher whose continuation may legitimately have nothing to commit.
   ALLOW_NO_COMMIT = "allow_no_commit"
+  # The object that lets the job run beside another one and names what the job changes; written only when the
+  # dispatcher passed one.
+  PARALLEL = "parallel"
   # The versions of the plugins the expert depends on, taken when the job was queued; carried by a `reflect` job
   # only.
   PLUGIN_VERSIONS = "plugin_versions"
   # The name of the scheduled routine that queued the job; absent on every other job.
   ROUTINE = "routine"
+  # The name of the routine of any type that queued the job, whose provider and model the job takes; absent on a job
+  # no routine queued.
+  DISPATCHED_BY = "dispatched_by"
   # Explicit MCP-config path(s) the spawn loads under strict mode, or unset for none.
   MCP_CONFIG = "mcp_config"
   # Setting scopes the spawn loads (`user`/`project`/`local`), or unset for the hermetic default.
@@ -579,6 +696,22 @@ class JobConfigKey:
   WORKSPACE = "workspace"
   # The resolved provider block for the spawn, or unset for Anthropic.
   PROVIDER = "provider"
+
+
+# ----------------------------------------------------------------------------------------
+class ParallelKey:
+  """
+  Keys of the `parallel` object of a job, a dispatch bundle and a routine entry.
+
+  Attributes:
+    PATHS: The paths and masks, from the repository root, of the files the job changes.
+    KEYS: The free-form names of what the job changes besides files.
+  """
+
+  # The paths and masks, from the repository root, of the files the job changes.
+  PATHS = "paths"
+  # The free-form names of what the job changes besides files.
+  KEYS = "keys"
 
 
 # ----------------------------------------------------------------------------------------
@@ -613,10 +746,13 @@ class SettingsKey:
     HOOKS: The lifecycle-hook enablement section name.
     LEGACY_VERSION: The pre-split root-level version key migrations fold away.
     PROVIDERS: The provider configuration section name.
+    PROVIDER_ACCOUNTS: The section of the machine-wide settings file holding the accounts of API providers.
     EXTERNAL_DIRS: The externally-sourced working-directory declaration section name.
     SANDBOX: The expert-spawn sandbox declaration section name, in Claude Code's own `sandbox` shape.
+    LIVE_SESSION: The section name of the access a test job's live Claude session gets.
     GIT: The staging-guard configuration section name.
     MODELS: The per-session spend-limit section name.
+    AUTOUPDATE_LOCK: The section of the local overlay where the auto-update lock records what it copied.
     DAEMON_SECTIONS: The settings sections the daemon reads, always resolved in the checkout toplevel's settings.
   """
 
@@ -636,18 +772,24 @@ class SettingsKey:
   LEGACY_VERSION = "version"
   # The provider configuration section name.
   PROVIDERS = "providers"
+  # The section of the machine-wide settings file holding the accounts of API providers.
+  PROVIDER_ACCOUNTS = "provider_accounts"
   # The externally-sourced working-directory declaration section name.
   EXTERNAL_DIRS = "external_dirs"
   # The expert-spawn sandbox declaration section name, in Claude Code's own `sandbox` shape.
   SANDBOX = "sandbox"
+  # The section name of the access a test job's live Claude session gets.
+  LIVE_SESSION = "live_session"
   # The staging-guard configuration section name, read by the git guard of the checkout's shared index.
   GIT = "git"
   # The per-session spend-limit section name, read when a job is dispatched.
   MODELS = "models"
+  # The section of the local overlay where the auto-update lock records what it copied.
+  AUTOUPDATE_LOCK = "autoupdate_lock"
   # The settings sections the runtime daemon reads: they live in the checkout root's settings file, never a nested
   # one
   DAEMON_SECTIONS = frozenset({
-    DAEMON, ROUTINES, EXPERTS, AGENT_MODELS, PROVIDERS, SANDBOX, EXTERNAL_DIRS, GIT, MODELS,
+    DAEMON, ROUTINES, EXPERTS, AGENT_MODELS, PROVIDERS, SANDBOX, LIVE_SESSION, EXTERNAL_DIRS, GIT, MODELS,
   })
 
 
@@ -730,6 +872,8 @@ class IncidentKey:
     SOURCE: The scheduled routine whose run reported the incident.
     RUN: The identifier of that run.
     SUBJECT: The repo-relative path of the file the incident is about.
+    REPORTED_CAUSE: The cause of the newest event that opened the incident, carried on a listing entry.
+    REPORTED_DETAIL: The description of that event, carried on a listing entry.
   """
 
   # The stable incident-folding key.
@@ -762,6 +906,10 @@ class IncidentKey:
   RUN = "run"
   # The repo-relative path of the file the incident is about.
   SUBJECT = "subject"
+  # Fields of a listing entry only: the cause and the detail its newest report gave, which a later triage of the
+  # incident does not hide.
+  REPORTED_CAUSE = "reported_cause"
+  REPORTED_DETAIL = "reported_detail"
 
 
 # ----------------------------------------------------------------------------------------
@@ -822,9 +970,15 @@ class EnvVar:
       set on every expert job spawn and absent everywhere else.
     CORE_CLI: The variable naming the core plugin's command-line file to an expert job, set on every expert job
       spawn.
+    JOB_DIR: The variable naming the job's bundle directory, set on every expert job spawn; every process the job
+      starts inherits it, so the teardown finds one that lost its parent.
     INCIDENT_SOURCE: The scheduled routine whose run the process serves, read by `error-record`; empty for any
       other process the runtime spawns.
     INCIDENT_RUN: The identifier of that run.
+    DISPATCHING_ROUTINE: The routine whose command the process runs; every job the process queues is bound to it.
+    ROUTINE_PROCESS: The mark of every process the daemon starts for a routine, passed on with its
+      environment; a marked process may not change the files that grant rights.
+    ROUTINE_PROCESS_ON: The value the daemon sets the mark to.
   """
 
   # The comma-separated allow-list of hook short names that may run. Its presence (even empty) puts every lazycortex
@@ -867,10 +1021,20 @@ class EnvVar:
   JOB_CACHE_DIR = "LAZYCORTEX_JOB_CACHE_DIR"
   # The variable naming the core plugin's command-line file to an expert job, set on every expert job spawn.
   CORE_CLI = "LAZYCORTEX_CORE_CLI"
+  # The variable naming the job's bundle directory, set on every expert job spawn; every process the job starts
+  # inherits it, so the teardown finds one that lost its parent.
+  JOB_DIR = "LAZYCORTEX_JOB_DIR"
   # The scheduled routine whose run the process serves, read by `error-record`; empty for any other process.
   INCIDENT_SOURCE = "LAZYCORTEX_INCIDENT_SOURCE"
   # The identifier of that run.
   INCIDENT_RUN = "LAZYCORTEX_INCIDENT_RUN"
+  # The routine whose command the process runs; every job the process queues is bound to it.
+  DISPATCHING_ROUTINE = "LAZYCORTEX_DISPATCHING_ROUTINE"
+  # The mark of every process the daemon starts for a routine, passed on with its environment; a marked process
+  # may not change the files that grant rights.
+  ROUTINE_PROCESS = "LAZYCORTEX_ROUTINE_PROCESS"
+  # The value the daemon sets the mark to.
+  ROUTINE_PROCESS_ON = "1"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1242,6 +1406,11 @@ class SessionResultFrame:
     TOTAL_COST_USD: Key holding the session's total spend in dollars.
     RESULT: The `type` value of a result frame.
     ERROR_MAX_BUDGET_USD: The `subtype` value of a session stopped at its spend limit.
+    API_ERROR: Key naming the model API's error the session ended on.
+    IS_ERROR: Key telling whether the turn the frame closes failed.
+    PROMPT_TOO_LONG: The `api_error` value of a session whose prompt the model does not take for its length.
+    PROMPT_REFUSALS: Every `api_error` value of a prompt refused for its length.
+    PROMPT_REFUSAL_TEXT: The opening of the `result` text of a prompt refused for its length.
   """
 
   TYPE = "type"
@@ -1249,6 +1418,11 @@ class SessionResultFrame:
   TOTAL_COST_USD = "total_cost_usd"
   RESULT = "result"
   ERROR_MAX_BUDGET_USD = "error_max_budget_usd"
+  API_ERROR = "api_error"
+  IS_ERROR = "is_error"
+  PROMPT_TOO_LONG = "prompt_too_long"
+  PROMPT_REFUSALS = frozenset({ PROMPT_TOO_LONG, "message_over_context_limit" })
+  PROMPT_REFUSAL_TEXT = "Prompt is too long"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1362,6 +1536,8 @@ class RuntimeFile:
     CONSUMED_UNPUSHED: The ledger of jobs consumed since the last publish, one `expert/job_id` per line.
     CONSUMED_UNPUSHED_LOCK: The lock file serializing writers of the consumed-since-publish ledger.
     RATE_LIMIT_DEFERRED: The marker remembering which rate-limit window the pump last announced.
+    QUEUE_BLOCKED: The marker remembering which dirty paths the pump last announced as holding the queue.
+    RELOAD_PENDING: The request for the daemon to bring its supervisor unit current once no job of its own runs.
   """
 
   # The Claude Code settings file that confines expert spawns to the sandbox scope.
@@ -1374,6 +1550,10 @@ class RuntimeFile:
   CONSUMED_UNPUSHED_LOCK = ".runtime/consumed-unpushed.lock"
   # The marker remembering which rate-limit window the pump last announced.
   RATE_LIMIT_DEFERRED = ".runtime/rate-limit-deferred.json"
+  # The marker remembering which dirty paths the pump last announced as holding the queue.
+  QUEUE_BLOCKED = ".runtime/queue-blocked.json"
+  # The request for the daemon to bring its supervisor unit current once no job of its own runs.
+  RELOAD_PENDING = ".runtime/daemon-reload.pending"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1418,6 +1598,62 @@ class MigrationFile:
 
 
 # ----------------------------------------------------------------------------------------
+class SetupFile:
+  """
+  Locations of a plugin's record of releases that need setup and of a project's record of the last setup.
+
+  Attributes:
+    RELEASES: The file under a plugin root that lists its versions needing setup.
+    STAMP: The repo-relative stamp file of one plugin, formatted with the plugin name.
+  """
+
+  # The file under a plugin root that lists its versions needing setup.
+  RELEASES = ".claude-plugin/setup-releases.json"
+  # The repo-relative stamp file of one plugin, formatted with the plugin name.
+  STAMP = ".state/lazy-core.setup.{plugin}.json"
+
+
+# ----------------------------------------------------------------------------------------
+class SetupReleaseKey(StrEnum):
+  """
+  Keys the setup verbs share: the release record's own and those of the JSON documents they print.
+
+  Attributes:
+    TRACKED_FROM: The version before the first one the record covers.
+    VERSIONS: The versions that need setup.
+    NEEDS_SETUP: Whether the released version needs setup.
+    REASONS: What decided the answer.
+    PATH: A file path.
+    WHY: Why a changed path counts.
+    NOTE: The line for the release notes.
+    STATUS: The outcome word of a call.
+    ERROR: The outcome word of a refused call.
+    REASON: Why a call was refused.
+  """
+
+  # The version before the first one the record covers.
+  TRACKED_FROM = "tracked_from"
+  # The versions that need setup.
+  VERSIONS = "versions"
+  # Whether the released version needs setup.
+  NEEDS_SETUP = "needs_setup"
+  # What decided the answer.
+  REASONS = "reasons"
+  # A file path.
+  PATH = "path"
+  # Why a changed path counts.
+  WHY = "why"
+  # The line for the release notes.
+  NOTE = "note"
+  # The outcome word of a call.
+  STATUS = "status"
+  # The outcome word of a refused call.
+  ERROR = "error"
+  # Why a call was refused.
+  REASON = "reason"
+
+
+# ----------------------------------------------------------------------------------------
 class MigrationTerritory:
   """
   Consumer paths a migration step may write.
@@ -1435,7 +1671,7 @@ class MigrationTerritory:
   # `**/`), and directories at any depth (starting with `**/` and ending in `/`) of the territory; the bytecode
   # directories hold nothing but what Python rebuilds on its own.
   PREFIXES = ( ".claude/", ".logs/", "cli/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/",
-               "docs/structure.md", "pyproject.toml", "package.json", "tsconfig.json", ".obsidian.manifest.json",
+               "pilot/", "docs/structure.md", "pyproject.toml", "package.json", "tsconfig.json", ".obsidian.manifest.json",
                "project.toml", "**/project.toml", "**/.claude/lazy.settings.json", "**/__pycache__/" )
   # The start of an entry that names a file path at any depth.
   ANY_DEPTH = "**/"
@@ -1531,6 +1767,77 @@ class SandboxKey:
 
 
 # ----------------------------------------------------------------------------------------
+class LiveSessionKey:
+  """
+  Field names of the `live_session` settings section.
+
+  Attributes:
+    ENABLED: The operator's consent to start live sessions outside the sandbox of a job.
+    PLUGINS: The plugins a session loads.
+    NETWORK: The block holding the reachable hosts.
+    ALLOWED_DOMAINS: The hosts a session may reach.
+    ALLOW_LOCAL_BINDING: The switch that lets a session's commands listen on local ports.
+    FILESYSTEM: The block holding the path lists.
+    ALLOW_READ: The paths a session may read besides its repository and plugins.
+    ALLOW_WRITE: The paths a session may write besides its repository.
+    DENY_READ: The places with keys and logins a session never reads.
+    KEY_ENV: The variable a session finds the path of its key file in.
+    REPO_MARK: The mark a repository must carry to be accepted.
+    MARK_FILE: The JSON file of the repository that holds the mark.
+    MARK_KEY: The key of that file that must be true.
+  """
+
+  # The operator's consent to start live sessions outside the sandbox of a job.
+  ENABLED = "enabled"
+  # The plugins a session loads.
+  PLUGINS = "plugins"
+  # The block holding the reachable hosts.
+  NETWORK = "network"
+  # The hosts a session may reach.
+  ALLOWED_DOMAINS = "allowedDomains"
+  # The switch that lets a session's commands listen on local ports.
+  ALLOW_LOCAL_BINDING = "allowLocalBinding"
+  # The block holding the path lists.
+  FILESYSTEM = "filesystem"
+  # The paths a session may read besides its repository and plugins.
+  ALLOW_READ = "allowRead"
+  # The paths a session may write besides its repository.
+  ALLOW_WRITE = "allowWrite"
+  # The places with keys and logins a session never reads.
+  DENY_READ = "denyRead"
+  # The variable a session finds the path of its key file in.
+  KEY_ENV = "key_env"
+  # The mark a repository must carry to be accepted.
+  REPO_MARK = "repo_mark"
+  # The JSON file of the repository that holds the mark.
+  MARK_FILE = "file"
+  # The key of that file that must be true.
+  MARK_KEY = "key"
+
+
+# ----------------------------------------------------------------------------------------
+class LiveSessionFile:
+  """
+  Home-relative locations of the live session launcher and of its working folders.
+
+  Attributes:
+    LAUNCHER_DIR: The folder install puts the launcher in.
+    LAUNCHER: The launcher's file name.
+    LOCATOR: The plugin locator the launcher imports, placed beside it.
+    STATE_DIR: The folder that holds the configuration folder of each running session.
+  """
+
+  # The folder install puts the launcher in.
+  LAUNCHER_DIR = ".local/share/lazycortex"
+  # The launcher's file name.
+  LAUNCHER = "lazy-live-session"
+  # The plugin locator the launcher imports, placed beside it.
+  LOCATOR = "plugin_locator.py"
+  # The folder that holds the configuration folder of each running session.
+  STATE_DIR = ".local/state/lazycortex/live-session"
+
+
+# ----------------------------------------------------------------------------------------
 class SandboxSyncKey:
   """
   Field names in the result of a sandbox-allowlist sync or audit.
@@ -1548,6 +1855,7 @@ class SandboxSyncKey:
     MISSING_WRITE: Write locations a rebuild would grant that the file does not record.
     DRIFT: Dotted sandbox keys on which the settings' declaration and the file disagree; an undeclared
       switch is never drift.
+    CLOSED_LINKS: Links and declared directories that open nothing to jobs, one `ClosedLinkKey` record each.
     CHANGED: Whether the sync rewrote the file.
   """
 
@@ -1574,8 +1882,51 @@ class SandboxSyncKey:
   # Dotted sandbox keys on which the settings' declaration and the file disagree; an undeclared switch is never
   # drift.
   DRIFT = "drift"
+  # Links and declared directories that open nothing to jobs, one `ClosedLinkKey` record each.
+  CLOSED_LINKS = "closed_links"
   # Whether the sync rewrote the file.
   CHANGED = "changed"
+
+
+# ----------------------------------------------------------------------------------------
+class ClosedLinkKey:
+  """
+  Keys in the record of one link or declared directory that opens nothing to jobs.
+
+  Attributes:
+    PATH: Absolute path of the link, of the declared slot or of the refused place.
+    TARGET: Absolute resolved place it leads to.
+    KIND: The kind token from `ClosedLinkKind`.
+    REMEDY: What the operator does to open the place.
+  """
+
+  # Absolute path of the link, of the declared slot, or of the refused place.
+  PATH = "path"
+  # Absolute resolved place it leads to.
+  TARGET = "target"
+  # The kind token from `ClosedLinkKind`.
+  KIND = "kind"
+  # What the operator does to open the place.
+  REMEDY = "remedy"
+
+
+# ----------------------------------------------------------------------------------------
+class ClosedLinkKind:
+  """
+  Closed-set kinds of a place that opens nothing to jobs.
+
+  Attributes:
+    EXTERNAL_DIR: A declared external directory the operator has not confirmed.
+    NAMED_LINK: A granted place whose own position, or the way to it, holds a link a job could have made.
+    LINK: Any other link directly inside a granted place that leads outside the grants.
+  """
+
+  # A declared external directory the operator has not confirmed.
+  EXTERNAL_DIR = "external_dir"
+  # A granted place whose own position, or the way to it, holds a link a job could have made.
+  NAMED_LINK = "named_link"
+  # Any other link directly inside a granted place that leads outside the grants.
+  LINK = "link"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1590,6 +1941,9 @@ class JobArtifact:
     TRANSIENT_ERRORS: The transient-error counter file the retry budget is judged against.
     SPEND_LIMIT_STOPS: The counter file of the job's sessions stopped at their spend limit.
     TIME_LIMIT_STOPS: The counter file of the job's sessions stopped at their time limit.
+    SPEND_PARTIAL: The usage frames of the running session of a job on a counted account, kept until they are written
+      to the account's ledger.
+    SPEND_UNRECORDED: The usage frames of an abandoned session that could not be written to the ledger.
     TRANSCRIPT: The captured stream-json transcript of the expert spawn.
     ERROR_JSON: The per-attempt rejection payload fed back into the next attempt's prompt.
     CLAIM_HEAD:
@@ -1625,6 +1979,10 @@ class JobArtifact:
   TRANSIENT_ERRORS = "transient_errors"
   # The counter file of the job's sessions stopped at their spend limit.
   SPEND_LIMIT_STOPS = "spend_limit_stops"
+  # The usage frames of the running session of a job on a counted account.
+  SPEND_PARTIAL = "spend.partial.jsonl"
+  # The usage frames of an abandoned session that could not be written to the account's ledger.
+  SPEND_UNRECORDED = "spend.unrecorded.jsonl"
   # The counter file of the job's sessions stopped at their time limit.
   TIME_LIMIT_STOPS = "time_limit_stops"
   # The captured stream-json transcript of the expert spawn.
@@ -1673,6 +2031,7 @@ class JobIODir:
     SOURCE: The read-only input files the expert consumes.
     CONTEXT: The optional supplementary context files.
     RESULT: The directory the expert writes its output files into.
+    GUIDELINES: The pieces the job's guidelines are cut into, with their table of contents.
   """
 
   # The read-only input files the expert consumes.
@@ -1681,6 +2040,8 @@ class JobIODir:
   CONTEXT = "context"
   # The directory the expert writes its output files into.
   RESULT = "result"
+  # The pieces the job's guidelines are cut into, with their table of contents.
+  GUIDELINES = "guidelines"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1698,6 +2059,7 @@ class JobRequestKey:
       already exists.
     INPUTS: The list of links to the job's inputs, written at dispatch and read by the pump when it claims
       the job.
+    GUIDELINES: The guideline files the caller names; a queued job's request keeps only those that stay whole.
   """
 
   # The optional dedup marker that suppresses duplicate dispatches.
@@ -1712,6 +2074,8 @@ class JobRequestKey:
   BRANCH_FROM = "branch_from"
   # The list of links to the job's input, written at dispatch and read by the pump when it claims the job.
   INPUTS = "_inputs"
+  # The guideline files the caller names; a queued job's request keeps only those that stay whole.
+  GUIDELINES = "guidelines"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1758,6 +2122,7 @@ class JobInputKind:
     ASPECT: An aspect of the expert; added by the pump at claim, never written into a request.
     SOURCE: A source input of the job.
     CONTEXT: A context input of the job.
+    GUIDELINES: The table of contents of the job's guidelines.
   """
 
   # A protocol the job works by.
@@ -1768,6 +2133,8 @@ class JobInputKind:
   SOURCE = "source"
   # A context input of the job.
   CONTEXT = "context"
+  # The table of contents of the job's guidelines.
+  GUIDELINES = "guidelines"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1888,6 +2255,9 @@ class JobCollectKey:
     AGE_SEC: Seconds elapsed since the entry's bundle finished.
     MESSAGE: The error message of a failed finished-job entry, `None` when the response carries none.
     OUTCOME: The outcome tokens of a finished-job entry, in the order the response declares them.
+    BLOCKED_BY: The reason a queued job is not being served, absent when nothing holds it.
+    PARALLEL: The object the job was queued with that lets it run beside another one, absent on an ordinary job.
+    WARNINGS: What a dispatch could not do for the job it queued, absent when there is nothing to tell.
   """
 
   # The job's classified lifecycle status.
@@ -1912,6 +2282,12 @@ class JobCollectKey:
   MESSAGE = "message"
   # The outcome tokens of a finished-job entry, in the order the response declares them.
   OUTCOME = "outcome"
+  # The reason a queued job is not being served, absent when nothing holds it.
+  BLOCKED_BY = "blocked_by"
+  # The object the job was queued with that lets it run beside another one, absent on an ordinary job.
+  PARALLEL = "parallel"
+  # What a dispatch could not do for the job it queued, absent when there is nothing to tell.
+  WARNINGS = "warnings"
 
 
 # ----------------------------------------------------------------------------------------
@@ -2036,6 +2412,8 @@ class MetricStateKey:
     HALT_COUNT: The cumulative-halt counter instrument.
     DIRTY_TREE: The dirty-working-tree silent-skip gauge instrument.
     RATE_LIMIT_DEFERRED: The gauge of the pump deferring the queue until a rate-limit window reopens.
+    PROVIDER_SPENT: The gauge of the spent percent of each usage window per provider.
+    PROVIDER_STOPPED: The gauge of the providers whose jobs wait.
     EXPERT_JOBS: The expert-job-attempt counter instrument.
     EXPERT_JOB_DURATION: The expert-job-attempt duration histogram instrument.
     INCIDENTS: The error-ledger incident counter instrument.
@@ -2088,6 +2466,10 @@ class MetricStateKey:
   DIRTY_TREE = "dirty_tree"
   # The gauge of the pump deferring the queue until a rate-limit window reopens.
   RATE_LIMIT_DEFERRED = "rate_limit_deferred"
+  # The gauge of the spent percent of each usage window per provider.
+  PROVIDER_SPENT = "provider_spent"
+  # The gauge of the providers whose jobs wait.
+  PROVIDER_STOPPED = "provider_stopped"
   # The expert-job-attempt counter instrument.
   EXPERT_JOBS = "expert_jobs"
   # The expert-job-attempt duration histogram instrument.
@@ -2134,6 +2516,8 @@ class MetricLabel:
     CAUSE: The incident-cause label.
     VERSION: The plugin-version label.
     DAEMON_NAME: The daemon-identifier label.
+    PROVIDER: The provider-name label.
+    WINDOW: The usage-window label.
   """
 
   # The repository label.
@@ -2158,6 +2542,10 @@ class MetricLabel:
   VERSION = "version"
   # The daemon-identifier label.
   DAEMON_NAME = "daemon_name"
+  # The provider-name label.
+  PROVIDER = "provider"
+  # The usage-window label.
+  WINDOW = "window"
 
 
 # ----------------------------------------------------------------------------------------
@@ -2169,6 +2557,7 @@ class ExternalDirsKey:
     PATHS: The tracked list of repo-relative paths that live outside the repository.
     ROOT: The local-overlay absolute path the declared paths point at.
     DECLINED: The local-overlay flag recording that the operator declined to configure a source.
+    CONFIRMED: The local-overlay list of declared paths the operator opened to jobs.
   """
 
   # The tracked list of repo-relative paths that live outside the repository.
@@ -2177,6 +2566,8 @@ class ExternalDirsKey:
   ROOT = "root"
   # The local-overlay flag recording that the operator declined to configure a source.
   DECLINED = "declined"
+  # The local-overlay list of declared paths the operator opened to jobs.
+  CONFIRMED = "confirmed"
 
 
 # ----------------------------------------------------------------------------------------
@@ -2221,6 +2612,7 @@ class ExternalDirFindingKey:
     SOURCE: The absolute source path, or None when no source root is on record.
     GITIGNORED: Whether git ignores the declared path in this repository.
     IGNORE_RULE: The ignore-coverage token from `ExternalDirIgnore`.
+    CONFIRMED: Whether the operator opened the directory to jobs on this checkout.
     ACTION: The repair outcome from `ExternalDirAction`, present on repair records only.
   """
 
@@ -2234,6 +2626,8 @@ class ExternalDirFindingKey:
   GITIGNORED = "gitignored"
   # The ignore-coverage token from `ExternalDirIgnore`.
   IGNORE_RULE = "ignore_rule"
+  # Whether the operator opened the directory to jobs on this checkout.
+  CONFIRMED = "confirmed"
   # The repair outcome from `ExternalDirAction`, present on repair records only.
   ACTION = "action"
 

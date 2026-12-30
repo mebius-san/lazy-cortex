@@ -7,7 +7,7 @@ banner removed, then the expert job running for the asset is cancelled, and ever
 `cancelled`. Each moved document is marked with the stage it had and each stopped review is marked as taken by the
 asset, and the members of a cancelled release wait for the next one and are woken once the flip has landed. A
 moved document loses its status callouts. The job the cancel stops is recorded as the asset's last job and its
-pending wake is dropped. A published release, or one in the releases archive, is refused. A cancel whose review or
+pending wake is dropped. A closed release, or one in the releases archive, is refused. A cancel whose review or
 job cannot be stopped is refused with nothing written: every document is put back exactly as it was, the job record
 and the pending wake are given back and the reviews that lost a job to a stop are woken again. A cancel that fails
 or is refused after it killed the asset's running job does not give that job back: it stays retired as the last job
@@ -36,6 +36,8 @@ primitive unchanged.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import sys
 from dataclasses import dataclass, field
@@ -50,6 +52,12 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_settle  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -129,6 +137,8 @@ _REVIEW_STRIP_STATUS_FAILED = "review status callout removal failed"
 
 # waiver: the result's own wire-shape key naming the job a failed or refused cancel had already killed
 _KILLED_JOB_KEY = "killed_job"
+# The answer's key naming the folder the asset moved to
+_MOVED_TO_KEY = "moved_to"
 
 # The prefixes of the reasons a failed re-open or repaint is reported with.
 _REVIEW_START_FAILED = "review start failed"
@@ -193,7 +203,7 @@ _JOB_CANCEL_FAILED = "the asset's running expert job could not be cancelled"
 _STOPS_FAILED = "a review in the asset folder could not be stopped"
 _OPEN_RELEASE = "another release of the same owner is open"
 _ARCHIVED_RELEASE = "the release sits in the releases archive"
-_PUBLISHED_RELEASE = "the release is already published"
+_CLOSED_RELEASE = "the release is already closed"
 _NOT_CANCELLED = "asset is not cancelled"
 _STILL_CANCELLED = "the document is still cancelled, so its review was not resumed"
 
@@ -203,11 +213,11 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
   Cancel an asset and abandon its documents with it.
 
   On a live asset whose note is a status note, every review running in the asset folder is stopped, then the expert
-  job running for the asset is cancelled last, and every document directly in the asset folder is abandoned with the
-  asset; nested folders and the status note are never touched.
+  job running for the asset is cancelled last, and every document of the asset, a lone file or one in its own folder,
+  is abandoned with the asset; nested assets and the status note are never touched.
 
   Guarantees:
-    - On a live asset with a status note, every review running on a markdown file directly in the asset folder is
+    - On a live asset with a status note, every review running on a markdown file of the asset is
       stopped, its round and phase kept.
     - On such an asset every staged document there that is not an attachment moves to `cancelled` with its
       `spec/<stage>` tag, the defining documents such as `design.md` included; attachments follow their owner.
@@ -215,7 +225,7 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
       repository.
     - A document whose move to `cancelled` is refused keeps its bytes and is the only document named for it in
       `refused` with its reason; the flag is still raised.
-    - A published release, or a release under `releases/archive/`, is refused: nothing is written.
+    - A closed release, or a release under `releases/archive/`, is refused: nothing is written.
     - A review whose stop fails refuses the whole cancel: no document is moved, no flag or mark is written, only
       the first failing review is named in `refused`, and the asset's own running job is left untouched and still
       tracked.
@@ -282,7 +292,7 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
   # result with its reason; the flag is still raised.
 
   # Contract:
-  # A published release (`spec_released: true`) and a release under `releases/archive/` are refused: nothing is
+  # A closed release (`spec_released: true`) and a release under `releases/archive/` are refused: nothing is
   # written.
 
   # Contract:
@@ -353,7 +363,7 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
   # Domain(spec.lifecycle):
   # # Cancelling an asset
   # Cancelling an asset abandons its documents with it, so that a cancelled asset never keeps asking the operator to
-  # approve anything. A published release is the record of what shipped and a release in the archive is closed
+  # approve anything. A closed release is the record of what shipped and a release in the archive is finished
   # history: neither can be cancelled, and the refusal writes nothing.
   # Every review in the asset folder is stopped first, paused where it stands so that nothing is lost if the asset
   # comes back, and its banner is taken down. If any review cannot be stopped, the cancellation is refused as a
@@ -396,7 +406,7 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
 
   # a flag already raised by hand over work the cancel never took is finished in place, the flag left as it is
   if is_sweep_due(asset_dir):
-    swept = sweep_cancelled(asset_dir, today = today)
+    swept = sweep_cancelled(asset_dir)
     if swept[FlipResult.STATUS] != _SWEPT:
       return swept
     return { FlipResult.STATUS: FlipResult.FLIPPED, _GATE_KEY: Gate.SPEC_CANCELLED, _VALUE_KEY: True,
@@ -406,9 +416,9 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
   # only a live asset's own status note takes its documents with it; any other note is the primitive's to refuse
   if not flip_gate.is_true(fm_values, Gate.SPEC_CANCELLED) \
       and flip_gate.note_role(fm_values) == SpecValue.ROLE_STATUS:
-    # guard: a published or archived release is closed history, never abandoned
-    if (closed := _find_closed_release(asset_dir, fm_values)) is not None:
-      return _create_refusal(closed, [])
+    # guard: a closed or archived release is finished history, never abandoned
+    if (finished := _find_finished_release(asset_dir, fm_values)) is not None:
+      return _create_refusal(finished, [])
 
     # every step runs guarded: a failure before the flip's commit takes every stop and write back
     # noinspection PyBroadException
@@ -440,7 +450,7 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
     return { **flipped, _CANCELLED_KEY: [], _STOPPED_KEY: [], _REFUSED_KEY: done.refused, **killed }
 
   # the repainted members learn of it only once the flip has landed
-  _wake_members(asset_dir, done.painted, today)
+  _wake_members(asset_dir, done.painted)
   return { **flipped, _CANCELLED_KEY: sorted(done.cancelled), _STOPPED_KEY: sorted(done.stopped),
            _REFUSED_KEY: done.refused }
 
@@ -486,7 +496,7 @@ def _abandon_asset(asset_dir: Path, note: Path, fm_values: dict, halt: review_ha
     `done`, filled with what the abandon did; on a failed stop or a job that cannot be confirmed cancelled, carrying
     the refusal, with every stop and write already taken back.
   """
-  # the documents directly in the asset folder are the ones abandoned with it
+  # every document of the asset, a lone file or one in its own folder, is abandoned with it
   docs = _find_all_authored_docs(asset_dir, note)
 
   # guard: an abandon that cannot stop every review takes back the stops it made and writes nothing
@@ -528,7 +538,7 @@ def is_sweep_due(asset_dir: Path) -> bool:
 
   Guarantees:
     - True exactly when `sweep_cancelled` has something to abandon on the asset; never True for a live asset or a
-      note that is not a status note. A cancelled release counts whether or not it was later published or archived.
+      note that is not a status note. A cancelled release counts whether or not it was later closed or archived.
     - A job still tracked as running, or a wake still pending, on the cancelled asset counts as left behind.
 
   Args:
@@ -536,14 +546,14 @@ def is_sweep_due(asset_dir: Path) -> bool:
 
   Returns:
     True when the folder's status note reads `spec_cancelled: true`, whether or not the asset is a release that was
-    later published or archived, and the asset has a job still tracked as running or a wake still pending, or a
+    later closed or archived, and the asset has a job still tracked as running or a wake still pending, or a
     markdown file directly in the folder is under review or is a staged document, attachments aside, that the stage
     primitive would move to `cancelled` with the asset; False otherwise.
   """
 
   # Contract:
   # It is True exactly when `sweep_cancelled` has something to abandon on the asset, and never for a live asset or a
-  # note that is not a status note. A cancelled release counts whether or not it was later published or archived.
+  # note that is not a status note. A cancelled release counts whether or not it was later closed or archived.
 
   # Contract:
   # A job still tracked as running, or a wake still pending, on a cancelled asset counts as left behind, so the
@@ -574,7 +584,7 @@ def _is_left_behind(doc: Path) -> bool:
   Tell whether a document of a cancelled asset still waits for the cancel.
 
   Args:
-    doc: A markdown file directly in the asset folder.
+    doc: A markdown file of the asset, in either form.
 
   Returns:
     True when the document is under review, or is a staged document outside `cancelled`, not an attachment, that the
@@ -599,7 +609,7 @@ def _is_left_behind(doc: Path) -> bool:
   return True
 
 
-def sweep_cancelled(asset_dir: Path, *, today: str | None = None) -> dict:
+def sweep_cancelled(asset_dir: Path) -> dict:
   """
   Apply the cancel's abandon to an asset already cancelled, leaving its flag as it is.
 
@@ -619,7 +629,6 @@ def sweep_cancelled(asset_dir: Path, *, today: str | None = None) -> dict:
 
   Args:
     asset_dir: The asset folder holding its status note `<asset_dir.name>.md`.
-    today: Optional ISO date forwarded into the woken release members' History lines.
 
   Returns:
     `{"status": "swept", "cancelled", "stopped", "refused"}` as the cancel names them; the refused result of the
@@ -666,8 +675,8 @@ def sweep_cancelled(asset_dir: Path, *, today: str | None = None) -> dict:
   # asset stays cancelled. The swept documents lose their status callouts, as in the cancel. A document the stage
   # rules would never move to cancelled is not left behind. An asset with nothing left behind is not touched, so
   # sweeping twice changes nothing. A live asset and a note that is not an asset's own are never swept. A cancelled
-  # release is swept even when it was later published or archived, because the sweep finishes a cancel that already
-  # happened; the rule that a closed release cannot be cancelled refuses only a new cancel.
+  # release is swept even when it was later closed or archived, because the sweep finishes a cancel that already
+  # happened; the rule that a finished release cannot be cancelled refuses only a new cancel.
 
   note = asset_dir / f"{asset_dir.name}.md"
 
@@ -701,7 +710,7 @@ def sweep_cancelled(asset_dir: Path, *, today: str | None = None) -> dict:
     raise
 
   # the repainted members learn of it only once the commit has landed
-  _wake_members(asset_dir, done.painted, today)
+  _wake_members(asset_dir, done.painted)
   return { FlipResult.STATUS: _SWEPT, _CANCELLED_KEY: sorted(done.cancelled), _STOPPED_KEY: sorted(done.stopped),
            _REFUSED_KEY: done.refused }
 
@@ -712,7 +721,7 @@ def _abandon_docs(docs: list[Path], reviewed: list[Path]) -> tuple[list[str], li
   callouts.
 
   Args:
-    docs: The markdown files directly in the asset folder.
+    docs: The markdown files of the asset, in either form.
     reviewed: The documents whose review the cancel stopped.
 
   Returns:
@@ -1093,7 +1102,7 @@ def _report_root(folder: Path) -> Path:
   return spec_locator.query_checkout_toplevel(folder).resolve()
 
 
-def _wake_members(asset_dir: Path, painted: list[Path], today: str | None) -> None:
+def _wake_members(asset_dir: Path, painted: list[Path]) -> None:
   """
   Wake the coordinator of every release member a landed cancel or un-cancel repainted, best-effort.
 
@@ -1104,7 +1113,6 @@ def _wake_members(asset_dir: Path, painted: list[Path], today: str | None) -> No
   Args:
     asset_dir: The release folder.
     painted: The member notes the call repainted.
-    today: Optional ISO date forwarded into each member's own History line.
   """
   # guard: a call that repainted no member has nobody to wake
   if not painted:
@@ -1112,7 +1120,7 @@ def _wake_members(asset_dir: Path, painted: list[Path], today: str | None) -> No
 
   # the flip has landed, so no failure waking a member may change its outcome
   try:
-    coordinator_dispatch.wake_release_members(flip_gate.repo_root(asset_dir), painted, today = today)
+    coordinator_dispatch.wake_release_members(flip_gate.repo_root(asset_dir), painted)
   # waiver: best-effort boundary — the flip is already committed, a failed wake is reported, never raised
   except Exception as error:
     sys.stderr.write(f"{_CANCEL_LOG}: member wake failed after the flip: {error}\n")
@@ -1124,20 +1132,17 @@ def _wake_members(asset_dir: Path, painted: list[Path], today: str | None) -> No
 
 def _find_all_authored_docs(asset_dir: Path, note: Path) -> list[Path]:
   """
-  List the markdown files directly in an asset folder, the status note aside.
+  List the markdown files of an asset folder and of its documents' own folders, the status note aside.
 
   Args:
     asset_dir: The asset folder.
     note: The asset's status note, never listed.
 
   Returns:
-    The markdown files of the folder itself, sorted by name.
+    The markdown files, sorted by path.
   """
-  # every markdown file in the folder itself; a nested folder belongs to another asset
-  return [
-      path for path in sorted(asset_dir.iterdir())
-      if path.is_file() and path.suffix == _MD_SUFFIX and path != note
-  ]
+  # every document in either form; a nested asset's folder belongs to that asset
+  return [ path for path in doc_paths.list_documents(asset_dir) if path.is_file() and path != note ]
 
 
 def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str | None = None) -> dict:
@@ -1197,7 +1202,7 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
 
   Notes:
     - Each moved document is rewritten in place and its `spec/<stage>` tag follows the new stage.
-    - Only authored documents directly in the asset folder at `cancelled` are candidates; the status note never is.
+    - Only the asset's own authored documents at `cancelled` are candidates; the status note never is.
     - A review that cannot be re-opened is named in `refused` and the call carries on.
 
   Args:
@@ -1398,9 +1403,9 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
     _drop_cancel_stamp(note)
 
   # the repainted members and the asset's own coordinator learn of it only once the flip has landed
-  _wake_members(asset_dir, painted, today)
+  _wake_members(asset_dir, painted)
   if is_status:
-    _wake_own_coordinator(note, today)
+    _wake_own_coordinator(note)
   return { **flipped, _DRAFTED_KEY: sorted(drafted), _RESTORED_KEY: sorted(restored), _RESUMED_KEY: sorted(resumed),
            _REFUSED_KEY: refused }
 
@@ -1687,7 +1692,7 @@ def _drop_cancel_stamp(note: Path) -> None:
   error_report.resolve_marked(root, incident)
 
 
-def _wake_own_coordinator(note: Path, today: str | None) -> None:
+def _wake_own_coordinator(note: Path) -> None:
   """
   Wake the coordinator of an asset whose un-cancel has landed, best-effort.
 
@@ -1696,13 +1701,12 @@ def _wake_own_coordinator(note: Path, today: str | None) -> None:
 
   Args:
     note: The asset's status note.
-    today: Optional ISO date forwarded into the note's own History line.
   """
   # the un-cancel is committed, so no failure of the wake may change its outcome
   try:
     repo = flip_gate.repo_root(note.parent)
     item = { _ITEM_PATH: note.resolve().relative_to(repo.resolve()).as_posix() }
-    coordinator_dispatch.coordinator_dispatch(note, item, today = today)
+    coordinator_dispatch.coordinator_dispatch(note, item)
   # waiver: best-effort boundary — the un-cancel is already committed, a failed wake is reported, never raised
   except Exception as error:
     sys.stderr.write(f"{_UNCANCEL_LOG}: coordinator wake failed after the flip: {error}\n")
@@ -1733,14 +1737,14 @@ def _find_release_blocker(asset_dir: Path, note: Path, fm_values: dict) -> str |
   # Domain(spec.lifecycle):
   # # A cancelled release cannot always be reopened
   # A product has at most one open release at a time. A cancelled release is taken back only when its owner holds no
-  # other open release, and never from the releases archive, which is closed history the product no longer reads.
+  # other open release, and never from the releases archive, which is finished history the product no longer reads.
   # Either way the un-cancelling is refused and nothing is written.
 
   # guard: only a release is bound by the one-open-release rule
   if fm_values.get(AssetTypeKey.TYPE, "").strip() != ReleaseKey.ASSET_TYPE:
     return None
 
-  # an archived release is closed history the product no longer reads, so it names its own reason
+  # an archived release is finished history the product no longer reads, so it names its own reason
   if _is_archived(asset_dir):
     return _ARCHIVED_RELEASE
 
@@ -1755,7 +1759,7 @@ def _find_release_blocker(asset_dir: Path, note: Path, fm_values: dict) -> str |
   return None
 
 
-def _find_closed_release(asset_dir: Path, fm_values: dict) -> str | None:
+def _find_finished_release(asset_dir: Path, fm_values: dict) -> str | None:
   """
   Name why a release cannot be cancelled.
 
@@ -1764,22 +1768,22 @@ def _find_closed_release(asset_dir: Path, fm_values: dict) -> str | None:
     fm_values: The asset note's parsed frontmatter.
 
   Returns:
-    The reason when the note is a published release or sits in the releases archive; None otherwise, and for
+    The reason when the note is a closed release or sits in the releases archive; None otherwise, and for
     every other asset type.
   """
 
   # Domain(spec.lifecycle):
-  # # A closed release cannot be cancelled
-  # A published release is the record of what shipped, and a release in the releases archive is closed history the
+  # # A finished release cannot be cancelled
+  # A closed release is the record of what shipped, and a release in the releases archive is finished history the
   # product no longer reads. Neither can be cancelled: the cancellation is refused and nothing is written.
 
   # guard: only a release can be closed
   if fm_values.get(AssetTypeKey.TYPE, "").strip() != ReleaseKey.ASSET_TYPE:
     return None
 
-  # a published release is the record of what shipped
+  # a closed release is the record of what shipped
   if flip_gate.is_true(fm_values, Gate.RELEASED):
-    return _PUBLISHED_RELEASE
+    return _CLOSED_RELEASE
   return _ARCHIVED_RELEASE if _is_archived(asset_dir) else None
 
 
@@ -1800,14 +1804,14 @@ def _is_archived(asset_dir: Path) -> bool:
 
 def _cancelled_docs(asset_dir: Path, note: Path) -> list[tuple[Path, str]]:
   """
-  List the documents directly in an asset folder that were cancelled together with the asset.
+  List the documents of an asset, in either form, that were cancelled together with the asset.
 
   Args:
     asset_dir: The asset folder.
     note: The asset's status note, never a candidate.
 
   Returns:
-    The documents at `cancelled` carrying the cancelled-with-asset mark, attachments aside, sorted by name, each
+    The documents at `cancelled` carrying the cancelled-with-asset mark, attachments aside, sorted by path, each
     with the mark's value.
   """
   # a document cancelled on its own before the asset was, and an attachment that follows its owner, stay out
@@ -1828,14 +1832,14 @@ def _cancelled_docs(asset_dir: Path, note: Path) -> list[tuple[Path, str]]:
 
 def _find_all_stopped_docs(asset_dir: Path, note: Path) -> list[Path]:
   """
-  List the documents directly in an asset folder whose review the asset's cancellation stopped.
+  List the documents of an asset, in either form, whose review the asset's cancellation stopped.
 
   Args:
     asset_dir: The asset folder.
     note: The asset's status note, never a candidate.
 
   Returns:
-    The documents carrying the review-stopped-with-asset mark, sorted by name.
+    The documents carrying the review-stopped-with-asset mark, sorted by path.
   """
   # the mark alone says the cancellation stopped the review
   return [
@@ -1843,6 +1847,109 @@ def _find_all_stopped_docs(asset_dir: Path, note: Path) -> list[Path]:
       if spec_frontmatter.parse(spec_paths.read_text(path))[0].get(StageKey.REVIEW_STOPPED_WITH_ASSET, "").strip()
       == _TRUE
   ]
+
+
+def _leave_shelf(asset_dir: Path) -> Path:
+  """
+  Move a cancelled asset to the place it has once the cancel is lifted.
+
+  The job that asks for the un-cancel does not hold the asset; any other job or an open review does, and the asset
+  then stays where it is.
+
+  Args:
+    asset_dir: The asset folder, resolved.
+
+  Returns:
+    The folder the asset lies in after the call.
+
+  Raises:
+    OSError: When the asset's note cannot be read.
+    WorkerTerminated: When a SIGTERM arrived while a move was being made, in a worker that holds terminations.
+  """
+  # guard: only an asset is ever moved, and a failure to move it never keeps the un-cancel from being tried
+  if not asset_settle.is_asset(asset_dir):
+    return asset_dir
+  return asset_settle.settle_quietly([ asset_dir ], own_job = asset_settle.query_own_job(),
+                                     is_cancelled = False).get(asset_dir, asset_dir)
+
+
+def _return_to_shelf(asset_dir: Path) -> Path:
+  """
+  Move an asset whose cancel or un-cancel did not go through to the place its marks name, as far as nothing holds it.
+
+  The job the call runs in does not hold the asset. No coordinator is woken over the move.
+
+  Args:
+    asset_dir: The asset folder, resolved.
+
+  Returns:
+    The folder the asset lies in after the call.
+
+  Raises:
+    WorkerTerminated: When a SIGTERM arrived while a move was being made, in a worker that holds terminations.
+  """
+  return asset_settle.settle_quietly([ asset_dir ], own_job = asset_settle.query_own_job()).get(asset_dir, asset_dir)
+
+
+def _settle_flipped(asset_dir: Path) -> Path:
+  """
+  Move an asset to the place its marks name, as far as nothing holds it.
+
+  Any job holds the asset, the one the call runs in included.
+
+  Args:
+    asset_dir: The asset folder, resolved.
+
+  Returns:
+    The folder the asset lies in after the call.
+
+  Raises:
+    WorkerTerminated: When a SIGTERM arrived while a move was being made, in a worker that holds terminations.
+  """
+  return asset_settle.settle_quietly([ asset_dir ]).get(asset_dir, asset_dir)
+
+
+def _render_place(asset_dir: Path) -> str:
+  """
+  Spell an asset's folder for the printed answer.
+
+  Args:
+    asset_dir: The asset folder, resolved.
+
+  Returns:
+    The path relative to the root of the checkout.
+  """
+  return asset_dir.relative_to(flip_gate.repo_root(asset_dir).resolve()).as_posix()
+
+
+def _flip_released(argv: list[str], given: Path) -> int:
+  """
+  Flip the release mark through the gate primitive and move the asset to the place the mark names.
+
+  Args:
+    argv: The `flip-gate` arguments, handed on as they are.
+    given: The asset folder they name.
+
+  Returns:
+    The gate primitive's own exit code.
+  """
+  # the primitive prints its answer, which is held back until the new place can be added to it
+  answer = io.StringIO()
+  with contextlib.redirect_stdout(answer):
+    code = flip_gate.main(argv)
+
+  # guard: a refused flip changed no mark, so its answer goes out as it is
+  if code != 0:
+    sys.stdout.write(answer.getvalue())
+    return code
+  asset_dir = given.resolve()
+  result = json.loads(answer.getvalue())
+
+  # the asset goes where its mark now names, an operator's edit still waiting for its dispatch judged there
+  if ( place := coordinator_dispatch.settle_and_wake([ asset_dir ]).get(asset_dir, asset_dir) ) != asset_dir:
+    result[_MOVED_TO_KEY] = _render_place(place)
+  print(json.dumps(result))
+  return code
 
 
 def main(argv: list[str]) -> int:
@@ -1857,6 +1964,10 @@ def main(argv: list[str]) -> int:
       `last_job` record, to the JSON error object; otherwise the object has no `killed_job` key.
     - A cancel or un-cancel given `--no-commit` is refused with a JSON `refused` answer and changes nothing, because
       its sweep is committed as one unit; every other flip takes the flag as the gate primitive does.
+    - After a committed flip of the cancel or the release mark, a bug or change lies at the place its marks name,
+      unless something holds it where it is or the move fails.
+    - When a call that did not fail with an exception leaves the asset in another folder than the one it was given
+      in, its JSON answer names the new folder, relative to the checkout root, as `moved_to`.
 
   Args:
     argv: The `flip-gate` arguments, excluding the program name, exactly as the gate primitive takes them,
@@ -1896,9 +2007,20 @@ def main(argv: list[str]) -> int:
   # killing the job that ran before it adds `killed_job`, that job's `last_job` record, to that object; otherwise
   # the object has no `killed_job` key.
 
+  # Contract:
+  # After a committed flip of the cancel or the release mark, a bug or change MUST lie at the place its marks name,
+  # unless something holds it where it is or the move fails.
+
+  # Contract:
+  # When a call that did not fail with an exception leaves the asset in another folder than the one it was given in,
+  # its JSON answer MUST name the new folder, relative to the checkout root, as `moved_to`.
+
   # anything but a plain cancel or un-cancel is the gate primitive's own call
   if extra or args.halt is not None or args.asset_dir is None or args.gate != Gate.SPEC_CANCELLED:
-    return flip_gate.main(argv)
+    # only a committed release mark sends an asset to another place
+    if extra or args.halt is not None or args.no_commit or args.gate != Gate.RELEASED:
+      return flip_gate.main(argv)
+    return _flip_released(argv, args.asset_dir)
 
   # guard: a cancel or un-cancel commits its sweep together, so it cannot leave its writes uncommitted
   if args.no_commit:
@@ -1916,18 +2038,35 @@ def main(argv: list[str]) -> int:
   note = asset_dir / f"{asset_dir.name}.md"
   running = None if args.off else read_running_job(note)
 
-  # the cancel's or the un-cancel's result goes to stdout whole; a failure leaves as a JSON error with its own code,
-  # never as a refusal
-  try:
-    result = (uncancel if args.off else cancel)(asset_dir, auto = args.auto, reason = args.reason)
-  # waiver: CLI boundary — an exception must not leave as a traceback and exit 1, which reads as a refusal
-  except Exception as error:
-    killed = find_killed_job(note, running)
-    print(json.dumps({ FlipResult.STATUS: _ERROR_STATUS, _ERROR_KEY: f"{type(error).__name__}: {error}",
-                       **({ _KILLED_JOB_KEY: killed } if killed is not None else {}) }))
-    return _EXIT_FAILED
+  # an operator's edit still waiting for its dispatch is judged at the place the asset ends up in
+  with coordinator_dispatch.keep_edits([ asset_dir ]):
+    # an asset taken back into work leaves its shelf first, while nothing is at work on it, so the reviews the
+    # un-cancel opens run at the place the asset keeps
+    given = asset_dir
+    if args.off:
+      asset_dir = _leave_shelf(asset_dir)
+
+    # the cancel's or the un-cancel's result goes to stdout whole; a failure leaves as a JSON error with its own
+    # code, never as a refusal
+    try:
+      result = (uncancel if args.off else cancel)(asset_dir, auto = args.auto, reason = args.reason)
+    # waiver: CLI boundary — an exception must not leave as a traceback and exit 1, which reads as a refusal
+    except Exception as error:
+      killed = find_killed_job(note, running)
+      _return_to_shelf(asset_dir)
+      print(json.dumps({ FlipResult.STATUS: _ERROR_STATUS, _ERROR_KEY: f"{type(error).__name__}: {error}",
+                         **({ _KILLED_JOB_KEY: killed } if killed is not None else {}) }))
+      return _EXIT_FAILED
+
+    # the asset goes where its marks now name; a refused un-cancel returns to the shelf it left
+    is_flipped = result[FlipResult.STATUS] == FlipResult.FLIPPED
+    place = _settle_flipped(asset_dir) if is_flipped else _return_to_shelf(asset_dir)
+
+  # the answer names the folder only when the asset left the one it was given in
+  if place != given:
+    result = { **result, _MOVED_TO_KEY: _render_place(place) }
   print(json.dumps(result))
-  return 0 if result[FlipResult.STATUS] == FlipResult.FLIPPED else 1
+  return 0 if is_flipped else 1
 
 
 if __name__ == "__main__":

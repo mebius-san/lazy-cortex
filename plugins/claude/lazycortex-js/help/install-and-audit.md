@@ -7,9 +7,10 @@ diagram_spec:
 source_skills:
   - lazy-js.install
   - lazy-js.audit
-last_regen: 2026-12-25
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
-surface_sha: a042b57974e59a03dc3b4fdfb6bd1d4f61fde54b5baa677e603b509f8a42a5a0
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: c7b0b5b28f6790179677e6f32f6ce8ba1228396ec645ac5d96ca85e0a70e3d0a
+code_sha: ea102ce77cfc782391378b6114e830e6b088685449bfe176549e8dfb6dfe5b43
 ---
 # Install and audit the JavaScript tooling
 
@@ -36,12 +37,13 @@ Nothing you set is overwritten. Files that are copies of plugin sources (rules, 
 
 The check-style hook is not part of the install. It registers itself from the plugin's own hook manifest as soon as the plugin is enabled.
 
-**`/lazy-js.audit`** is the read-only counterpart. It runs nineteen numbered checks (1 to 11, 14 and 16 to 22) over what the plugin ships and what the install put in place. The numbers 12, 13 and 15 are not used: the audit refuses them as an unknown check rather than running anything. Each check reports `PASS`, `INFO`, `WARN` or `FAIL`, and every finding carries its own repair route. The checks fall into a few groups:
+**`/lazy-js.audit`** is the read-only counterpart. It runs twenty numbered checks (1 to 11, 14, 16 to 22 and 24) over what the plugin ships and what the install put in place. The numbers 12, 13, 15 and 23 are not used: the audit refuses them as an unknown check rather than running anything. Each check reports `PASS`, `INFO`, `WARN` or `FAIL`, and every finding carries its own repair route. The checks fall into a few groups:
 
 - **The plugin itself.** The shipped artifacts are all present, the references your mirrored rules cite resolve, and the hook manifest is valid.
 - **What the install put in your repo.** The rule mirrors match the plugin byte for byte. The `cli/` wrappers and base-config mirrors exist and are current. `package.json` carries the `lazy-js` settings, the checker tools, a stated Node requirement and every seeded checker setting. `eslint.config.mjs` and `tsconfig.json` point at the mirrored bases. The four overlay files exist and open with the expected header. The scaffold templates are registered. `node_modules` is gitignored by a line of its own, spelled `node_modules` or `/node_modules`; a directory-only spelling (`node_modules/` or `/node_modules/`) does not pass, because it leaves the symbolic link a job worktree receives untracked, and the install rewrites it to the slash-less form.
+- **Your overlay links.** Check 24 verifies that every `<!-- overrides: <heading> -->` marker in the overlays under `docs/guidelines/js/` names exactly one heading of the canon file that overlay refines. A marker naming a heading the canon lacks or repeats is a `WARN` that names the overlay, its section, the named text and the canon. The check asks `lazycortex-core` to do this, so it also warns when core cannot answer or a file cannot be read.
 - **Whether the runners can run.** Node 24 or newer is on `PATH`, and `node_modules` is usable. An absent `node_modules` is fine while `package.json` and npm exist, because the first run creates it. A stale install stamp is only `INFO`, since the runners use any `node_modules` that meets the declared requirements. If `js.env_source` names a script that is not a file, that is a `FAIL`: the runners abort before any check when that happens.
-- **Optional extras.** The JetBrains `inspect.sh` is `WARN` when missing, because only `chk-js pch` depends on it. A `lazy-js` mention in your `CLAUDE.md` is `INFO` either way. The per-user wrappers in `~/.local/bin` never report above `INFO`.
+- **Optional extras.** The JetBrains `inspect.sh` is `WARN` when missing, because only `chk-js pch` depends on it. A `lazy-js` mention in your `CLAUDE.md` is a `PASS`, and `INFO` appears only when there is no mention; neither asks you to do anything. The per-user wrappers in `~/.local/bin` never report above `INFO`.
 - **Dispatch readiness.** The `js.code-reviewer` expert is registered with current managed fields, every dispatchable agent of the plugin has a model tier, and job worktrees can reach `node_modules`. The job-worktree check merges your tracked settings with the local overlay (`.claude/lazy.settings.local.json`) the way the runtime does, with one exception: the worktree bootstrap command is read from the local overlay alone, because the runtime ignores a value in the tracked file. A bootstrap command that builds `node_modules` but sits only in tracked settings therefore does not count, and the check warns as if there were none.
 
 The audit never writes, never asks and never fixes. A check that crashes or prints nothing is reported as not run, with its stderr, rather than given an invented severity.
@@ -61,6 +63,8 @@ When something seems off, run `/lazy-js.audit`. Its report has one line per chec
 - Where Node or npm is missing, install them, then run `cfg-js` from an interactive session. In protected mode (`LAZYCORTEX_PROTECTED=1`) nothing installs, so the runners fail on a missing or unusable `node_modules` until you do.
 - Where the JetBrains `inspect.sh` is missing, make a WebStorm or PyCharm installation available on the host; no skill in this plugin installs one.
 - Where an overlay you edited lost its header, keep your body and restore only the `# Project additions to ...` first line by hand.
+- Where an `overrides` marker does not name exactly one canon heading, correct the marker in the overlay by hand. When the canon repeats the heading, include its enclosing headings, written as `A > B`.
+- Where the overlay-link check cannot get an answer from `lazycortex-core`, install or enable that plugin, then run `/lazy-js.install`.
 
 The install's own failure modes mirror the audit: an incomplete plugin tree stops Step 1, a read-only rule file blocks the rule mirror until you unlock it, an unusable `package.json` blocks the config steps and the job-worktree link, and a failed `cfg-js` run stops the `node_modules` refresh with its output quoted. If `daemon.run_here` names a checkout that is not on disk, the install reports the daemon's `node_modules` as missing; clone that checkout, or run the daemon-run-here verb from the right one to point the gate at it.
 

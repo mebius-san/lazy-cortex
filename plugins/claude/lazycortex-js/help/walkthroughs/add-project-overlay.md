@@ -7,9 +7,10 @@ diagram_spec:
 source_skills:
   - lazy-js.docblock-writer
   - lazy-js.install
-last_regen: 2026-12-25
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
 surface_sha: e4bf6a808d3b011b664f6f58b79c5a683b31af7d0ed9d5c656c9ee57cc10a0ea
+code_sha: 5ea7695ec11f9fccf38470bde0b6e95f54bead7951c81fb14f658a47cb328a18
 ---
 # Add a project rule on top of the canon
 
@@ -41,11 +42,13 @@ The shipped JavaScript documentation guidelines are the same for every repo, but
 
 4. **Verify the delta shows up.** Read the blocks the agent wrote and look for the rule you added: the verb-first summary line, the error documentation, or whatever you chose. The agent also runs `chk-js all <file> -q` on every file it changed and fixes findings about documentation blocks. Its report has one line per step with an outcome word, so you can see that it read the guidelines and what it wrote.
 
-   Verification gate: the project-specific delta is visible in the generated block, and the agent's check step ends `clean`. If the delta is missing, go to the next step.
+   Verification gate: the project-specific delta is visible in the generated block, and the agent's check step ends `clean` or `<N>-violations-fixed`. If the delta is missing, go to the next step.
 
 5. **Tighten the rule and re-run if the delta is missing or wrong.** The usual causes are a rule that is too vague for the agent to apply, a rule written in the wrong overlay file (documentation rules belong in `documenting_guidelines.md`, not in `coding_guidelines.md`), or a rule that collides with a canon clause without saying it overrides it. Make the sentence more specific, name the clause it replaces, and dispatch the agent again.
 
-6. **Check the whole change.** Run `/lazy-js.check-style` on the files you changed. `lazy-js.code-reviewer` reads every file under `docs/guidelines/js/` and treats each clause your overlay adds as one to check, and it does not report a violation of a canon clause your overlay has overridden. So the same rule you wrote in step 2 now governs both the writing and the review.
+6. **Check the whole change.** Run `/lazy-js.check-style` on the files you changed. It reviews them itself and fixes what it finds, then runs `chk-js` and the related tests. Of your overlays it reads `coding_guidelines.md` and `documenting_guidelines.md`, so your new rule is part of this pass. From `CLAUDE.md` it reads the `## Style` section, not `## Documenting`.
+
+7. **Run the guideline review.** This is a separate pass from `/lazy-js.check-style`. Run `chk-js review <file>` on the files you changed. When it reports the review as pending, have Claude dispatch `lazy-js.code-reviewer` with the manifest it names, then run the `chk-js review --render` command it prints. The reviewer reads all your overlay files under `docs/guidelines/js/` and checks each clause they add. It does not report a violation of a canon clause your overlay has overridden, and it only reports findings, without editing your code.
 
 ## After you're done
 
@@ -53,7 +56,8 @@ The shipped JavaScript documentation guidelines are the same for every repo, but
 - The same approach works for the other topics: `testing_guidelines.md` is read by `lazy-js.test-writer`, `coding_guidelines.md` and `checking_guidelines.md` by the reviewer and the other agents.
 - A rule that every JavaScript project would want belongs in the shipped canon, not in your overlay. Keep the overlay for what is specific to your repo.
 - Overlay rules apply to blocks written from now on. To bring older code in line, dispatch the writer on those files the same way.
-- `/lazy-js.audit` checks that the overlay stubs exist; it does not judge their content.
+- `/lazy-js.audit` checks that all four overlay files exist and that the first non-empty line of each is still its `# Project additions to <topic>` header, so keep that line when you edit.
+- The audit also flags an `<!-- overrides: <heading> -->` marker that does not name exactly one heading of the matching canon file. You can put this marker in an overlay section whose own heading differs from the canon section it changes. When the canon repeats a heading, name the enclosing headings too, as `A > B`. The audit does not judge the rules themselves.
 
 ## How the overlay reaches the documentation block
 

@@ -9,13 +9,14 @@ source_skills:
   - chk
   - lazy-html.check-style
   - lazy-html.check-style.sh
-last_regen: 2026-12-25
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: 599eb5b8505e95796323656d41e5372906cb7117fe7cd79b394785745c7f2267
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: 9af5d3899c9a87442521c01d831bb57cf5db1a6a3edfe4c6070d7527221273a0
+code_sha: 40aaa8806fb15c64c830d50ea2e2f21d7623efb6a2ff1fe5499427c361a13bd9
 ---
 # Install the markup checker and run your first check
 
-You have a project with HTML pages, Jinja templates, template fragments or stylesheets, and you want to know what the markup canon says about them. This walkthrough takes you from a project with nothing installed to a first full report, then brings one file clean. Three things do the work: `/lazy-html.install` sets the project up, `chk-html all -q` reports on everything, and `/lazy-html.check-style` fixes a file with the checker and a judgement review working together.
+You have a project with HTML pages, Jinja templates, template fragments or stylesheets, and you want to know what the markup canon says about them. This walkthrough takes you from a project with nothing installed to a first full report, then brings one file clean. Three things do the work: `/lazy-html.install` sets the project up, `chk-html all -q` reports on everything, and `/lazy-html.check-style` fixes markup with the checker and a judgement review working together.
 
 ## Outcome
 
@@ -68,28 +69,33 @@ Run:
 bash ./cli/chk-html all -q
 ```
 
-With no path, it checks every file in the project that carries one of the plugin's extensions and that git does not ignore. It runs two phases in order: the `hcf` phase (layout, comments, naming, template conventions, CSS rules) and then the `djl` phase (djLint under the canon's rule set). Each finding prints as `<path>:<line>: note: [<check>] <message>`, and each phase ends with a summary line: `Success: no issues found in <N> files` when it is clean, or a count of findings and files when it is not.
+With no path, it checks the files in the project that carry one of the plugin's extensions and that git does not ignore. It always skips dependency folders (`node_modules`), vendored code (`vendor`), virtual environments (`.venv`), the Obsidian settings folder (`.obsidian`) and minified stylesheets (`*.min.css`). It runs two phases in order: the `hcf` phase (layout, comments, naming, template conventions, CSS rules) and then the `djl` phase (djLint under the canon's rule set). Each finding prints as `<path>:<line>: note: [<check>] <message>`, and each phase ends with a summary line: `Success: no issues found in <N> files` when it is clean, or a count of findings and files when it is not.
 
 The project's spec catalog stays out of this report. The `exclude` list that install writes into `[html.hcf]` of `project.toml` is `["specs/**"]`, so neither phase reads the spec catalog in the project root, with its mockups and data samples. A `specs` directory deeper in the tree is still checked, and so is any file you name on the command line. If your table already had its own `exclude` list, install leaves it as it was.
 
 Read the result by the summary lines first and the exit code second:
 
-- The `hcf` phase never changes the exit code because of findings. Its summary line is the signal, so read it even when the run exits 0.
+- On a whole-project run, the `hcf` phase never changes the exit code because of findings. Its summary line is the signal, so read it even when the run exits 0.
 - The `djl` phase exits 1 when findings are left.
-- If a phase cannot start or stops early, `chk all: FAILED at <phase> — not run: <phases>` appears on standard error. The phases it names did not run, so their findings are still unknown. Fix what stopped the run and run it again. A missing pinned djLint is the usual cause; run `/lazy-html.install` again if the message points at it.
+- `chk all: FAILED at hcf — not run: djl` on standard error means `hcf` stopped the run. The `djl` findings are still unknown, so fix what stopped `hcf` and run the command again.
+- `chk all: FAILED at djl` means `djl` ended with a non-zero status, and there is no later phase to name. It appears when `djl` merely has findings, which its summary line counts. It also appears when `djl` could not run; then an error line on standard error says why. If that line says the pinned djLint is not available, run `/lazy-html.install` again.
 
-Both summary lines clean means nothing is left to fix; skip to step 4. A long list on a project that never had a markup check is normal, and it is not a reason to fix everything at once. Pick one file, ideally one you are changing anyway.
+Both summary lines clean means nothing is left to fix; skip to step 4. A long list on a project that never had a markup check is normal. Pick one file to start with, ideally one you are changing anyway.
 
 ### 3. Bring one file clean
 
-Run `/lazy-html.check-style` with the path of that file. With no path, it takes the files changed against `HEAD` plus untracked ones. It prints a ledger of seven steps and reports one outcome per step:
+Run `/lazy-html.check-style` with the path of that file. With no path, it takes the files changed against `HEAD` plus untracked ones.
+
+The path sets what is read and reviewed, but not everything that gets fixed. The pass also runs the mechanical check on the whole project and fixes what it reports, in other files too. On a project with a long list from step 2, expect changes well beyond your file. Commit your own work first, so you can read the pass's changes as a separate diff.
+
+The pass prints a ledger of seven steps and reports one outcome per step:
 
 1. Reads the canon from the plugin and your overlays from `docs/guidelines/html/`. An overlay overrides the canon where they conflict.
 2. Identifies the files to review.
 3. Reads each file for what no checker can prove: whether purpose comments state a purpose, whether names say what an element is rather than how it looks, whether repeated markup should be one macro or one included fragment, whether values used by several rules deserve a custom property, whether waiver reasons hold.
 4. Runs `bash ./cli/chk-html all <file> -q`, then the whole project.
 5. Runs the guideline review. It collects the scope, dispatches the `lazy-html.code-reviewer` agent, and renders the findings it wrote. The agent only reports; it never edits your files.
-6. Fixes what remains, one targeted edit per issue.
+6. Fixes what remains, one targeted edit per issue. This covers the manual read's issues, the mechanical findings from your file and from the rest of the project, and the review's `FAIL` findings.
 7. Re-verifies on the fixed files and then on the whole project. When review findings were fixed, the review runs again on the same files, for as many rounds as the rule of your session or job calls for.
 
 Three things to expect along the way:
@@ -100,7 +106,7 @@ Three things to expect along the way:
 
 If a missing `Domain(...)` or `Contract:` block is the finding, the pass asks the matching writer agent to write it instead of editing it in by hand.
 
-Verification gate: the report ends with `verified-clean` for the step 7 line. Findings in other files of the project are expected at this point; they were in the list from step 2, and this run leaves them alone unless they were in your scope.
+Verification gate: the step 7 line of the report reads `verified-clean`. If it reads `<N>-issues-remain`, the report lists what is left with its file and line. Look through the diff before you commit, including the files you did not name.
 
 ### 4. Confirm the edit hook is watching
 
@@ -110,7 +116,7 @@ The hook runs only the `hcf` phase on the one file. It does not replace the whol
 
 ## After you're done
 
-- Repeat step 3 on the next file from your step 2 list, or run `/lazy-html.check-style` after any batch of markup edits and before you commit. It also runs the whole-project check at the end.
+- Repeat step 3 on the next file from your step 2 list, or run `/lazy-html.check-style` after any batch of markup edits and before you commit. It also runs the whole-project check and fixes what that check reports.
 - Run `bash ./cli/chk-html all -q` on its own whenever you want the fast mechanical picture. Pass a file or a directory to narrow it.
 - Re-run `/lazy-html.install` after every plugin update. It refreshes the mirrored rules, the wrapper and the templates, and leaves your overlays alone.
 - Put project-specific additions to the canon in the overlays under `docs/guidelines/html/`. They are read after the canon and override it on conflict.

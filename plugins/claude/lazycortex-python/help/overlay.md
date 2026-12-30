@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Project-specific guideline files in docs/guidelines/python/ plus [tool.pcf] declarations in pyproject.toml let you extend the project-neutral canon per repo."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -10,8 +10,9 @@ source_skills:
   - lazy-python.comment-guidelines
   - lazy-python.testing-guidelines
   - lazy-python.guidelines-index
-source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
-surface_sha: 6aec6530db94a8553610225b70c95cd56773f0557e4bdd45047f837521f86a6d
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: ccabe883939538ecdb51aa4291000990a9ce5ed687ca36a49d486984df72fa2f
+code_sha: e8577f1c80fbb415bfcdcfdeeaf47ee38d11edd1d59bb20f07e8286a208f7759
 ---
 # Per-repo overlay guidelines
 
@@ -27,7 +28,7 @@ When `/lazy-python.install` runs its Step 5, it scaffolds four stub files under 
 
 **`lazy-python.documenting-guidelines`** is the canon that `documenting_guidelines.md` extends: the fixed class-docstring section order (Summary, Scope, Responsibilities, Guarantees, Subclassing, Notes, Type Parameters, Attributes), plus the hooks the canon leaves for your project to fill — an extra section registered via `[tool.pcf] extra_docstring_sections`, and a private-attribute escape hatch registered via `[tool.pcf] d2_exempt_marker_attrs` (classes that declare a marker attribute) and `[tool.pcf] d2_exempt_attr_names` (private labels allowed in any class's `Attributes` section). The overlay file itself carries the content rules for whatever you register. Several canon rules are worth knowing before you add your own: a Summary or Scope names the kind of answer a class or method gives, never an inventory of its members (a sentence with four or more parallel how/whether/what clauses is the usual sign), so adding one more field or case must not require editing it; Summary and Scope name no methods, no API or protocol wiring, and no narration of how the code works, and a Summary states one caller-visible outcome rather than chaining imperative steps; a dunder Summary says what the caller gets, not that the dunder runs; determinism under fixed inputs and seed, and the ordering of results, belong in `Guarantees`, never in `Notes`; and every enum member is documented, with no exempt placeholder member. The canon ends with a nine-point Pre-Return Self-Check that the docstring writer walks on every docstring it writes or edits, so these rules apply without you restating them in the overlay.
 
-**`lazy-python.comment-guidelines`** is the sibling canon documenting-guidelines was split from for size — purpose comments and guard clauses (a `# guard:` marks an `if` or `case` arm that shields the code below from invalid, missing, or degenerate input or state, whether it exits early or repairs the state; the main path is never a guard, and the review phase judges it by meaning, since no checker enforces the marker), the marker-comment register (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `limit:`, `Decision:`, `guard:`, `waiver:`), `# Contract:` blocks, and `Domain(…):` blocks (each block opens with a `# #` title line, because the wiki plugin's domain routine publishes every block as a document of its own named by that title). It has no dedicated overlay stub. It does govern one checker setting, `[tool.pcf] spec_link_paths`: the canon forbids a comment or docstring from pointing at a spec file by its path (a spec is renamed, split or deleted while the path in the code stays, so state the rule itself), with the `<path>#D-NNN` token of a `Decision:` marker as the one allowed link, and the `spec-link` check enforces that only once you list your spec directories there. The other project-specific pointer it defers to is the domain-groups dictionary path (the one `wiki.domains.dictionary` in `.claude/lazy.settings.json` names, else `docs/guidelines/domain-groups.md`), covered under "How they work together" below, where `Domain(…):` group names come from.
+**`lazy-python.comment-guidelines`** is the sibling canon documenting-guidelines was split from for size — purpose comments and guard clauses (a `# guard:` marks an `if` or `case` arm that shields the code below from invalid, missing, or degenerate input or state, whether it exits early or repairs the state; the main path is never a guard, and the review phase judges it by meaning, since no checker enforces the marker), the marker-comment register (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `limit:`, `Decision:`, `guard:`, `waiver:`), `# Contract:` blocks, and `Domain(…):` blocks (each block opens with a `# #` title line, because the wiki plugin's domain routine publishes every block as a document of its own named by that title). It has no dedicated overlay stub, although a `comment_guidelines.md` overlay you create yourself is read by several agents (see "How they work together"). It does govern one checker setting, `[tool.pcf] spec_link_paths`: the canon forbids a comment or docstring from pointing at a spec file by its path (a spec is renamed, split or deleted while the path in the code stays, so state the rule itself), with the `<path>#D-NNN` token of a `Decision:` marker as the one allowed link, and the `spec-link` check enforces that only once you list your spec directories there. The other project-specific pointer it defers to is the domain-groups dictionary path (the one `wiki.domains.dictionary` in `.claude/lazy.settings.json` names, else `docs/guidelines/domain-groups.md`), covered under "How they work together" below, where `Domain(…):` group names come from.
 
 **`lazy-python.testing-guidelines`** is the canon that `testing_guidelines.md` extends: the `<YourBaseTest>` placeholder every generated test class inherits from, the nine Paranoid-Testing categories every class under test is covered in (happy path, wrong arguments, boundary values, error conditions, state transitions, operator overloading, documented guarantees and contracts, domain mechanics, optimization assumptions), the rule that tests derive their expected values from the documented contract rather than from the implementation, the rule that a stub (a method whose body is a placeholder under a `TODO:` comment) is never tested — the test method stays empty under a `TODO:` comment naming the stub it waits for — and the log-level suppression pattern (`with_log_level(...)`) tests use around expected warnings or errors. Your overlay is the only place that names the real base class (and which base class goes with which category of production class, alongside the `## Testing` section of your `CLAUDE.md`; when the overlay is silent the writer keeps the `<YourBaseTest>` placeholder and says so), any aggregate test file pattern (the one sanctioned exception to one-test-file-per-source-file, living at the root of that module's test directory), the log-suppression helper your project actually ships (or its equivalent when there is none), and the import path of your `gen` test-generator package, if you have one. What to do when a test fails is not an overlay matter: the always-loaded `lazy-python.failing-tests` rule owns it, and the canon points at it.
 
@@ -42,11 +43,26 @@ The overlay lives in four files, one per stub topic:
 - `docs/guidelines/python/testing_guidelines.md` extends `lazy-python.testing-guidelines.md`
 - `docs/guidelines/python/checking_guidelines.md` extends `lazy-python.checking-guidelines.md`
 
-`lazy-python.comment-guidelines` is not in this list — its marker-comment and `Contract:`/`Domain(…):` conventions are plugin-owned canon with no per-project stub of their own, aside from the `[tool.pcf] spec_link_paths` setting (see "Two overlay mechanisms" below) and the domain-groups pointer below.
+`lazy-python.comment-guidelines` is not in this list because no stub is scaffolded for it. You can still create `docs/guidelines/python/comment_guidelines.md` yourself to add project rules for comments and markers. The docstring-writer, the test-writer, and the code-reviewer read it when it exists. Its other project-specific hooks are the `[tool.pcf] spec_link_paths` setting (see "Two overlay mechanisms" below) and the domain-groups pointer below.
 
-`docs/guidelines/` also holds, one level above the overlay folder, a fifth file that is not one of the four stubs: `docs/guidelines/domain-groups.md`, the language-neutral domain-groups dictionary that `Domain(<group>):` knowledge markers draw their group names from (per `lazy-python.comment-guidelines.md`'s Domain Comments section and the `docs/guidelines/domain-groups.md` path it names). `/lazy-python.install` Step 5 does not scaffold it — the dictionary is owned by the wiki plugin's domain tooling and built by `/lazy-wiki.knowledge-sweep` (a skill of the wiki plugin, not of this one) when a repo adopts markers without that tooling. Don't mistake it for a fifth overlay stub; it shares the directory, not the mechanism.
+`docs/guidelines/` also holds, one level above the overlay folder, a fifth file that is not one of the four stubs: `docs/guidelines/domain-groups.md`, the language-neutral domain-groups dictionary that `Domain(<group>):` knowledge markers draw their group names from (per `lazy-python.comment-guidelines.md`'s Domain Comments section and the `docs/guidelines/domain-groups.md` path it names). `/lazy-python.install` Step 5 does not scaffold it — the dictionary is owned by the wiki plugin's domain tooling and `/lazy-wiki.knowledge-sweep` (a skill of the wiki plugin, not of this one) builds it once `wiki.domains` is configured. Don't mistake it for a fifth overlay stub; it shares the directory, not the mechanism.
 
-The practical workflow: fill in the overlay stub for the topic you care about, add any matching `[tool.pcf]` declaration to `pyproject.toml` if the rule is mechanical, then dispatch the relevant writer or reviewer agent (see the agents block article for their full dispatch discipline). The agent picks up your additions immediately — no flag, no re-install, no changes to the prompt. If you later tighten or extend a rule, re-run the agent against the affected files; it re-reads the overlay on every dispatch and its output will reflect the updated spec.
+The practical workflow: fill in the overlay stub for the topic you care about, add any matching `[tool.pcf]` declaration to `pyproject.toml` if the rule is mechanical, then dispatch a writer or reviewer agent that reads that file (the list is under "How the writer and reviewer agents use it" below). The agent picks up your additions immediately — no flag, no re-install, no changes to the prompt. If you later tighten or extend a rule, re-run the agent against the affected files; it re-reads the overlay on every dispatch and its output will reflect the updated spec.
+
+**Section markers.** An overlay section may open with two optional HTML comments. Each stands on its own line, after the section's heading and before its first text:
+
+```markdown
+## Base classes
+<!-- when: writing a test class for a data set -->
+<!-- overrides: Test Class Inheritance -->
+```
+
+They matter for expert jobs, which receive guideline files in pieces, one per section, rather than as whole files.
+
+- `<!-- when: <case> -->` names the case in which the section is needed, in the words of the work. The job's table of contents shows it; a section without one is listed by its heading.
+- `<!-- overrides: <heading> -->` names the canon section yours changes, when your heading differs from the canon's. If the canon repeats that heading, add the enclosing headings, outermost first, joined by ` > ` (for example `Classes > General Rules`).
+
+Without an `overrides` marker, your section joins the canon section with the same heading. A section that finds no match can follow your enclosing section, or else it arrives as a separate piece marked as your project's, so nothing you wrote is lost. A marker that names no heading, or several, also leaves the section on its own.
 
 **Overlay cannot loosen the failing-test policy.** `/lazy-python.install` mirrors the plugin's rules, including `lazy-python.failing-tests`, into `.claude/rules/`. It says that a failing test is judged before it is fixed (code wrong, or test outdated); that a unit test may be strengthened freely (a stricter assertion, a new case) but weakened only on a named ground (a behaviour change you approved, an approved plan that names the change, or a contract or consumer the test checks), the ground being recorded with the edit; that a test marked `DO NOT RELAX` or `INSTANT FAIL` changes only with your explicit yes naming the test; and that no test is taken out of the run (deselecting, ignoring, narrowing collection, new skip or xfail markers) without that yes. It is plugin-owned and refreshed on every install; your `docs/guidelines/python/` files add project conventions around it and do not replace it.
 
@@ -55,7 +71,7 @@ Neither writer agent requires the overlay to be present. When `docs/guidelines/p
 ## When you'd use this
 
 - Your project has a base test class that every test should inherit from, and you want the test-writer agent to use it automatically without being told each time.
-- Your copyright header format differs from the example in `lazy-python.coding-guidelines.md` and you want the correct version in every new file.
+- Your copyright header format differs from the example in `lazy-python.coding-guidelines.md` and you want test files written with it and reviews that hold code to it.
 - You have internal naming conventions (module prefixes, enum naming patterns, import grouping rules) that extend the shared canon rather than replacing it.
 - You want to tighten a rule the canon leaves flexible — for example, mandating a specific maximum function length or disallowing a pattern that is technically allowed by the shared style.
 - Your project needs an extra class-docstring section beyond the built-in set (Summary, Scope, Responsibilities, Guarantees, Subclassing, Notes, Type Parameters, Attributes) — for example, to document the accepted input formats of a parser class or field-level semantics that don't fit `Attributes:`. You declare it once in `[tool.pcf] extra_docstring_sections` and describe its content rules in the overlay; the docstring-writer agent then writes it on every dispatch.
@@ -78,7 +94,17 @@ This follows the same File-sync policy `/lazy-python.install` applies to every a
 
 `allowed_languages` is a checker setting, not an overlay rule about source language. The coding canon still requires English in every source file, and widening the list does not change that requirement or let an overlay file reopen it; the key only decides which scripts the `language` check stops reporting. Widen it only with your explicit decision, for a project that deliberately accepts the canon departure, and prefer a `# waiver: <reason>` on the line for a one-off foreign term.
 
-**How the writer and reviewer agents use it.** Each reads the plugin canon first, then the matching overlay file(s) — docstring-writer reads `documenting_guidelines.md`, test-writer reads `testing_guidelines.md` and `checking_guidelines.md`, the code-reviewer reads every file under `docs/guidelines/python/` plus any Python-scoped `.claude/rules/*.md` and project notes. Overlay rules win on conflict, and a missing overlay file just means the agent falls back to canon alone. The agents block article covers the per-agent dispatch steps, self-checks, and precedence order in full; this block is about what the overlay files themselves declare.
+**How the writer and reviewer agents use it.** Each reads the plugin canon first, then the overlay files of its topics, where they exist under `docs/guidelines/python/`:
+
+| Agent | Overlay files it reads |
+|---|---|
+| docstring-writer | `documenting_guidelines.md`, `comment_guidelines.md` |
+| test-writer | `testing_guidelines.md`, `checking_guidelines.md`, `coding_guidelines.md`, `comment_guidelines.md` |
+| contract-writer, domain-writer | `documenting_guidelines.md` |
+| bug-hunter | `testing_guidelines.md`, `coding_guidelines.md`, `checking_guidelines.md` |
+| code-reviewer | every `.md` file in the folder, plus Python-scoped `.claude/rules/*.md` and project notes |
+
+Overlay rules win on conflict, and a missing overlay file just means the agent falls back to canon alone. The agents block article covers the per-agent dispatch steps, self-checks, and precedence order in full; this block is about what the overlay files themselves declare.
 
 **How the checker uses it.** `chk-py` applies the mechanical rules from `pyproject.toml` plus the configured checker stack, including whatever `[tool.pcf] extra_docstring_sections`, `d2_exempt_marker_attrs`, `d2_exempt_attr_names`, `private_name_allowlist`, `banned_docstring_phrases`, `allowed_languages`, and `spec_link_paths` you've declared. The checkers skip files git ignores, so generated or vendored paths in your `.gitignore` are not checked. The overlay guideline files are prose conventions for writer and reviewer agents, not checker config. If you introduce a project-specific rule that needs mechanical enforcement beyond the docstring-section machinery, add the corresponding setting to `pyproject.toml` directly (the `[tool.ruff]`, `[tool.mypy]`, or `[tool.pylint]` sections that `/lazy-python.install` bootstrapped).
 
@@ -100,9 +126,9 @@ This follows the same File-sync policy `/lazy-python.install` applies to every a
 
 **Declaring the private-attribute escape hatch.** If your project has classes where private fields or `@property` methods should legitimately appear in `Attributes:`, add the marker attribute name(s) to `pyproject.toml` `[tool.pcf] d2_exempt_marker_attrs`. A class is exempt when it declares one of the listed attribute names. To allow specific private labels in every class's `Attributes` section instead, list them in `[tool.pcf] d2_exempt_attr_names`. Document the convention (which marker names exist and what they signal) in `docs/guidelines/python/documenting_guidelines.md`.
 
-**Tightening the copyright header.** In `docs/guidelines/python/coding_guidelines.md`, replace the canonical placeholder header with your project's exact copyright line, license identifier, and any required SPDX header. Every new file that either writer agent touches after this change will use the project-specific form.
+**Tightening the copyright header.** In `docs/guidelines/python/coding_guidelines.md`, replace the canonical placeholder header with your project's exact copyright line, license identifier, and any required SPDX header. The test-writer and the bug-hunter read this file, so test files they write follow your header, and the code-reviewer judges files against it. The docstring-writer edits only docstrings and does not read this file.
 
-**Adding a project-specific naming rule.** Add a named section to the relevant overlay file. The heading structure does not need to match the canon — agents read the whole file and merge the rules — but clear section names (matching the canon's style) make the intent unambiguous and reduce the chance of misinterpretation.
+**Adding a project-specific naming rule.** Add a named section to the relevant overlay file. The heading structure does not need to match the canon, because the agents above read the whole file and merge the rules. A heading that matches the canon's, or an `<!-- overrides: … -->` marker, also lets an expert job deliver your section together with the canon section it changes.
 
 **Adding a rule the checkers can't enforce.** If the convention is judgement-based rather than mechanical (a naming nuance, a structural placement rule, a phrasing convention), it belongs in the overlay prose, not in `pyproject.toml`. The code-reviewer agent picks it up as an overlay-specific clause on its next dispatch — no separate registration step.
 

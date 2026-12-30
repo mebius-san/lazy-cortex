@@ -314,7 +314,7 @@ class BuildRegistry:
     if read_note(note).get(AssetTypeKey.TYPE) != ReleaseKey.ASSET_TYPE:
       raise BuildRegistryRefusedError(f"{rel} is not a release note")
 
-    # guard: a release lives in the product's releases folder, or in its archive once closed
+    # guard: a release lives in the product's releases folder, or in its archive once finished
     container = folder.parent
     if not (container.name == ReleaseKey.FOLDER
             or (container.name == ReleaseKey.ARCHIVE and container.parent.name == ReleaseKey.FOLDER)):
@@ -830,10 +830,10 @@ class BuildRegistry:
     finally:
       self._save(builds)
 
-    # a closed release whose branches are all gone needs no registry any more
+    # a finished release whose branches are all gone needs no registry any more
     values = read_note(self.note)
-    closed = flip_gate.is_true(values, Gate.RELEASED) or flip_gate.is_true(values, Gate.SPEC_CANCELLED)
-    removed = closed and all(record.get(BuildRegistryKey.DELETED) for record in builds)
+    finished = flip_gate.is_true(values, Gate.RELEASED) or flip_gate.is_true(values, Gate.SPEC_CANCELLED)
+    removed = finished and all(record.get(BuildRegistryKey.DELETED) for record in builds)
     if removed:
       try:
         os.remove(self.path)

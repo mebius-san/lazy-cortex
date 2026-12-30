@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Keep one repo-wide map, docs/structure.md, current — rebuild it wholesale, query a slice of it, or let git-watch routines patch it per commit."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram of the structure block: (1) /lazy-wiki.configure structure sets depth_profiles + exclude and registers three git-watch routines (structure-scan for new files, structure-scan-deletes for deleted files, structure-scan-renames for renamed files); (2) each routine collects every path its tick observed into one batch and dispatches lazy-wiki.structure-curator once per tick with kind=curate or kind=rename; (3) the curator judges the whole batch against one reading of the tree, edits docs/structure.md, and commits once for the batch; (4) separately, an operator or agent runs /lazy-wiki.structure rebuild for a wholesale resync (walks git ls-files, classifies by depth_profiles, fans out to Explore subagents on a large tree, writes and commits the whole map), or /lazy-wiki.structure query [<path>] to read back just one slice without loading the whole file. Show rebuild and the curator's incremental path as two ways of reaching the same file, and query as the read-only path that never touches routines."
@@ -9,8 +9,9 @@ source_skills:
   - lazy-wiki.structure
   - lazy-wiki.structure-curator
   - lazy-wiki.configure
-source_sha: cfa3d936d4f8c8dab40b8e4bc1ded7cd7d0b1c06
-surface_sha: 8d0584dfc518f67836b728f836835ff240b48c4735147f1039538657fd5cc67b
+source_sha: d7b529cf9b284a7412ca71f48dfa948f4fe136b4
+surface_sha: 147532488a4986d71fae210ac8aa83011dea3bd5489abac42fd60ae9ae115ee9
+code_sha: 88070f7332a78bfaa7ed05e000a1e6e0924ab955055a3ef843c6fc8f9dcfc85e
 ---
 # Structure
 

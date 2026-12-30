@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +15,9 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -63,18 +65,14 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 import spec_pins  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import upstream_tick  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import FLIP_GATE_NAME, AttachmentKey, Stage, StageKey  # noqa: E402
+from spec_keys import (  # noqa: E402
+    FLIP_GATE_NAME, LEVEL_ROLES, SpecKey, Stage, StageKey,
+)
 
 
 # A backfill primitive's call shape: the repository root, then the dry-run and path-listing switches
 Backfill = Callable[..., dict]
-
-# The repo-relative directory the upstream units live under, as the upstream tick lays it out
-_UPSTREAM_ROOT = "upstream"
 
 # The exit code of a run with a failed repair or a failure of the run as a whole
 _EXIT_FAILED = 2
@@ -88,7 +86,7 @@ _SUBJECT = f"{FLIP_GATE_NAME}: doctor repairs"
 # ----------------------------------------------------------------------------------------
 class Check:
   """
-  Finding classes the doctor reports, one per repair.
+  Finding classes the doctor reports.
 
   Attributes:
     CANCEL_SWEEP: Class of a cancelled asset whose documents are not all cancelled.
@@ -98,9 +96,9 @@ class Check:
     PINNED_TOPICS: Class of a document whose `wiki_pinned_topics` is missing or names the wrong product.
     LEVEL_NOTE: Class of a level note that is missing or lacks part of the level schema.
     CONFLICTED_FLAG: Class of a folder-note whose `spec_conflicted` flag disagrees with its conflict callouts.
-    DANGLING_REQUEST_LINK: Class of an upstream unit frozen on a request link that no longer resolves.
     JOURNAL_FRONTMATTER: Class of a release's report journal whose frontmatter carries no `spec_role`.
     STATE_RECHECK: Class of an asset whose `spec_state` the audit finds contradicting its documents or gates.
+    UNMATERIALIZED_PROPOSAL: Class of an asset whose accepted document still carries an unhandled asset proposal.
   """
 
   # Class of a cancelled asset whose documents are not all cancelled.
@@ -117,12 +115,12 @@ class Check:
   LEVEL_NOTE = "level-note"
   # Class of a folder-note whose `spec_conflicted` flag disagrees with its conflict callouts.
   CONFLICTED_FLAG = "conflicted-flag"
-  # Class of an upstream unit frozen on a request link that no longer resolves.
-  DANGLING_REQUEST_LINK = "dangling-request-link"
   # Class of a release's report journal whose frontmatter carries no `spec_role`.
   JOURNAL_FRONTMATTER = "journal-frontmatter"
   # Class of an asset whose `spec_state` the audit finds contradicting its documents or gates.
   STATE_RECHECK = "state-recheck"
+  # Class of an asset whose accepted document still carries an unhandled asset proposal.
+  UNMATERIALIZED_PROPOSAL = "unmaterialized-proposal"
 
 
 # ----------------------------------------------------------------------------------------
@@ -173,6 +171,9 @@ class _Message:
   JOURNAL_FRONTMATTER = "the report journal carries no `spec_role` and lacks the spec frontmatter a seed gives it"
   # Suffix lead-in of an asset whose state recheck was not dispatched; the dispatch answer follows it.
   RECHECK_NOT_DISPATCHED = "the state recheck was not dispatched"
+  # Suffix of a finding on a level note, whose coordinator takes no recheck.
+  LEVEL_NOT_RECHECKED = ("the level note's coordinator handles it on its next wake; a `# Coordinator commands` line "
+                         "naming the proposal raises that wake")
   # Suffix lead-in of a class whose check failed before it found anything.
   CHECK_FAILED = "the check could not run"
   # Suffix lead-in of a finding whose class failed during repair.
@@ -183,8 +184,6 @@ class _Message:
   SWEEP_FAILED = "the sweep failed"
   # Suffix lead-in of a document the stage change refused.
   STAGE_REFUSED = "the stage change was refused"
-  # Suffix lead-in of an upstream unit the release skipped.
-  RELEASE_SKIPPED = "the release was skipped"
   # Suffix lead-in of a finding whose repair is written but whose batch commit failed.
   COMMIT_FAILED = "the repair is written but its commit failed"
 
@@ -211,9 +210,9 @@ class _Wire:
   PATHS = "paths"
   # The path of one entry of the spec-tree scan, or of one file the doc-type backfill refused.
   PATH = "path"
-  # The kind of one scan or upstream finding.
+  # The kind of one scan finding.
   KIND = "kind"
-  # The detail of one scan or upstream finding.
+  # The detail of one scan finding.
   DETAIL = "detail"
   # What the level-note backfill did with a note.
   OUTCOME = "outcome"
@@ -225,18 +224,6 @@ class _Wire:
   UNCHANGED = "unchanged"
   # The level-note outcome of a note that does not exist yet.
   CREATED = "created"
-  # The upstream scan's list of findings.
-  FINDINGS = "findings"
-  # The upstream source an upstream finding or entry belongs to.
-  REPO_KEY = "repo_key"
-  # The mount of an upstream unit.
-  MOUNT = "mount"
-  # The path of an upstream unit inside its source.
-  UNIT_PATH = "unit_path"
-  # The upstream release's list of units it released.
-  RESET = "reset"
-  # The upstream release's list of units it skipped.
-  SKIPPED = "skipped"
   # The tags of a document.
   TAGS = "tags"
   # The action of a coordinator dispatch answer.
@@ -252,11 +239,12 @@ class SpecDoctor:
 
   Each drift is a finding naming its class, the path it sits at and a message; a run answers with the findings and
   how many of them were repaired. Mechanical drift is repaired deterministically; an asset state that contradicts
-  its documents or gates is the coordinator's judgement, which the doctor only hands to the coordinator.
+  its documents or gates, and an unhandled asset proposal in an approved document, are the coordinator's judgement,
+  which the doctor only hands to the coordinator.
 
   Responsibilities:
     - List every finding without writing anything, unless repair is requested.
-    - When repair is requested, repair each class; the cancel sweep and the upstream release commit on their own,
+    - When repair is requested, repair each class; the cancel sweep commits on its own,
       the other repairs land in one commit under the flip-gate bot identity carrying only the files they wrote,
       and the state recheck, run after that commit, queues a coordinator job per asset and writes nothing itself,
       though the coordinator dispatch it calls may commit the asset's status note.
@@ -321,11 +309,11 @@ class SpecDoctor:
       - One class's failure never stops the classes after it, and marks the run as failed.
 
     Notes:
-      - With repair, the cancel sweep and the upstream release commit per asset and per unit as they go, and the
+      - With repair, the cancel sweep commits per asset as it goes, and the
         remaining file repairs are committed once at the end.
-      - With repair, an asset whose state contradicts its documents or gates gets one coordinator recheck queued
-        after the batch commit; the doctor writes no file for it, but the coordinator dispatch may commit the
-        asset's status note (a ready-state stamp, a retired job's warning line).
+      - With repair, an asset whose state contradicts its documents or gates, or whose approved document carries an
+        unhandled asset proposal, gets one coordinator recheck queued after the batch commit; the doctor writes no
+        file for it, but the coordinator dispatch may commit the asset's status note (a ready-state stamp).
 
     Returns:
       `{"findings": [...], "applied": N, "pending": M}`; each finding is `{"check", "path", "message", "applied"}`.
@@ -350,8 +338,8 @@ class SpecDoctor:
     # A catalog written by an older plugin version can hold data that a rule added later would have prevented: assets
     # cancelled while their documents never followed, stage tags that do not track the stages, documents and status
     # notes missing their type keys or topic pins, a release's report journals landed without the keys every spec
-    # document carries, level notes missing part of the level schema, a conflict flag that disagrees with the
-    # callouts on its note, and upstream units frozen on a request link that no longer resolves.
+    # document carries, level notes missing part of the level schema, and a conflict flag that disagrees with the
+    # callouts on its note.
     # Each such class has exactly one deterministic repair, applied on request. Legacy data that became inconsistent
     # only because an older version lacked a rule is always healed; a guard that protects a new action never blocks
     # the repair of that data, because the repair is not the action the guard was written for.
@@ -363,13 +351,15 @@ class SpecDoctor:
     # data, so no repair is applied and the operator picks the way out.
 
     # Domain(spec.repair):
-    # # A contradicting asset state is judged afresh by its coordinator
-    # An asset whose state contradicts its documents or its gates cannot be corrected mechanically, because the
-    # state is the coordinator's judgement and no rule derives it from the contradiction alone. The repair wakes
-    # that asset's coordinator to judge the state afresh, once per asset however many contradictions it shows, and
-    # never writes the state itself. Each repair names the asset and the contradiction that caused it.
+    # # Drift that needs judgement is handed to the asset's coordinator
+    # Two kinds of drift on an asset cannot be repaired mechanically. A state that contradicts the asset's documents
+    # or gates has to be judged afresh, because the state is the coordinator's judgement and no rule derives it from
+    # the contradiction alone. An accepted document that still carries an unhandled asset proposal waits for an
+    # action that only the coordinator takes. For both, the repair wakes that asset's coordinator, once per asset
+    # however many such findings it shows, and never writes the state or handles the proposal itself. Each finding
+    # names the asset and its cause, and counts as repaired once the wake is queued.
 
-    # the classes that commit on their own run first and last, the batch classes between them
+    # the class that commits on its own runs first, the batch classes after it
     self._run_class(Check.CANCEL_SWEEP, self._run_cancel_sweep)
     self._run_class(Check.STAGE_TAG_MIRROR, self._run_stage_tags)
     self._run_class(Check.DOC_TYPE, lambda: self._run_backfill(
@@ -382,7 +372,6 @@ class SpecDoctor:
         Check.JOURNAL_FRONTMATTER, seed_doc.backfill_journals, _Message.JOURNAL_FRONTMATTER))
     self._run_class(Check.LEVEL_NOTE, self._run_level_notes)
     self._run_class(Check.CONFLICTED_FLAG, self._run_conflicted)
-    self._run_class(Check.DANGLING_REQUEST_LINK, self._run_upstream)
 
     # the batch repairs land together in one commit
     if self.apply:
@@ -500,27 +489,32 @@ class SpecDoctor:
 
   def _run_state_recheck(self) -> None:
     """
-    Report assets whose `spec_state` contradicts their documents or gates and, when repairing, recheck them.
+    Report assets whose state or unhandled proposals need their coordinator and, when repairing, recheck them.
 
     Notes:
       - The doctor never writes `spec_state` itself; the repair is a recheck job queued once per asset.
+      - A finding on a level note stays pending, since a level note takes no recheck.
     """
-    # every state finding, grouped by the status note of its asset
+    # every state and proposal finding, grouped by the status note of its asset
     content_root = spec_paths.spec_content_root(self.repo)
     by_note: dict[Path, list[dict]] = {}
     for entry in spec_check.scan_spec_tree(content_root):
-      # guard: only a state finding is this class's
-      if entry[_Wire.KIND] not in spec_check.STATE_KINDS:
+      kind = entry[_Wire.KIND]
+
+      # guard: a finding no recheck by the coordinator repairs
+      if kind not in spec_check.STATE_KINDS and kind != spec_check.PROPOSAL_UNMATERIALIZED:
         continue
 
       # the asset's status note: the finding's own path, or the note of the document's folder
       path = content_root / entry[_Wire.PATH]
-      note = path if path.stem == path.parent.name else path.parent / f"{path.parent.name}{path.suffix}"
+      asset_dir = doc_paths.home(path)
+      note = asset_dir / f"{asset_dir.name}{path.suffix}"
       # the message names the document when the finding sits on one rather than on the note
-      message = f"{entry[_Wire.KIND]}: {entry[_Wire.DETAIL]}"
+      message = f"{kind}: {entry[_Wire.DETAIL]}"
       if path != note:
         message = f"{message} ({self._to_root_rel(path)})"
-      by_note.setdefault(note, []).append(self._add(Check.STATE_RECHECK, self._to_root_rel(note), message))
+      check = Check.UNMATERIALIZED_PROPOSAL if kind == spec_check.PROPOSAL_UNMATERIALIZED else Check.STATE_RECHECK
+      by_note.setdefault(note, []).append(self._add(check, self._to_root_rel(note), message))
 
     # a dry run ends at the listing
     if not self.apply:
@@ -528,6 +522,13 @@ class SpecDoctor:
 
     # one recheck per asset; its findings are repaired when the job was queued
     for note, findings in by_note.items():
+      # guard: a level note takes no recheck, so its proposals wait for its next wake
+      if ( note.is_file()
+           and spec_frontmatter.parse(spec_paths.read_text(note))[0].get(SpecKey.ROLE) in LEVEL_ROLES ):
+        for finding in findings:
+          finding[_Out.MESSAGE] = f"{finding[_Out.MESSAGE]}; {_Message.LEVEL_NOT_RECHECKED}"
+        continue
+
       # a dispatch that raises fails this asset alone, and the run; the other assets are still rechecked
       try:
         answer = coordinator_dispatch.coordinator_dispatch(note, {}, state_recheck = True)
@@ -622,9 +623,15 @@ class SpecDoctor:
     # document is restamped as cancelled together with its asset, never alone, because a document type whose category
     # is mandatory refuses a lone cancellation; the document is already cancelled, so its recorded mark is kept.
 
-    # an attachment's stage mirrors its owner's, so the owner is the one restamped
-    owner = spec_frontmatter.parse(spec_paths.read_text(doc))[0].get(AttachmentKey.OWNER_DOC, "")
-    target = doc.parent / owner if owner else doc
+    # an attachment's stage mirrors its owner's, so the document at the top of its owners is the one restamped
+    target, passed = doc, { doc }
+    while owner := doc_paths.read_owner(target):
+      target = doc_paths.find_owner(target, owner)
+
+      # guard: owners that name each other have no top, and the stage change refuses such a document
+      if target in passed:
+        break
+      passed.add(target)
 
     # the stage the target already carries is the one it is restamped at
     stage = spec_frontmatter.parse(spec_paths.read_text(target))[0].get(StageKey.STAGE, "")
@@ -739,56 +746,6 @@ class SpecDoctor:
     for rel, ( _note, finding ) in found.items():
       if rel not in remaining:
         self._settle(finding, [ rel ])
-
-  def _find_unit_rel(self, repo_key: str, unit_path: str) -> str:
-    """
-    Locate an upstream unit's folder inside the repository.
-
-    Args:
-      repo_key: The upstream source the unit belongs to.
-      unit_path: The unit's path inside its source.
-
-    Returns:
-      The settings-root-relative posix path of the unit's folder.
-    """
-    # the unit sits under one of its source's mounts; the first mount holding it names it
-    base = self.repo / _UPSTREAM_ROOT / repo_key
-    mounts = sorted(entry for entry in os.listdir(base) if (base / entry / unit_path).is_dir()) \
-        if base.is_dir() else []
-    return ( base / mounts[0] / unit_path if mounts else base / unit_path ).relative_to(self.repo).as_posix()
-
-  def _run_upstream(self) -> None:
-    """
-    Report upstream units frozen on a request that no longer resolves and, when repairing, release them.
-
-    Notes:
-      - The release commits each unit itself; a unit it skips stays pending with the reason.
-    """
-    # every unit frozen on a request that no longer resolves
-    found = { ( entry[_Wire.REPO_KEY], entry[_Wire.UNIT_PATH] ): self._add(
-        Check.DANGLING_REQUEST_LINK, self._find_unit_rel(entry[_Wire.REPO_KEY], entry[_Wire.UNIT_PATH]),
-        entry[_Wire.DETAIL] )
-              for entry in upstream_tick.doctor_scan(self.repo)[_Wire.FINDINGS]
-              if entry[_Wire.KIND] == upstream_tick.DoctorFinding.DANGLING_REQUEST_LINK }
-
-    # guard: nothing dangling, nothing to release
-    if not found:
-      return
-
-    # a dry run ends at the listing
-    if not self.apply:
-      return
-
-    # the release commits each unit itself, and every released unit is repaired
-    done = upstream_tick.doctor_apply(self.repo)
-    for entry in done[_Wire.RESET]:
-      if (finding := found.get(( entry[_Wire.REPO_KEY], entry[_Wire.UNIT_PATH] ))) is not None:
-        finding[_Out.APPLIED] = True
-
-    # a skipped unit stays pending with its reason
-    for entry in done[_Wire.SKIPPED]:
-      if (finding := found.get(( entry[_Wire.REPO_KEY], entry[_Wire.UNIT_PATH] ))) is not None:
-        finding[_Out.MESSAGE] = f"{finding[_Out.MESSAGE]}; {_Message.RELEASE_SKIPPED}: {entry[_Wire.REASON]}"
 
   def _commit_batch(self) -> None:
     """

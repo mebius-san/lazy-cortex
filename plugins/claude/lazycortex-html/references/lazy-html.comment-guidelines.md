@@ -2,10 +2,12 @@
 description: Comment canon for HTML, Jinja templates and CSS — which comment syntax to use, purpose comments, marker comments, waivers, and Contract and Domain knowledge blocks.
 ---
 # Comment Standards
+<!-- when: unsure whether a markup comment rule is enforced by chk-html or judged in review -->
 
 The comment system is the one the project's other languages use, written in the comment syntax of markup. Where a rule names a check in backticks (`block-comment`), the `hcf` phase of `chk-html` enforces it; a rule without one is judged in review.
 
 ## Which comment syntax (`comment-kind`)
+<!-- when: adding a comment to a template, plain page or stylesheet: which syntax and which line -->
 
 | Where | Syntax | Why |
 |---|---|---|
@@ -18,6 +20,7 @@ An HTML comment in a template ships to every visitor, with whatever it says abou
 A comment stands on lines of its own. A comment that shares its line with markup or CSS is not used (`comment-placement`).
 
 ## Purpose comments (`block-comment`)
+<!-- when: starting a chunk of markup or CSS after a blank line, or wording its opening comment -->
 
 - Every logical block starts with a purpose comment. A block is any chunk of markup or CSS that follows a blank line.
 - The comment says what the block is for, in one line when possible. It starts with a lowercase letter; a marker and the text of a knowledge block keep their own capitals.
@@ -44,6 +47,7 @@ A comment stands on lines of its own. A comment that shares its line with markup
 The content of `<script>`, `<pre>` and `<textarea>` is outside this rule.
 
 ## Marker comments (`marker-clause`)
+<!-- when: writing TODO, TMP, DBG, ref, guard, opt, limit or Decision, or editing near a marker -->
 
 A marker is a comment whose text starts with a fixed prefix. The register of the prefix encodes its category: CAPS markers are temporary, Capitalized markers open standalone knowledge blocks, lowercase markers are one-line annotations. A marker already in a file is never removed, reworded or moved without the operator's approval; the review reads the diff for it.
 
@@ -71,6 +75,7 @@ A marker is a comment whose text starts with a fixed prefix. The register of the
 ```
 
 ## Waivers
+<!-- when: writing a waiver comment in markup or CSS, or tempted by djlint:off -->
 
 - A waiver is a `waiver: <reason>` comment on the line directly above the line a finding names. Comment lines between the waiver and that line belong to the same comment run and do not break the reach.
 - The reason says why the markup is right as written. An empty reason grants nothing.
@@ -84,10 +89,12 @@ A marker is a comment whose text starts with a fixed prefix. The register of the
 ```
 
 ## Knowledge blocks
+<!-- when: placing blank lines around a Contract or Domain block in markup or CSS -->
 
 A knowledge block is a standalone comment block that records what the markup alone cannot say. It is separated by a blank line from the markup around it and from any other comment (`marker-clause`); the start of the file and the opening line of the enclosing node count as a separation above. The project's wiki tooling collects these blocks from every language, so their wording is published prose.
 
 ### Format
+<!-- when: looking for a sample of a Domain or Contract block in a template or CSS comment -->
 
 The header line opens the block; the lines below it are its text. Both shapes are valid in each comment syntax:
 
@@ -107,6 +114,7 @@ The header line opens the block; the lines below it are its text. Both shapes ar
 ```
 
 ### `Domain(<group>):`
+<!-- when: recording a product rule about what a screen shows, or picking its domain group -->
 
 - Describes a rule of the product the markup implements: what a screen shows, in which order, under which condition.
 - The group is lowercase with at least two dot-separated segments — the subject area, then the topic, each of lowercase letters, digits and hyphens — and comes from the project's domain-groups dictionary. The shape is checked by `marker-clause`; membership in the dictionary is judged in review. A group is never invented; a block whose group is not in the dictionary yet is written `Domain(unfiled):` and reported until `/lazy-wiki.knowledge-sweep` adds the group and refiles the block.
@@ -114,6 +122,7 @@ The header line opens the block; the lines below it are its text. Both shapes ar
 - The text names no class, id, macro or file: it describes the product, never the markup. Judged in review.
 
 ### `Contract:`
+<!-- when: a script, test, child template or other stylesheet relies on an id, block, macro or property -->
 
 - Records a promise other code builds on and a plausible edit could silently break: an id or data attribute a script or a test selects, a block a child template fills, the arguments a macro accepts, a custom property other stylesheets redefine.
 - `Contract:` stands alone on its line; the promise follows on the next lines.
@@ -135,18 +144,22 @@ The header line opens the block; the lines below it are its text. Both shapes ar
 ```
 
 ### Where a block sits
+<!-- when: choosing the element, macro or CSS rule a Contract or Domain block belongs to -->
 
 - A block sits above the construct it describes: the next element, template block or CSS rule after it. One blank line separates the block from that construct, which then opens with its own purpose comment. The separation is checked by `marker-clause`; whether the next construct is the one described is judged in review.
 - A block inside a `{% macro %}` describes the whole macro.
 
 ## Inline code (`comment-markup`)
+<!-- when: putting a class, id or other code name in backticks inside a markup comment -->
 
 Inline code references in comments and knowledge blocks are wrapped in a single backtick, never the double-backtick pair reStructuredText uses. A run of exactly two backticks in a comment is the wrong flavour, while a full triple-backtick fence is a different construct and is allowed. The rule holds for every comment syntax; visible text and attribute values are content the page shows and are not judged.
 
 ## Spec paths (`spec-link`)
+<!-- when: a markup comment is about to mention a spec file or a decision record -->
 
 A comment never points at a spec file by its path (`docs/specs/<name>-design.md`). A spec is renamed, split or deleted while the path in the markup stays, and the pointer carries the history of a decision into the markup instead of the rule itself: state the rule. A `Decision:` marker's `<path>#D-NNN` token is the one allowed link, because it names a decision record. The check is on only when the `hcf` setting `spec_link_paths`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key spec_link_paths`, names the project's spec directories; `<html-cli>` is the plugin's `bin/lazycortex-html` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_html_locator.py root lazycortex-html` prints.
 
 ## Language (`language`)
+<!-- when: the page or project documents are not in English and a comment is being written -->
 
 Comments are English, whatever language the page shows and whatever language the project's documents use. The generated documentation is translated from the blocks; the source stays English.

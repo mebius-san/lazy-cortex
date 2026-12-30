@@ -20,8 +20,8 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
    - `Step 3 — Review the report`
    - `Step 4 — Commit the manifest`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means the step's logic ran AND an outcome word was produced. A no-op counts only with an explicit outcome (`unchanged`, `nothing-to-commit`).
-3. **Do not reach the Log step until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.**
-4. **The Log step is a structural verifier.** Its output MUST contain one line per task above.
+3. **Do not reach the Report until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.**
+4. **The Report is a structural verifier.** Its output MUST contain one line per task above.
 
 ## Input
 

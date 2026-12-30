@@ -105,6 +105,7 @@ def seed(settings: Path, section: str, key_path: list[str], value: int | float) 
   Raises:
     SeedValueError: If the key path is empty, the section is not an object, an entry on the path is absent or not
       an object, or the file does not parse.
+    RightsWriteError: If a routine's process writes a settings file that grants rights.
   """
 
   # Contract:
@@ -190,6 +191,7 @@ def cmd_seed_value(argv: list[str]) -> int:
 
   Raises:
     SystemExit: If the arguments do not parse.
+    RightsWriteError: If a routine's process writes a settings file that grants rights.
   """
   # the section, the key and the value are required; the file follows the settings-set convention
   # waiver: argparse CLI signature and help strings, not domain keys

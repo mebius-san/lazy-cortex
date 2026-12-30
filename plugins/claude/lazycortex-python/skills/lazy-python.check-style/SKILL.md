@@ -4,7 +4,7 @@ description: "Use when the user asks to review, check, or clean up Python code t
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent
 user-invocable: true
 ---
-# Python check-style — seven-step review
+# Python check-style — six-step review
 
 Deep style + docstring review for modified Python files in the current change set. Invoke after a meaningful edit batch and before committing — the run pairs manual inspection (categories the automated checkers cannot see) with the full `chk-py` + `tst-py` gate, and ends with a re-verify pass. Reads canonical guidelines from `${CLAUDE_PLUGIN_ROOT}/references/` and the project overlay from `${CLAUDE_PROJECT_DIR}/docs/guidelines/python/` on every run — neither is cached across invocations.
 

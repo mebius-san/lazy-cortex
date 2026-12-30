@@ -41,13 +41,16 @@ Required inputs from the caller:
   - `false`: the job receives only the bundle's `protocols`.
   - Non-boolean, `null` included: `dispatch-job` refuses the bundle and queues no job.
 - `dedup_key` (string or non-empty list of strings, optional) — the key or keys the job holds against a second dispatch of the same work. See the same reference, § Dedup key.
+- `parallel` (object `{"paths": [...], "keys": [...]}`, optional) — allows the job to run beside another one and names what it will change: `paths` are paths and masks from the repository root, `keys` are free names of anything besides files. Absent: an ordinary job. It does not affect the launch yet. Values, conflicts and refusals: the same reference, § Parallel mark.
 
 Pre-flight checks:
 1. `expert_name` must be a non-empty string. If absent → abort: "`expert_name` is required."
 2. `payload` must be a dict containing all three standard fields: `kind`, `role`, `request`. If any field is missing → abort with: "payload missing required field(s): <list>. See `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.expert-protocols-contract.md` for the protocol contract."
 3. Every entry of `source` / `context` / `result` must be a `{"path": "<string>"}` object — the same shape a path entry has in `request.json` and `response.json`. A bare string is refused by `dispatch-job`. A caller holding text that no file carries passes it as `source_inline` / `context_inline` instead — those are written at dispatch, into `source/` / `context/`.
 
-Optional payload fields: the `source` / `context` / `result` file-list arrays of `{path, description}` entries, which tell the expert what it will find under the job dir, plus protocol-specific extras. They have the same entry shape as the manifests above and a different meaning: a manifest entry names a file in the repository, which the expert reads in place at its repo-relative path from its working directory; a payload entry names where the expert finds inline content inside the job dir (`source/<file>`, `context/<file>`) or where it writes output (`result/<file>`).
+Optional payload field `guidelines`, a list of repo-relative or absolute paths: the files the expert's work must obey. `dispatch-job` cuts them into pieces in the job dir and embeds the list of the pieces into the expert's prompt; see `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.guidelines-contract.md` § 4.
+
+Other optional payload fields: the `source` / `context` / `result` file-list arrays of `{path, description}` entries, which tell the expert what it will find under the job dir, plus protocol-specific extras. They have the same entry shape as the manifests above and a different meaning: a manifest entry names a file in the repository, which the expert reads in place at its repo-relative path from its working directory; a payload entry names where the expert finds inline content inside the job dir (`source/<file>`, `context/<file>`) or where it writes output (`result/<file>`).
 
 Outcome: `validated` or `aborted`.
 
@@ -73,7 +76,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 If it prints `null` → abort with outcome `aborted-no-experts-entry` and the message "`<expert_name>` is not registered in `lazy.settings.json[experts]`."
 
-Then run the core `dispatch-job` verb with the job bundle on stdin — `expert`, `payload`, `protocols` (a JSON array, `[]` when empty), plus whichever of the io keys `source` / `context` / `source_inline` / `context_inline` / `result` and the `can_commit_in_repo`, `inherit_protocols` and `dedup_key` fields the caller passed:
+Then run the core `dispatch-job` verb with the job bundle on stdin — `expert`, `payload`, `protocols` (a JSON array, `[]` when empty), plus whichever of the io keys `source` / `context` / `source_inline` / `context_inline` / `result` and the `can_commit_in_repo`, `inherit_protocols`, `dedup_key` and `parallel` fields the caller passed:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" dispatch-job <<'EOF'
@@ -82,7 +85,7 @@ EOF
 )
 ```
 
-Capture and parse the JSON output: `{job_id, queue_path}` on a fresh dispatch, `{job_id, status: "already-queued"}` on a dedup hit, `{"error": "…"}` with exit 1 on a bundle parse or dispatch failure.
+Capture and parse the JSON output: `{job_id, queue_path}` on a fresh dispatch, with `warnings` beside them when a guideline file could not be cut into pieces, `{job_id, status: "already-queued"}` on a dedup hit, `{"error": "…"}` with exit 1 on a bundle parse or dispatch failure.
 
 `dispatch-job` writes `<jdir>/config.json` itself — agent ref, aspects, arguments, git_author — and `<jdir>/request.json`: the payload plus the `_inputs` list of the job's protocols and `source` / `context` entries, which the pump checks and delivers at claim. It touches `READY` last. Do not write either file a second time from here: a later write lands after the primitive's own and drops the `_inputs` list, and the pump then refuses the job. Aspects, arguments, and git_author are taken by the primitive from the expert's own `experts` settings entry; the caller passes none of them. Protocols are the dispatching routine's own plus whatever the caller passed, or only the caller's when `inherit_protocols` is `false`.
 
@@ -99,6 +102,8 @@ job_id:     <job_id>
 queue_path: <queue_path>
 ```
 
+Answer with `warnings`: print each line after these two. The job is queued, and the expert reads the named file whole.
+
 ## Failure modes
 
 - **"payload missing required field(s): kind"** (or `role`, `request`) — payload does not conform to the protocol contract → add the missing fields; see `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.expert-protocols-contract.md`.
@@ -107,4 +112,5 @@ queue_path: <queue_path>
 - **"`<expert_name>` is not registered in `lazy.settings.json[experts]`"** — the expert was never added or the name is a typo → register via `/lazy-core.install` expert wizard, or correct the name and re-run.
 - **`{"error": "bundle parse: …"}`** — the stdin bundle is not one JSON object: `protocols` given as something other than a JSON array, an io key as something other than a JSON list / object → write `[]` / `{}` for the empty cases, or a JSON literal like `["plug:proto"]` / `{"source": [{"path": "docs/spec.md"}]}`.
 - **`{"error": "… entries must be {\"path\": \"<string>\"} objects …"}`** — a `source` / `context` / `result` entry is a bare string or an object without a string `path` → write each entry as `{"path": "<repo-relative path>"}`, and each `result` entry as `{"path": "result/<filename>"}`.
+- **`{"error": "… parallel …"}`** — `parallel` is not an object, has a key besides `paths` and `keys`, holds an element that is not a non-empty string, or names an absolute path or one outside the repository → name files by their path from the root, and anything outside the repository in `keys`.
 - **Job fails with `logical` — "declared path … does not exist at claim time"** — a `source` / `context` entry disappeared between dispatch and the pump's claim check with no commit that removed it → re-dispatch with the path the file lives at now, or pass the content as `source_inline` / `context_inline` when no file holds it.

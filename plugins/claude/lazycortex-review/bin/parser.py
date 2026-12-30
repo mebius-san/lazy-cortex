@@ -37,6 +37,7 @@ _TAG_LINE = re.compile(rf"^{re.escape(_TAG_PREFIX)}([A-Za-z0-9._-]+)\s*$")
 # it persistent under the cross-plugin protected-section contract: it survives
 # every pass, including finalize.
 _HISTORY_TAG = Tag.HISTORY
+_LOG_TAG = Tag.LOG
 
 
 # ----------------------------------------------------- code-fence stripping
@@ -123,6 +124,22 @@ def _comment_left_open(line: str, closer: str | None) -> str | None:
     return None
   closer = _COMMENT_CLOSERS[start.group(1)]
   return None if line.find(closer, start.start(1) + _CLOSER_OVERLAP) >= 0 else closer
+
+
+def split_h1_sections(body: str) -> list[tuple[int, int, str]]:
+  """
+  Split a body at its H1 headings.
+
+  Args:
+    body: The document's body.
+
+  Returns:
+    The start and the end of each section, its heading line included, and the heading's title; a `# ` line inside a
+    code fence is content, never a heading.
+  """
+  headings = find_all_h1_headings(body)
+  ends = [ start for start, _end, _title in headings[1:] ] + [ len(body) ]
+  return [ ( start, end, title ) for ( start, _end, title ), end in zip(headings, ends, strict = True) ]
 
 
 def split_fenced(text: str) -> list[Chunk]:
@@ -487,14 +504,47 @@ def is_historian_section(section_content: str) -> bool:
     `True` when the first non-empty line matches the History ownership tag, `False`
     otherwise.
   """
-  for raw in section_content.splitlines():
-    stripped = raw.strip()
+  return _read_first_line(section_content) == _HISTORY_TAG
 
-    # leading blank lines are passed over so the History tag is matched on the first line with content
-    if not stripped:
-      continue
-    return stripped == _HISTORY_TAG
-  return False
+
+def is_log_section(section_content: str) -> bool:
+  """
+  Return `True` when the first non-empty line of `section_content` is the review log's tag.
+
+  Args:
+    section_content: Section body text following the H1 heading line.
+
+  Returns:
+    `True` for the `# Review log` section, recognised by its tag and never by its title; `False` otherwise.
+  """
+  return _read_first_line(section_content) == _LOG_TAG
+
+
+def is_journal_section(section_content: str) -> bool:
+  """
+  Return `True` when a section is one of the two journals the review keeps in a document.
+
+  Args:
+    section_content: Section body text following the H1 heading line.
+
+  Returns:
+    `True` for the `# Review log` and the `# History` section, each recognised by its tag; `False` otherwise.
+  """
+  return is_log_section(section_content) or is_historian_section(section_content)
+
+
+def _read_first_line(section_content: str) -> str:
+  """
+  Read the first line with content of a section, where an ownership tag stands.
+
+  Args:
+    section_content: Section body text following the H1 heading line.
+
+  Returns:
+    The line without surrounding whitespace; empty when the section holds no content.
+  """
+  # blank lines above the tag do not hide it
+  return next(( line.strip() for line in section_content.splitlines() if line.strip() ), "")
 
 
 def _enumerate_sections(body: str) -> list[Section]:
@@ -533,25 +583,6 @@ def _enumerate_sections(body: str) -> list[Section]:
         )
     )
   return sections
-
-
-def find_history(body: str) -> Section | None:
-  """
-  Return the review-owned `# History` H1 section of `body`, identified by its ownership tag.
-
-  Detection is tag-based, not title-based; see `is_historian_section` for the matching
-  rule.
-
-  Args:
-    body: Document body text to search.
-
-  Returns:
-    The review-owned History `Section`, or `None` when no section carries the tag.
-  """
-  return next(
-      (s for s in _enumerate_sections(body) if is_historian_section(s.content)),
-      None,
-  )
 
 
 def parse(text: str) -> Document:

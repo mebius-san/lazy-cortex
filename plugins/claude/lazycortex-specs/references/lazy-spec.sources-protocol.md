@@ -15,11 +15,11 @@ Every external reference a spec doc carries goes through one of three channels. 
 
 How an asset (and each of its authored docs) records which external inputs contributed to it AND which reference documents accompany it. Two `spec_source_*` frontmatter keys are sources of truth; the body's `# Sources` H1 section is a human-readable projection of both.
 
-The pattern is cross-spec — every stage-bearing authored doc at every level (asset-level `design.md`, `use-cases.md`, `ui-design.md`, `test-plan.md`, `bug.md`, `research.md` and its `research-design` sibling, a release's `code-plan.md`, plus product-level and content-root `vision.md`, `use-cases.md`, `design.md`, `ui-design.md`, `tech.md`, and the product root's `architecture.md`) and the asset's status folder-note carry the same attribution shape. The opt-in `code-report.md` / `test-report.md` journals carry neither key — they are execution logs, not sourced deliverables. Today two source kinds contribute — requests (via `lazy-spec.request-apply`) and source-docs (via `lazy-spec.create-asset` at scaffold time + `lazy-spec.refresh-sources` later); the body shape is designed so additional source kinds (external links, RFCs, tickets) can land alongside them without restructuring.
+The pattern is cross-spec — every stage-bearing authored doc at every level (asset-level `design.md`, `use-cases.md`, `ui-design.md`, `test-plan.md`, `bug.md`, `research.md` and its `research-design` sibling, a release's `code-plan.md`, plus product-level and content-root `vision.md`, `use-cases.md`, `design.md`, `ui-design.md`, `tech.md`, and the product root's `architecture.md`) and the asset's status folder-note carry the same attribution shape. The opt-in `code-report.md` / `test-report.md` journals carry neither key — they are execution logs, not sourced deliverables. Today two source kinds contribute — requests (via the `enact-decision` verb) and source-docs (via `lazy-spec.create-asset` at scaffold time + `lazy-spec.refresh-sources` later); the body shape is designed so additional source kinds (external links, RFCs, tickets) can land alongside them without restructuring.
 
 ### Frontmatter — `spec_source_requests`
 
-A list of path-qualified wikilinks pointing at request files under the vault-root `requests/`; an applied request lies in `requests/archive/`. Forward-only — the reverse link (request → asset) lives in the request's terminal status callout body, not as a separate field.
+A list of path-qualified wikilinks pointing at request files of the `lazycortex-pilot` plugin, `pilot/requests/archive/` once applied; a project whose requests were never moved there keeps them under the content-root `requests/archive/`. Forward-only — the reverse link (request → asset) lives in the request's terminal status callout body, not as a separate field.
 
 Lives on:
 - every stage-bearing authored spec doc (the full stage-bearing set of [file-roles](./lazy-spec.file-roles-protocol.md) § Frontmatter fields — `vision`, `system-vision`, `use-cases`, `system-use-cases`, `design`, `system-design`, `system-architecture`, `ui-design`, `system-ui-design`, `code-plan`, `test-plan`, `system-test-plan`, `bug`, `system-tech`, `content-design`, `research-design`, `research-report`) — the per-doc subset of requests that contributed to THIS doc;
@@ -27,7 +27,7 @@ Lives on:
 
 `[]` when the doc / asset was created directly (no request origin).
 
-`lazy-spec.audit` validates the forward link: every wikilink resolves to an existing request file under the vault-root `requests/`, its `archive/` included. Unresolvable wikilinks are a FAIL finding.
+`lazy-spec.audit` validates the forward link: every wikilink resolves to an existing request file, wherever the request lies, its archive included. Unresolvable wikilinks are a FAIL finding.
 
 ### Frontmatter — `spec_source_docs`
 
@@ -68,7 +68,7 @@ Three layers of ownership, each load-bearing:
 
 | Layer | Role |
 |---|---|
-| H1 heading `# Sources` | Section boundary; visible in the doc outline, sibling of `# History` (the lazy-review historian's audit section). The container itself carries no managed inner content — it just hosts the per-kind sub-sections below. |
+| H1 heading `# Sources` | Section boundary; visible in the doc outline, sibling of `# History` (what the reviews turned down or took out). The container itself carries no managed inner content — it just hosts the per-kind sub-sections below. |
 | Owner tag `#protected/spec/sources` on the first content line | Cross-plugin signal honoured by `lazy-review.finalize` — the entire section survives finalize byte-for-byte. Specs is the only writer of the section's contents; foreign plugins must not touch it. |
 | Per-sub-section HTML markers `<!-- auto:spec-<kind>:start --> / :end -->` | Mechanical rewrite boundary scoped to one sub-section. Each automated source kind gets its own marker pair; the writer for that kind owns ONLY the bytes between its pair. Sub-sections without markers (operator-authored kinds, e.g. a hand-curated `## External links`) are preserved untouched and may freely coexist with auto-managed sub-sections under the same `# Sources` container. |
 
@@ -80,7 +80,7 @@ The bullet list between `<!-- auto:spec-requests:start --> / :end -->` is a dete
 - bullet format: `- [[<request-wikilink>|<display>]] — <YYYY-MM-DD>` where the date is the day the wikilink first appeared in the frontmatter;
 - duplicates dedupe on the wikilink (the date stays from the first appearance).
 
-`lazy-spec.request-apply` is the writer. On every attach or spawn enactment:
+The `enact-decision` verb is the writer. On every attach or spawn enactment:
 1. update the doc's frontmatter `spec_source_requests` (append the request wikilink if not already present);
 2. re-project the `## Requests` sub-section from the now-current frontmatter list — rewriting only the bytes between the request-kind markers.
 
@@ -137,7 +137,7 @@ Both shapes coexist freely under one `# Sources` container — the protected tag
 
 | Writer | Owns |
 |---|---|
-| `lazy-spec.request-apply` | frontmatter `spec_source_requests` on the touched docs + the asset's folder-note; the `## Requests` sub-section between its marker pair. |
+| the `enact-decision` verb | frontmatter `spec_source_requests` on the touched docs + the asset's folder-note; the `## Requests` sub-section between its marker pair. |
 | `lazy-spec.create-asset` | frontmatter `spec_source_docs` on every authored doc it scaffolds; the initial `## Docs` sub-section between its marker pair. |
 | `lazy-spec.refresh-sources` (the `refresh-sources` verb) | re-projection of the `## Docs` and `## Requests` sub-sections from the current `spec_source_docs` / `spec_source_requests` frontmatter lists. |
 | Future per-kind writers | their respective frontmatter key + the matching `## <Kind>` sub-section between their own marker pair. |
@@ -158,7 +158,7 @@ A product's code lives in the same repository as the spec catalog, so a spec doc
 - Files only — a folder is named in backticks without a link
 - Never include line-number fragments (`#L42`); file path + symbol name is enough (see global rule "No line numbers in generated registries or docs")
 - The `<path>` is relative to the repository root, not relative to the product's `source.paths`
-- A link always points at the file in the current tree; nothing pins it to a branch, and nothing rewrites it after a branch merges. A spec mirror in another repository (`spec.upstream`) carries the link as written, and there it does not resolve
+- A link always points at the file in the current tree; nothing pins it to a branch, and nothing rewrites it after a branch merges. A spec mirror in another repository (`pilot.upstream`) carries the link as written, and there it does not resolve
 
 **Where source links belong** — the "May contain source links?" column of [file-roles](./lazy-spec.file-roles-protocol.md) § Roles decides it for every role. A link placed outside that column's permission is a role violation, because a document that describes WHAT the system does or the SHAPE of its code must not tie its text to lines of code already written.
 

@@ -1,10 +1,10 @@
 """
-Logic behind the `lazycortex-specs release-scaffold (<product-key> --bump <part> | --refresh <release-note>
+Logic behind the `lazycortex-specs release-scaffold (<product-key> [--bump <part>] | --refresh <release-note>
 [--no-architecture] | --include <release-note> <asset-note>... | --defer <release-note> <asset-note>...)` verb.
 
 The verb creates a product's next release from its delta — the release folder under `releases/`, its status note
 with the delta's wikilinks in `spec_includes` and its version, and the refreshed stats of the `releases` group
-note — and moves the closed releases into the archive. On a rebuild, it pulls the new approvals the owner's
+note — and moves the finished releases into the archive. On a rebuild, it pulls the new approvals the owner's
 architecture covers into an open release's `spec_includes` without dropping anyone already carried; a product with
 no architecture document, or a refresh with `--no-architecture`, holds no approval back, and an asset the release's
 `spec_deferred` list keeps out is never pulled in. When the owner keeps a release plan, the create and refresh forms
@@ -80,11 +80,11 @@ _SPEC_PATH_KEY = "spec_path"
 
 # Refusal and usage messages
 _MSG_EMPTY_DELTA = "the delta is empty: no approved, unreleased asset to carry"
-_MSG_PUBLISHED = "release is published; its members are frozen"
+_MSG_CLOSED = "release is closed; its members are frozen"
 _MSG_CANCELLED = "release is cancelled; it takes no member"
 _MSG_SLOT_TAKEN = "an archive slot is already taken, or two releases would move into the same one"
 _MSG_USAGE = (
-    "usage: release-scaffold <product-key> --bump <part> | --refresh <release-note> [--no-architecture]\n"
+    "usage: release-scaffold <product-key> [--bump <part>] | --refresh <release-note> [--no-architecture]\n"
     "       | --include <release-note> <asset-note>... | --defer <release-note> <asset-note>...\n"
 )
 
@@ -180,13 +180,13 @@ def _apply_archive_moves(moves: list[tuple[Path, Path]]) -> list[Path]:
   """
 
   # Domain(spec.lifecycle):
-  # # Closed releases move to the archive only when the next release is created
-  # Publishing or cancelling a release does not move it: it stays in the releases folder. A closed release goes
+  # # Finished releases move to the archive only when the next release is created
+  # Closing or cancelling a release does not move it: it stays in the releases folder. A finished release goes
   # into the archive only when the next release is created, and that creation moves every other release still
-  # beside the new one into the archive at once. All of them are closed, since no release can be created while
+  # beside the new one into the archive at once. All of them are finished, since no release can be created while
   # one is open. An old release written with a shorter number is renumbered to five digits as it moves,
   # and its own note is renamed to match; everything else in the folder moves unchanged. So the releases folder
-  # holds the open release and, between creations, the last closed one: the current work stays in view and the
+  # holds the open release and, between creations, the last finished one: the current work stays in view and the
   # history stays out of the way. The archive is only a shelf of history, never a release itself.
 
   # the paths the move touched, collected so the caller can commit them
@@ -284,7 +284,7 @@ def _wake_members(repo: Path, notes: list[Path]) -> None:
   """
   # best-effort: the release is already committed, so a failed wake is reported to the error ledger, never raised
   try:
-    coordinator_dispatch.wake_release_members(repo, notes, today = None)
+    coordinator_dispatch.wake_release_members(repo, notes)
   # waiver: the scaffold is already committed — no failure waking a member may change its outcome
   except Exception as error:
     sys.stderr.write(f"release-scaffold: member wake failed after the commit: {error}\n")
@@ -305,43 +305,48 @@ def _create_refusal(reason: str) -> dict:
   return { _STATUS: _STATUS_REFUSED, _REASON: reason }
 
 
-def scaffold_release(repo: Path, key: str, *, bump: str) -> dict:
+def scaffold_release(repo: Path, key: str, *, bump: str | None = None) -> dict:
   """
   Create the next release of a product from its delta.
 
   When the release owner keeps a release plan, the new release takes only the assets the plan gives it.
 
-  Scaffolding the next release also archives the closed ones: every other release folder directly in `releases/`
+  Scaffolding the next release also archives the finished ones: every other release folder directly in `releases/`
   moves into `releases/archive/`, renumbered to five digits with its note renamed to match.
 
   Guarantees:
     - Every file the verb writes lands in its single commit: the new release note, the members repainted as
-      in-release, every container note above a repainted member whose stats region changed, every closed release
+      in-release, every container note above a repainted member whose stats region changed, every finished release
       moved into the archive (its old paths as deletions), the archive's group note when the verb wrote it or its
       stats region changed, and the `releases` group note when the scaffold created it or its stats region changed.
     - A successful run leaves none of the verb's own writes uncommitted.
-    - Refuses with nothing written when the previous version cannot be read or bumped (an unreadable or missing
-      manifest, a version that is not bare SemVer, an unknown bump part), when an archive slot a closed release
-      would move into is already taken, when two closed releases would claim the same slot, or when the archive's
-      group note has to be written and no group-note template resolves: no release folder is created, no member
-      is repainted, no closed release is moved and nothing is committed. The refusal is returned, never raised.
+    - Refuses with nothing written when the release's version cannot be computed (a version file that is missing or
+      cannot be read, a version that is not bare SemVer or would be below the previous one, a missing or unknown
+      bump part where the version follows the release's content, version settings that are refused), when an
+      archive slot a finished release would move into is already taken, when two finished releases would claim the
+      same slot, or when the archive's group note has to be written and no group-note template resolves: no release
+      folder is created, no member is repainted, no finished release is moved and nothing is committed. The refusal
+      is returned, never raised.
 
   Notes:
     - The archive's group note, `releases/archive/archive.md`, an operator-zone group note, is written whenever
       `releases/archive/` exists without it: by the first move, or by a run in which nothing moves.
     - The stats region of the `releases` group note is refreshed to count the new release.
+    - Where the version follows the release's content and the product names version files, the new release note
+      also carries `spec_version_base`, the previous version, when there is one.
 
   Args:
     repo: The settings root whose settings configure the product; the root of its checkout carries the commit and
       the wake reports.
     key: A product key; the release owner is resolved from it.
-    bump: The version part to raise over the previous version: `major`, `minor` or `patch`.
+    bump: The version part to raise over the previous version: `major`, `minor` or `patch`. Needed only where the
+      product's version follows the release's content; otherwise it has no effect.
 
   Returns:
     `{"status": "set", "folder", "folder_note", "version", "included"}` with repo-relative paths and the included
     tokens, or `{"status": "refused", "reason"}` when a release is already open, the delta is empty, no product in
-    the chain owns releases, the previous version cannot be read or bumped, an archive slot is already taken on
-    disk or would be claimed by two closed releases at once (the reason names the slots and nothing has been
+    the chain owns releases, the release's version cannot be computed, an archive slot is already taken on
+    disk or would be claimed by two finished releases at once (the reason names the slots and nothing has been
     written), no group-note template resolves for the archive's note, or the scaffold of the release folder is
     refused.
 
@@ -351,23 +356,25 @@ def scaffold_release(repo: Path, key: str, *, bump: str) -> dict:
     RuntimeError: If a note's own language and its product's yield nothing and the core plugin's CLI cannot be
       resolved, its language verb exits non-zero, or the verb exits zero but answers nothing.
     subprocess.CalledProcessError: If staging or committing the release fails.
-    OSError: If a note cannot be read or written, or a closed release folder cannot be moved into the archive for a
+    OSError: If a note cannot be read or written, or a finished release folder cannot be moved into the archive for a
       filesystem reason other than a taken or doubly claimed slot.
   """
 
   # Contract:
   # Every file the verb writes MUST land in its single commit: the new release note, the members repainted
-  # as in-release, every container note above a repainted member whose stats region changed, every closed
+  # as in-release, every container note above a repainted member whose stats region changed, every finished
   # release moved into the archive (its old paths as deletions), the archive's group note when the verb wrote
   # it or its stats region changed, and the `releases` group note when the scaffold created it or its stats
   # region changed. A successful run therefore leaves none of the verb's own writes uncommitted.
 
   # Contract:
-  # When the previous version cannot be read or bumped, when an archive slot a closed release would move into is
-  # already taken, or two closed releases would claim the same slot, or the archive's group note has to be
-  # written and no group-note template resolves, the verb MUST refuse before it writes anything: no release
-  # folder is created, no member is repainted, no closed release is moved and nothing is committed. The refusal
-  # is returned as a result, never raised, so callers MUST handle it.
+  # When the new release's version cannot be computed (the previous version cannot be read or bumped, the new
+  # one would be below the previous one, or the bump part is missing where the version follows the release's
+  # content), when an archive slot a finished release would move into is already taken, or two finished releases
+  # would claim the same slot, or the archive's group note has to be written and no group-note template resolves,
+  # the verb MUST refuse before it writes anything: no release folder is created, no member is repainted, no
+  # finished release is moved and nothing is committed. The refusal is returned as a result, never raised, so
+  # callers MUST handle it.
 
   # resolve who owns the product's releases, in the registry and catalog-wide guidelines the runtime dispatches from,
   # read once for the release
@@ -394,10 +401,12 @@ def scaffold_release(repo: Path, key: str, *, bump: str) -> dict:
   releases_dir = spec_paths.spec_content_root(repo) / record[_SPEC_PATH_KEY] / ReleaseKey.FOLDER
   slug = read_next_slug(releases_dir)
 
-  # the version the release carries, raised over the previous published one; read before anything is written, so a
-  # manifest that cannot be read or carries no bare version refuses without leaving a half-created release behind
+  # the version the release carries, over the previous one; read before anything is written, so a version file that
+  # cannot be read, or a version that would go down, refuses without leaving a half-created release behind
+  effective = resolve_product.effective_record(repo, owner, products = registry, catalog_guidelines = catalog)
   try:
-    version = release_version.bump(release_version.read_previous_version(repo, record, releases_dir), bump)
+    version = release_version.read_new_version(repo, effective, releases_dir, int(slug), bump)
+    base = release_version.find_base_version(repo, effective, releases_dir)
   except (ValueError, OSError) as error:
     return _create_refusal(f"the release's version cannot be computed: {error}")
 
@@ -437,12 +446,14 @@ def scaffold_release(repo: Path, key: str, *, bump: str) -> dict:
 
   # the release is versioned from the moment it exists, so its version tag already names it in the vault
   release_version.set_release_version(note, version)
+  if base is not None:
+    release_version.write_base_version(note, base)
 
   # the members read in-release from now on, and the containers above them count them so
   recounted = _update_in_release_state([ entry.note for entry in included ], products = registry,
                                        catalog_guidelines = catalog)
 
-  # the closed releases beside the new one move into the archive here; the paths written so far are the release
+  # the finished releases beside the new one move into the archive here; the paths written so far are the release
   # note, the repainted members, the containers recounted above them and every path the move touched
   written = [ note, *( entry.note for entry in included ), *recounted, *_apply_archive_moves(moves) ]
 
@@ -512,7 +523,7 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
     the delta members already listed, the new delta assets held out while the owner's architecture document exists,
     is not waived and is not approved after them, and the delta assets the release's deferred list keeps out, never
     added; a member listed earlier and no longer in the delta stays listed.
-    `{"status": "refused", "reason"}` when the release is published or no product in the note's chain owns releases.
+    `{"status": "refused", "reason"}` when the release is closed or no product in the note's chain owns releases.
 
   Raises:
     OSError: If the release note or an included asset's note cannot be read or written.
@@ -543,9 +554,9 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
   text = release_note.read_text(encoding = _ENCODING)
   fm_values, _end = spec_frontmatter.parse(text)
 
-  # guard: a published release's members are frozen
+  # guard: a closed release's members are frozen
   if flip_gate.is_true(fm_values, Gate.RELEASED):
-    return _create_refusal(_MSG_PUBLISHED)
+    return _create_refusal(_MSG_CLOSED)
 
   # the product the release note sits under, in the registry and catalog-wide guidelines the runtime dispatches
   # from, read once for the release
@@ -588,7 +599,7 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
   return { _ADDED: [ entry.token for entry in added ], _KEPT: kept, _BEHIND: behind, _DEFERRED: deferred }
 
 
-def _find_closed_release_reason(fm_values: dict) -> str | None:
+def _find_finished_release_reason(fm_values: dict) -> str | None:
   """
   Name why a release takes no member, if it does not.
 
@@ -596,11 +607,11 @@ def _find_closed_release_reason(fm_values: dict) -> str | None:
     fm_values: The release note's parsed frontmatter.
 
   Returns:
-    The refusal reason for a published or cancelled release; None for an open one.
+    The refusal reason for a closed or cancelled release; None for an open one.
   """
-  # a published release is frozen, a cancelled one is abandoned
+  # a closed release is frozen, a cancelled one is abandoned
   if flip_gate.is_true(fm_values, Gate.RELEASED):
-    return _MSG_PUBLISHED
+    return _MSG_CLOSED
   if flip_gate.is_true(fm_values, Gate.SPEC_CANCELLED):
     return _MSG_CANCELLED
   return None
@@ -669,7 +680,7 @@ def include_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
       other, in or out of the delta, and leaves the release's deferred list.
     - Everything the call writes lands in one commit; a call that lists nothing new writes nothing and commits
       nothing.
-    - A published or cancelled release, or a named asset that is missing, not a status note, released or cancelled,
+    - A closed or cancelled release, or a named asset that is missing, not a status note, released or cancelled,
       is refused with nothing written.
     - A named asset the open release of another release owner already lists is refused with nothing written, the
       reason naming that release's folder.
@@ -681,7 +692,7 @@ def include_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
 
   Returns:
     `{"added": [links], "kept": [links]}` — the links newly listed and the ones the release already listed;
-    `{"status": "refused", "reason"}` when the release is published or cancelled, or a named note is missing, is not
+    `{"status": "refused", "reason"}` when the release is closed or cancelled, or a named note is missing, is not
     a status note, is released or cancelled, or is already listed by the open release of another owner.
 
   Raises:
@@ -693,7 +704,7 @@ def include_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
   # Contract:
   # Every named open asset MUST end up listed once in the release's includes, of the release's own product or of
   # any other, in or out of the delta, and MUST leave the release's deferred list. Everything the call writes MUST
-  # land in one commit; a call that lists nothing new MUST write nothing and commit nothing. A published or
+  # land in one commit; a call that lists nothing new MUST write nothing and commit nothing. A closed or
   # cancelled release, or a named asset that is missing, not a status note, released or cancelled, MUST be refused
   # with nothing written. So MUST a named asset the open release of another release owner already lists.
 
@@ -701,14 +712,14 @@ def include_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
   # # A defect's bug joins the release that fixes it
   # When the operator chooses to fix a red run's defect in the release through a bug, that bug joins the release,
   # even when it belongs to another product whose code the release fixes, and even before its own description is
-  # approved. The release's publication then closes the bug. A bug once left for a later release and now taken in
+  # approved. The release's closing then closes the bug. A bug once left for a later release and now taken in
   # is no longer left out.
 
   text = release_note.read_text(encoding = _ENCODING)
   fm_values, _end = spec_frontmatter.parse(text)
 
-  # guard: a closed release takes no member
-  if (reason := _find_closed_release_reason(fm_values)) is not None:
+  # guard: a finished release takes no member
+  if (reason := _find_finished_release_reason(fm_values)) is not None:
     return _create_refusal(reason)
 
   # guard: every named asset must be one that can still ship
@@ -755,7 +766,7 @@ def defer_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
   Guarantees:
     - Every named asset ends up listed once in the release's deferred list and does not stay among its includes.
     - The change lands in one commit; a call that changes nothing writes nothing and commits nothing.
-    - A published or cancelled release is refused with nothing written.
+    - A closed or cancelled release is refused with nothing written.
 
   Args:
     repo: The settings root of the catalog; the root of its checkout carries the commit and the wake reports.
@@ -764,7 +775,7 @@ def defer_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
 
   Returns:
     `{"deferred": [links], "dropped": [links]}` — the links the release now leaves out and those of them it
-    stopped listing as members; `{"status": "refused", "reason"}` when the release is published or cancelled.
+    stopped listing as members; `{"status": "refused", "reason"}` when the release is closed or cancelled.
 
   Raises:
     OSError: If the release note cannot be read or written.
@@ -775,7 +786,7 @@ def defer_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
   # Contract:
   # Every named asset MUST end up listed once in the release's deferred list and MUST NOT stay among its includes.
   # The change MUST land in one commit; a call that changes nothing MUST write nothing and commit nothing. A
-  # published or cancelled release MUST be refused with nothing written.
+  # closed or cancelled release MUST be refused with nothing written.
 
   # Domain(spec.lifecycle):
   # # A bug left for later stays out of the release
@@ -786,8 +797,8 @@ def defer_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
   text = release_note.read_text(encoding = _ENCODING)
   fm_values, _end = spec_frontmatter.parse(text)
 
-  # guard: a closed release changes no more
-  if (reason := _find_closed_release_reason(fm_values)) is not None:
+  # guard: a finished release changes no more
+  if (reason := _find_finished_release_reason(fm_values)) is not None:
     return _create_refusal(reason)
 
   # the deferred list grows by the named links, and the includes lose them
@@ -873,7 +884,7 @@ def main(argv: list[str]) -> int:
       action = include_assets if args.include else defer_assets
       result = action(settings_root, release, members)
 
-    # the refresh form names a note; the create form names a product and a bump
+    # the refresh form names a note; the create form names a product
     elif args.refresh:
       note = (settings_root / args.refresh).resolve()
 
@@ -884,8 +895,8 @@ def main(argv: list[str]) -> int:
 
       # the refresh pulls the delta's new members into the open release
       result = refresh_includes(settings_root, note, waived = args.no_architecture)
-    elif args.product and args.bump:
-      result = scaffold_release(settings_root, args.product, bump = args.bump)
+    elif args.product:
+      result = scaffold_release(settings_root, args.product, bump = args.bump or None)
     else:
       sys.stderr.write(_MSG_USAGE)
       return 2

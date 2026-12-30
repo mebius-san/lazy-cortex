@@ -4,7 +4,7 @@ Main CLI for lazy-review (dispatched by the `lazycortex-review` shim).
 Subcommands:
 
 - `status`   — delegate to :mod:`status`.
-- `parse-note` — delegate to :mod:`review_note_ops` (read-only structural report).
+- `parse-note` — delegate to :mod:`parse_note` (read-only structural report).
 - `set-key`  — delegate to :mod:`review_note_ops` (write one reserved frontmatter key).
 - `mark-job` — delegate to :mod:`job_markers` (write one runtime job marker; the only door
                into the sidecar the coordinator and the watch worker share).
@@ -51,6 +51,12 @@ Subcommands:
 - `strip-discussion` — remove a report's discussion block from the document body in place, every other byte
                  untouched, no commit, printing `{"stripped": bool}` — run when a report's review closes on a
                  path that takes the block off; a document with no block is not an error.
+- `sort-journal` — delegate to :mod:`review_journal` (sort an old journal of the document by the lines the
+  caller names as refusals and removals; no commit).
+- `migrate-review-log` — delegate to :mod:`review_log_migrate` (the migration step's verb: the old history of
+  every document under review becomes its review log; no commit).
+- `migrate-part-watch` — delegate to :mod:`review_part_watch_migrate` (the migration step's verb: the coordinator's
+  watch notices the parts of split documents; no commit).
 - `repair-structure` — delegate to :mod:`structure_repair` (repair an unclosed fence or frontmatter
                  delimiter and strip lone edit-annotation opening marks (the mark characters only, outside
                  sections another plugin owns) in place when no guess is needed, no commit; `--check` only reports).
@@ -109,6 +115,21 @@ import atomic_io as _atomic_io  # noqa: E402  # pylint: disable=import-error,wro
 import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_journal as _journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_language as _language  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_log_migrate as _log_migrate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_part_watch_migrate as _part_watch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import review_locator as _review_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -134,6 +155,12 @@ _CLEAR_MULTI_TICKS_HELP = "clear the ticks of every question ticked more than on
 _STRIP_DISCUSSION_VERB = "strip-discussion"
 _STRIP_DISCUSSION_HELP = "remove a report's discussion block from the doc body"
 _ARG_FILE = "file"
+_SORT_JOURNAL_VERB = "sort-journal"
+_SORT_JOURNAL_HELP = "keep the refusals and removals of an old journal and settle the rest"
+_MIGRATE_LOG_VERB = "migrate-review-log"
+_MIGRATE_LOG_HELP = "turn the old history of documents under review into their review log"
+_MIGRATE_WATCH_VERB = "migrate-part-watch"
+_MIGRATE_WATCH_HELP = "make the coordinator's watch notice the parts of split documents"
 _ARG_CHECK = "--check"
 _ARG_REPO = "--repo"
 # The parsed-namespace attribute `--repo` lands in
@@ -175,18 +202,18 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_parse_note(args: argparse.Namespace) -> int:
   """
-  Delegate the `parse-note` subcommand to the review_note_ops module.
+  Delegate the `parse-note` subcommand to the parse_note module.
 
   Args:
     args: Parsed namespace with `file` and `repo` attributes.
 
   Returns:
-    Exit code from the review_note_ops module.
+    Exit code from the parse_note module.
   """
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
-  return note_ops.main([ args.file, "--repo", args.repo ])
+  import parse_note  # type: ignore  # pylint: disable=import-error
+  return parse_note.main([ args.file, "--repo", args.repo ])
 
 
 def cmd_set_key(args: argparse.Namespace) -> int:
@@ -391,7 +418,8 @@ def cmd_commit_doc(args: argparse.Namespace) -> int:
   Delegate the `commit-doc` subcommand to the commit_doc module.
 
   Args:
-    args: Parsed namespace with `file`, `subject`, `repo`, `also`, and `history` attributes.
+    args: Parsed namespace with `file`, `subject`, `repo`, `also`, `history`, `removed`, and `nothing_removed`
+      attributes.
 
   Returns:
     Exit code from the commit_doc module.
@@ -403,8 +431,12 @@ def cmd_commit_doc(args: argparse.Namespace) -> int:
   # each landed attachment is replayed as its own flag — the verb reads `--also` repeatably
   extra = [ token for path in (args.also or ()) for token in ("--also", path) ]
 
-  # each History line is replayed as its own flag, in the order given
+  # each log line and each removal is replayed as its own flag, in the order given
   lines = [ token for line in (args.history or ()) for token in ("--history", line) ]
+  lines += [ token for text in (args.removed or ()) for token in ("--removed", text) ]
+  if args.nothing_removed:
+    # waiver: argparse CLI signature forwarded verbatim to the commit_doc module
+    lines.append("--nothing-removed")
   return commit_doc.main([ args.file, "--subject", args.subject, "--repo", args.repo, *extra, *lines ])
 
 
@@ -413,7 +445,7 @@ def cmd_start(args: argparse.Namespace) -> int:
   Delegate the `start` subcommand to the start module.
 
   Args:
-    args: Parsed namespace with `file` and optional `expert` / `no_commit` attributes.
+    args: Parsed namespace with `file` and optional `expert` / `no_commit` / `size_checked` attributes.
 
   Returns:
     Exit code from the start module.
@@ -431,6 +463,11 @@ def cmd_start(args: argparse.Namespace) -> int:
   if args.no_commit:
     # waiver: argparse CLI signature forwarded verbatim to the start module
     forward.append("--no-commit")
+
+  # a caller that has already settled the document's size takes the review as it stands
+  if args.size_checked:
+    # waiver: argparse CLI signature forwarded verbatim to the start module
+    forward.append("--size-checked")
   return start.main(forward)
 
 
@@ -439,7 +476,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
   Delegate the `submit` subcommand to the submit module.
 
   Args:
-    args: Parsed namespace with `file` and optional `expert` attributes.
+    args: Parsed namespace with `file` and optional `expert` / `size_checked` attributes.
 
   Returns:
     Exit code from the submit module.
@@ -452,6 +489,11 @@ def cmd_submit(args: argparse.Namespace) -> int:
   forward: list[str] = [ args.file ]
   if args.expert:
     forward.extend([ "--expert", args.expert ])
+
+  # a caller that has already settled the document's size takes the review as it stands
+  if args.size_checked:
+    # waiver: argparse CLI signature forwarded verbatim to the submit module
+    forward.append("--size-checked")
   return submit.main(forward)
 
 
@@ -749,13 +791,7 @@ def cmd_fold_markup(args: argparse.Namespace) -> int:
 
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import body as _body  # type: ignore  # pylint: disable=import-error
-  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
-  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
   import finalize  # type: ignore  # pylint: disable=import-error
-  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
-  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import frontmatter as _fm  # type: ignore  # pylint: disable=import-error
 
   # resolve the file against --repo; an absolute file argument wins over the repo root
   file_path = (Path(args.repo).resolve() / args.file).resolve()
@@ -765,23 +801,21 @@ def cmd_fold_markup(args: argparse.Namespace) -> int:
     sys.stderr.write(f"file not found: {file_path}\n")
     return 1
 
-  # split the document once — the frontmatter half is written back byte-for-byte
-  lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
-  _meta, body = _fm.parse(lf_text)
-  fm_text = lf_text[: len(lf_text) - len(body)]
-
-  # fold the body per the document's pinned style; an unknown style leaves the file untouched
+  # guard: an unknown pinned style leaves every file untouched
+  paths = [ file_path, *_parts.list_parts(file_path) ]
   try:
-    folded = _body.fold_edit_markers(body, style = finalize.read_document_edit_marker_style(file_path))
+    style = finalize.read_document_edit_marker_style(file_path)
+    texts = { path: _atomic_io.read_text(path) for path in paths }
+    folded = { path: finalize.fold_text(text, style = style) for path, text in texts.items() }
   except ValueError as error:
     sys.stderr.write(f"{error}\n")
     return 2
 
-  # write only when the fold changed something, so a repeat call is a no-op on disk
-  changed = folded != body
-  if changed:
-    _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(fm_text + folded, ending))
-  print(json.dumps({ "changed": changed }))
+  # only a file the fold changed is written; the parts of a split document are its text too
+  changed = [ path for path in paths if folded[path] != texts[path] ]
+  for path in changed:
+    _atomic_io.write_text_atomic(path, folded[path])
+  print(json.dumps({ "changed": bool(changed) }))
   return 0
 
 
@@ -874,21 +908,27 @@ def cmd_clear_multi_ticks(args: argparse.Namespace) -> int:
     sys.stderr.write(f"file not found: {file_path}\n")
     return 1
 
-  # the questions are counted and cleared on the LF view of the document, its line ending kept for the write back
-  lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
-  report = note_ops.build_report(lf_text)
-  # waiver: 'multi_ticked_questions'/'both_ticked_candidates' are parse-note's own wire-shape keys (review_note_ops
-  # docstring)
-  cleared = len(report["multi_ticked_questions"]) + len(report["both_ticked_candidates"])
+  # a box ticked in a part of a split document is the document's too
+  cleared = 0
+  for path in ( file_path, *_parts.list_parts(file_path) ):
+    lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(path))
+    report = note_ops.build_report(lf_text)
 
-  # write only when a question or a candidate was cleared, so a repeat call is a no-op on disk
-  if cleared:
-    lang = note_ops.resolve_language(file_path)
+    # what the operator ticked more than once in this file
+    # waiver: 'multi_ticked_questions'/'both_ticked_candidates' are parse-note's own wire-shape keys (review_note_ops
+    # docstring)
+    found = len(report["multi_ticked_questions"]) + len(report["both_ticked_candidates"])
+
+    # a file with nothing to clear stays as it is
+    if not found:
+      continue
+    cleared += found
+    lang = _language.resolve_language(file_path)
     updated = note_ops.clear_multi_ticked_questions(
         lf_text, Lockit.text(LockitKey.QUESTION_MULTI_TICKED, lang))
     updated = note_ops.clear_both_ticked_candidates(
         updated, Lockit.text(LockitKey.CANDIDATE_BOTH_TICKED, lang))
-    _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(updated, ending))
+    _atomic_io.write_text_atomic(path, _atomic_io.restore_ending(updated, ending))
   print(json.dumps({ "cleared": cleared }))
   return 0
 
@@ -943,17 +983,24 @@ def cmd_strip_command(args: argparse.Namespace) -> int:
     sys.stderr.write(f"file not found: {file_path}\n")
     return 1
 
-  # the command comes off the LF view of the document, its line ending kept for the write back
+  # a command left in a part of a split document is the document's too
+  stripped_parts = {}
+  for part in _parts.list_parts(file_path):
+    part_text, part_ending = _atomic_io.to_lf(_atomic_io.read_text(part))
+    if (updated := note_ops.strip_open_command(part_text)) != part_text:
+      stripped_parts[part] = _atomic_io.restore_ending(updated, part_ending)
+
+  # the command's round is closed on the document, whichever file held the command
   lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
   stripped = note_ops.strip_open_command(lf_text)
-
-  # a finished command closes the main round it ran in, in the same write
-  changed = stripped != lf_text
+  changed = stripped != lf_text or bool(stripped_parts)
   closed = continuation.close_command_round(Path(args.repo).resolve(), file_path, stripped) if changed else None
 
-  # write only when a callout came off, so a repeat call is a no-op on disk
-  if changed:
+  # the files are written only when a callout was removed
+  if (closed or stripped) != lf_text:
     _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(closed or stripped, ending))
+  for part, updated in stripped_parts.items():
+    _atomic_io.write_text_atomic(part, updated)
   print(json.dumps({ "changed": changed, "round_closed": closed is not None }))
   return 0
 
@@ -1168,6 +1215,52 @@ def cmd_core_cli(_args: argparse.Namespace) -> int:
   return 0
 
 
+def cmd_sort_journal(args: argparse.Namespace) -> int:
+  """
+  Delegate the `sort-journal` subcommand to the review_journal module.
+
+  Args:
+    args: Parsed namespace with `file`, `repo`, `keep` and `keep_none` attributes.
+
+  Returns:
+    Exit code from the review_journal module.
+  """
+  kept = [ word for number in args.keep or () for word in ( "--keep", str(number) ) ]
+  # waiver: argparse CLI signature forwarded verbatim to the review_journal module
+  return _journal.main([ args.file, "--repo", args.repo, *kept, *([ "--keep-none" ] if args.keep_none else []) ])
+
+
+def cmd_migrate_review_log(args: argparse.Namespace) -> int:
+  """
+  Delegate the `migrate-review-log` subcommand to the review_log_migrate module.
+
+  Args:
+    args: Parsed namespace with `check`, `dry_run`, `catalog` and `cwd` attributes.
+
+  Returns:
+    Exit code from the review_log_migrate module.
+  """
+  # waiver: argparse CLI signature forwarded verbatim to the review_log_migrate module
+  flags = [ *([ "--check" ] if args.check else []), *([ "--dry-run" ] if args.dry_run else []),
+            *([ "--catalog" ] if args.catalog else []) ]
+  return _log_migrate.main([ *flags, *([ "--cwd", args.cwd ] if args.cwd else []) ])
+
+
+def cmd_migrate_part_watch(args: argparse.Namespace) -> int:
+  """
+  Delegate the `migrate-part-watch` subcommand to the review_part_watch_migrate module.
+
+  Args:
+    args: Parsed namespace with `check`, `dry_run` and `cwd` attributes.
+
+  Returns:
+    Exit code from the review_part_watch_migrate module.
+  """
+  # waiver: argparse CLI signature forwarded verbatim to the review_part_watch_migrate module
+  flags = [ *([ "--check" ] if args.check else []), *([ "--dry-run" ] if args.dry_run else []) ]
+  return _part_watch.main([ *flags, *([ "--cwd", args.cwd ] if args.cwd else []) ])
+
+
 def build_parser() -> argparse.ArgumentParser:
   """
   Build and return the top-level argument parser for the lazy-review CLI.
@@ -1274,6 +1367,11 @@ def build_parser() -> argparse.ArgumentParser:
   # repeatable: one `--history <line>` per journal line the verb lands under today's day group
   # waiver: argparse CLI signature, not a domain key
   p_commit_doc.add_argument("--history", action = "append", default = None)
+  # what the wake turned down or took out, one flag per item, or the word that it removed nothing
+  # waiver: argparse CLI signature, not a domain key
+  p_commit_doc.add_argument("--removed", action = "append", default = None)
+  # waiver: argparse CLI signature, not a domain key
+  p_commit_doc.add_argument("--nothing-removed", action = "store_true")
   p_commit_doc.set_defaults(func = cmd_commit_doc)
 
   # `coordinator-dispatch` — the git-watch routine's entrypoint for one tick's changed documents
@@ -1296,7 +1394,11 @@ def build_parser() -> argparse.ArgumentParser:
   p_start.add_argument("--no-commit", action = "store_true",
                        # waiver: one-off human-facing message -- argparse help text
                        help = "apply the bootstrap but leave the commit to the caller")
-  p_start.set_defaults(func = cmd_start, no_commit = False)
+  # waiver: argparse CLI signature, not a domain key
+  p_start.add_argument("--size-checked", action = "store_true",
+                   # waiver: one-off human-facing message -- argparse help text
+                   help = "open the review without asking the spec catalog whether to split the document first")
+  p_start.set_defaults(func = cmd_start, no_commit = False, size_checked = False)
 
   # `submit` — opt a document in with the opening writer round skipped
   p_submit = sub.add_parser(
@@ -1306,7 +1408,11 @@ def build_parser() -> argparse.ArgumentParser:
   p_submit.add_argument("file")
   # waiver: argparse CLI signature, not a domain key
   p_submit.add_argument("--expert", default = None)
-  p_submit.set_defaults(func = cmd_submit)
+  # waiver: argparse CLI signature, not a domain key
+  p_submit.add_argument("--size-checked", action = "store_true",
+                   # waiver: one-off human-facing message -- argparse help text
+                   help = "open the review without asking the spec catalog whether to split the document first")
+  p_submit.set_defaults(func = cmd_submit, size_checked = False)
 
   # `stop` — opt a document out mid-cycle
   # waiver: argparse CLI signature, not a domain key
@@ -1412,6 +1518,36 @@ def build_parser() -> argparse.ArgumentParser:
   p_strip_discussion.add_argument(_ARG_FILE)
   p_strip_discussion.add_argument(_ARG_REPO, default = None)
   p_strip_discussion.set_defaults(func = cmd_strip_discussion)
+
+  # `sort-journal` — sort an old journal in place by the lines the caller names, no commit
+  p_sort = sub.add_parser(_SORT_JOURNAL_VERB, help = _SORT_JOURNAL_HELP)
+  p_sort.add_argument(_ARG_FILE)
+  p_sort.add_argument(_ARG_REPO, default = None)
+  # waiver: argparse CLI signature, not a domain key
+  p_sort.add_argument("--keep", action = "append", type = int, default = None)
+  # waiver: argparse CLI signature, not a domain key
+  p_sort.add_argument("--keep-none", action = _STORE_TRUE)
+  p_sort.set_defaults(func = cmd_sort_journal)
+
+  # `migrate-review-log` — the migration step's verb, no commit
+  p_migrate = sub.add_parser(_MIGRATE_LOG_VERB, help = _MIGRATE_LOG_HELP)
+  p_migrate.add_argument(_ARG_CHECK, action = _STORE_TRUE)
+  # waiver: argparse CLI signature, not a domain key
+  p_migrate.add_argument("--dry-run", action = _STORE_TRUE)
+  # waiver: argparse CLI signature, not a domain key
+  p_migrate.add_argument("--catalog", action = _STORE_TRUE)
+  # waiver: argparse CLI signature, not a domain key
+  p_migrate.add_argument("--cwd", default = None)
+  p_migrate.set_defaults(func = cmd_migrate_review_log)
+
+  # `migrate-part-watch` — the migration step's verb, no commit
+  p_watch = sub.add_parser(_MIGRATE_WATCH_VERB, help = _MIGRATE_WATCH_HELP)
+  p_watch.add_argument(_ARG_CHECK, action = _STORE_TRUE)
+  # waiver: argparse CLI signature, not a domain key
+  p_watch.add_argument("--dry-run", action = _STORE_TRUE)
+  # waiver: argparse CLI signature, not a domain key
+  p_watch.add_argument("--cwd", default = None)
+  p_watch.set_defaults(func = cmd_migrate_part_watch)
 
   # `repair-structure` — the guess-free mechanical repair, written in place with no commit
   p_repair = sub.add_parser(_REPAIR_VERB, help = _REPAIR_HELP)

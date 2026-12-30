@@ -1,16 +1,17 @@
 ---
 chapter_type: walkthrough
 summary: "Dispatch lazy-python.test-writer against a new class and get a test file that covers all nine Paranoid-Testing categories, verified by tst-py."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How test-writer walks a class"
-  request: "Sequence diagram showing: user invokes lazy-python.test-writer for a target class; agent reads plugin canon (testing-guidelines + checking-guidelines) then project overlay (testing_guidelines.md, checking_guidelines.md, CLAUDE.md ## Testing section); agent identifies test targets (init paths, public methods, properties, documented guarantees, exceptions, operator overloads, Contract: blocks, Domain(...): blocks, opt: clauses); agent writes test file covering all 9 Paranoid-Testing categories; agent runs chk-py per file then chk-py all then tst-py on the module. Show the guideline read order (canon first, overlay second, CLAUDE.md ## Testing third) and the three-step toolchain verification."
+  request: "Sequence diagram showing: user invokes lazy-python.test-writer for a target class; agent reads plugin canon (testing-guidelines, checking-guidelines, coding-guidelines, comment-guidelines) then project overlay (testing_guidelines.md, checking_guidelines.md, coding_guidelines.md, comment_guidelines.md) then CLAUDE.md ## Testing section; agent identifies test targets (init paths, public methods, properties, documented guarantees, exceptions, operator overloads, Contract: blocks, Domain(...): blocks, opt: clauses); agent writes test file covering all 9 Paranoid-Testing categories; agent runs chk-py per file then chk-py all then tst-py on the module. Show the guideline read order (canon first, overlay second, CLAUDE.md ## Testing third) and the three-step toolchain verification."
 source_skills:
   - lazy-python.test-writer
   - lazy-python.testing-guidelines
   - tst
-source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
-surface_sha: 29ab8429b252d67e8935f13e0409a5acc591326f8d8699e5e8ffbdb2e38085ba
+source_sha: d0aad815c4a48db1596691caaf9e2439b8f7535f
+surface_sha: 3ab94b7f52608a102de9566aae6999cad1d3f51deb26234518bf6cced281ba52
+code_sha: 84a605fd7fa2dd7da50660c70498adc0a6e5c97880573adc3bd5b7ee99821fdf
 ---
 # Generate tests that cover all nine Paranoid-Testing categories for a new class
 
@@ -22,15 +23,15 @@ This walkthrough takes you from a freshly written class to a verified test file 
 
 After completing this walkthrough you have:
 
-- A test file at the mirrored path (e.g. `src/mymodule/widget.py` → `tests/mymodule/widget.py`) that covers all nine Paranoid-Testing categories.
+- A test file at the mirrored path (e.g. `src/mymodule/widget.py` → `tests/mymodule/test_widget.py`) that covers all nine Paranoid-Testing categories.
 - The file passing `chk-py all -q` (style + type clean) and `tst-py <module> -q`. If a test correctly reflects the documented behavior but the implementation does not satisfy it, that test stays red on purpose, carries no `skip` / `skipif` / `xfail` marker, and the agent's report ends with `Status: blocked` instead of `Status: done`.
 
 ## What you need
 
 - `lazycortex-python` installed in your repo (`/lazy-python.install` completed). This deploys `chk-py` and `tst-py` into `cli/` — the tracked copies carry no executable bit on purpose, since a mode-blind git client (obsidian-git on Android, some Windows checkouts) can strip it silently on pull, so run them through the interpreter: `bash ./cli/chk-py` and `bash ./cli/tst-py` from the repo root. Install's Step 2b additionally deploys `~/.local/bin/chk-py` and `~/.local/bin/tst-py`, next to the `cfg-py` and `prf-py` wrappers it puts there too — these are the only files this plugin ever marks executable, since they live outside any git-tracked tree and no mode-blind sync can touch their mode bit. Each one walks up from your current directory to the nearest `cli/chk-py` / `cli/tst-py` and runs it through `bash`, so once `~/.local/bin` is on your `$PATH`, the bare `chk-py` / `tst-py` commands used throughout this walkthrough work from anywhere under the repo.
 - A Python class whose public API has docstrings, and — where applicable — knowledge markers in its method bodies. The agent derives every testable claim from docstrings (Summary, Guarantees, Args, Returns, Raises) and from `Contract:` blocks, `Domain(…):` blocks, and `opt:` clauses wherever they appear. A class without docstrings produces shallow tests; a class with a cache or a documented formula but no marker on it simply skips the categories those markers drive — that's not a failure, just nothing to anchor to. If the class has no docstrings yet, dispatch `lazy-python.docstring-writer` first.
-- Your source tree following the standard mirrored layout (`src/<module>/<file>.py` → `tests/<module>/<file>.py`). The agent uses this convention to place the generated test file. If your project uses a different layout, declare it in `docs/guidelines/python/testing_guidelines.md`.
-- `docs/guidelines/python/testing_guidelines.md` present (created by `/lazy-python.install` Step 5). If it does not exist, re-run `/lazy-python.install` — Step 5 is idempotent and creates the stub without touching other installation artifacts. Overlays written by an older plugin version live directly under `docs/guidelines/`; the agent no longer reads them there. Run `/lazy-core.setup`, which applies the plugin's `001-python-overlay-folder` migration step and moves each old overlay into `docs/guidelines/python/`. If both the old and the new file exist, the step keeps both and names the pair so you can decide which to keep.
+- Your source tree following the standard mirrored layout (`src/<module>/<file>.py` → `tests/<module>/test_<file>.py`). The agent mirrors the source tree to place the generated test file. Keep the `test_` prefix: pytest's default file pattern, which install leaves unchanged, does not collect `widget.py` when `tst-py` runs a directory. If your project uses a different layout, declare it in `docs/guidelines/python/testing_guidelines.md`.
+- `docs/guidelines/python/testing_guidelines.md` present (created by `/lazy-python.install` Step 5). If it does not exist, re-run `/lazy-python.install` — Step 5 is idempotent and creates the stub without touching other installation artifacts. Overlays written by an older plugin version live directly under `docs/guidelines/`; the agent no longer reads them there. Run `/lazy-core.setup`, which applies the plugin's `002-adopt-python-overlays` migration step and settles each topic. An old overlay moves into `docs/guidelines/python/` when the new path is free, and replaces the file there when that file is only the install stub. An old overlay that is itself only the stub is removed. Both files stay only when both carry real content; `/lazy-python.audit` keeps reporting that pair until you merge it into the new file and delete the old one.
 - If your project bootstraps secrets or provider credentials from its own shell script before tests can run, make sure `/lazy-python.install` has recorded it — the skill's Step 7 detects a bootstrap script (`cli/env`, `.env.sh`, or `scripts/env.sh`) and records it as `python.env_source` automatically. With that in place, `chk-py` and `tst-py` source the script before running, so the agent's own verification step and your later `tst-py` runs never execute against a half-configured environment.
 
 ## The journey
@@ -125,9 +126,10 @@ Categories 1–3 come from the public API surface. Categories 4–7 come from th
 
 After the agent completes, open the test file at the mirrored path. Check:
 
+- **File name**: the file is `tests/<module>/test_<file>.py`. A file without the `test_` prefix is not collected by `tst-py`, so a green run says nothing about it.
 - **Naming**: test class is `Test<ProductionClassName>`, test method names are at most 37 characters, no production class name repeated in method names.
 - **Coverage**: scan the nine categories above. Each category should have at least the minimums the guidelines require, where the source has markers or docstring sections to drive it.
-- **Tests left red**: any test the agent named in its report as failing against the current implementation (Step 6 outcome `<N>-mismatches-flagged`, `Status: blocked`). These are not errors in the test file — they are signals that the production code does not yet satisfy its own documented contract. Decide whether to fix the implementation or update the docstring; once the fix lands, the test goes green with nothing to remove. The always-loaded `lazy-python.failing-tests` rule governs how you settle it: judge which side is wrong before touching either, never bend correct code to satisfy an outdated test, and treat an edit to what a test asserts, or any new `skip` / `skipif` / `xfail` marker, as something that needs your explicit yes.
+- **Tests left red**: any test the agent named in its report as failing against the current implementation (Step 6 outcome `<N>-mismatches-flagged`, `Status: blocked`). These are not errors in the test file — they are signals that the production code does not yet satisfy its own documented contract. Decide whether to fix the implementation or update the docstring; once the fix lands, the test goes green with nothing to remove. The always-loaded `lazy-python.failing-tests` rule governs how you settle it: judge which side is wrong before touching either, and never bend correct code to satisfy an outdated test. Strengthening a test is free. Weakening one needs a ground: a behavior change you approved, an approved plan that names the change, or a contract or consumer the test checks. A test marked `DO NOT RELAX` or `INSTANT FAIL` changes only with your yes naming it, and so does any exclusion from the run, a new `skip` / `skipif` / `xfail` marker included.
 - **Assertion messages**: every `assert` statement should carry an f-string message showing both expected and actual values.
 - **Public contract through the public API**: the agent may test a private helper directly, but public and protected behavior is never covered only through private helpers.
 - **Stubs**: a method that is only a placeholder under a `# TODO:` comment has no test asserting its placeholder value; at most an empty test method waits under a `# TODO:` comment naming the stub.
@@ -145,7 +147,7 @@ The agent ran `tst-py <module> -q` in Step 7. Run it again to confirm the suite 
 tst-py mymodule -q
 ```
 
-`tst-py` is the project-local wrapper deployed into `cli/` by `/lazy-python.install`, layered over the plugin's shipped `tst` runner. It uses bare module names, not file paths and not `.py` extensions — pass the top-level directory name under `tests/` that matches your source module (e.g. `mymodule` for `src/mymodule/`). `tst` scopes pytest to `tests/<module>/`, and pytest recurses through every subdirectory beneath that on its own — a nested source tree (`src/mymodule/subpackage/widget.py` → `tests/mymodule/subpackage/widget.py`) is still reached with the same top-level module name; there is no dotted or otherwise nested argument form. `tst-py all` and a bare `tst-py` (no module argument) are the same whole-suite run — use whichever reads clearer in a script. Pass a module name that has no matching `tests/<module>/` directory and `tst-py` refuses up front, naming every module that does exist under `tests/`, instead of handing pytest a path that isn't there.
+`tst-py` is the project-local wrapper deployed into `cli/` by `/lazy-python.install`, layered over the plugin's shipped `tst` runner. It takes a directory name under `tests/`, not a file path and not a dotted name — usually the top-level one that matches your source module (e.g. `mymodule` for `src/mymodule/`). `tst` scopes pytest to `tests/<module>/`, and a subdirectory path works the same way: `tst-py mymodule/subpackage` runs `tests/mymodule/subpackage/`. You need that form for a nested source tree, because the pytest settings install adds (`norecursedirs = "*"`) keep pytest from descending into subdirectories on its own; a project that already set `norecursedirs` keeps its own value and behavior. `tst-py all` and a bare `tst-py` (no module argument) are the same whole-suite run over `tests/`, which under those settings collects the files directly in `tests/`, such as aggregator files. Pass a name that has no matching `tests/<module>/` directory and `tst-py` refuses up front, naming the modules that exist under `tests/`, instead of handing pytest a path that isn't there.
 
 If your project declares `python.env_source` (see "What you need" above), `tst-py` sources that script automatically before running pytest — no extra step needed on your part.
 
@@ -185,11 +187,11 @@ The agent re-reads the guidelines on every dispatch. It will add new test method
 
 The test file lives at the mirrored path and is a stable contract. The `lazy-python.tests.md` rule (auto-loaded on any `tests/**/*.py` edit) reminds Claude to use `lazy-python.test-writer` whenever future edits to the test file are needed — Claude does not hand-edit test files when the agent is available.
 
-When a test in that file later fails, the `lazy-python.failing-tests` rule (loaded with any Python source) applies: Claude decides whether the code or the test is wrong, asks you before changing what a test asserts, and never takes a failing test out of the run with `--deselect`, `-k "not ..."`, `--ignore`, a narrowed `testpaths`, or a new `skip` marker without your yes. A test that fails stays in the run until you say otherwise.
+When a test in that file later fails, the `lazy-python.failing-tests` rule (loaded with any Python source) applies: Claude decides whether the code or the test is wrong, and asks you when it is unsure. It may strengthen a test freely, weakens one only on a named ground, and asks you when there is none. It never takes a failing test out of the run with `--deselect`, `-k "not ..."`, `--ignore`, a narrowed `testpaths`, or a new `skip` marker without your yes. A job with no operator leaves such a test failing and finishes as blocked.
 
 Run `/lazy-python.audit` at any time to confirm the full installation is intact. Check 7 (`Overlay scaffolding headers`) tells you whether `testing_guidelines.md` and its three sibling overlay files still open with the canonical header; the audit does not validate overlay content beyond that.
 
-Two canon policies shape later work on the file. When a bug turns up in the class, the fix starts with a failing test: dispatch the agent to write a regression test, run it against the unchanged code, confirm it fails for the reported cause, and only then change production code. The test lands as one more method under the existing test class, named for the behavior it pins — no `test_bug_1234.py` and no separate regression directory. And when a contract change you approved forces a test edit, a purely mechanical adaptation (a renamed parameter, a changed constructor argument) needs no extra approval and keeps every assertion semantically identical; changing what a test asserts, weakening it, or deleting it needs your explicit yes naming the test.
+Two canon policies shape later work on the file. When a bug turns up in the class, the fix starts with a failing test: dispatch the agent to write a regression test, run it against the unchanged code, confirm it fails for the reported cause, and only then change production code. The test lands as one more method under the existing test class, named for the behavior it pins — no `test_bug_1234.py` and no separate regression directory. And when a contract change you approved forces a test edit, a purely mechanical adaptation (a renamed parameter, a changed constructor argument) needs no extra approval and keeps every assertion semantically identical. Changing an expected value, softening an assertion, or deleting a test is a weakening: it needs a ground, such as that approved change, and the ground is named in the commit message or the build's journal entry. Only a test marked `DO NOT RELAX` or `INSTANT FAIL` requires your explicit yes naming the test.
 
 If a future dispatch produces tests that contradict your project's conventions, the fix is a more explicit rule in `docs/guidelines/python/testing_guidelines.md`, not a hand-edit to the test file. The overlay is re-read on every dispatch; updating it takes effect immediately.
 
@@ -203,23 +205,31 @@ Track `docs/guidelines/python/testing_guidelines.md` in version control. When a 
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant user as User
-  participant testWriter as lazy-python.test-writer Agent
-  participant docs as Guideline Docs
-  participant targetClass as Target Class
-  participant toolchain as Toolchain (chk-py / tst-py)
+  participant testWriter as lazy-python.test-writer
+  participant pluginCanon as Plugin canon
+  participant projectOverlay as Project overlay
+  participant claudeMd as CLAUDE.md
+  participant toolchain as Toolchain
 
-  user->>testWriter: invoke lazy-python.test-writer for target class
-  testWriter->>docs: read canon (testing-guidelines + checking-guidelines)
-  testWriter->>docs: read project overlay (testing_guidelines.md + checking_guidelines.md)
-  testWriter->>docs: read CLAUDE.md Testing section
-  docs-->>testWriter: canon + overlay + CLAUDE.md rules combined
-  testWriter->>targetClass: identify test targets
-  targetClass-->>testWriter: init paths, public methods, properties, guarantees, exceptions, operator overloads, Contract/Domain/opt clauses
-  Note over testWriter: write test file covering all 9 Paranoid-Testing categories
-  testWriter->>toolchain: chk-py per file
+  user->>testWriter: invoke for a target class
+
+  Note over testWriter,claudeMd: Read order - canon first, overlay second, CLAUDE.md Testing section third
+  testWriter->>pluginCanon: 1. read testing-guidelines, checking-guidelines,<br/>coding-guidelines, comment-guidelines
+  pluginCanon-->>testWriter: plugin canon
+  testWriter->>projectOverlay: 2. read testing_guidelines.md, checking_guidelines.md,<br/>coding_guidelines.md, comment_guidelines.md
+  projectOverlay-->>testWriter: project overlay
+  testWriter->>claudeMd: 3. read the Testing section
+  claudeMd-->>testWriter: Testing section
+
+  testWriter->>testWriter: identify test targets
+  Note over testWriter: init paths, public methods, properties,<br/>documented guarantees, exceptions, operator overloads,<br/>Contract: blocks, Domain(...): blocks, opt: clauses
+  testWriter->>testWriter: write test file covering all 9 Paranoid-Testing categories
+
+  Note over testWriter,toolchain: Three-step toolchain verification
+  testWriter->>toolchain: 1. run chk-py per file
   toolchain-->>testWriter: per-file check result
-  testWriter->>toolchain: chk-py all
-  toolchain-->>testWriter: full-project check result
-  testWriter->>toolchain: tst-py on module
-  toolchain-->>testWriter: test run result
+  testWriter->>toolchain: 2. run chk-py all
+  toolchain-->>testWriter: full check result
+  testWriter->>toolchain: 3. run tst-py on the module
+  toolchain-->>testWriter: module test result
 ```

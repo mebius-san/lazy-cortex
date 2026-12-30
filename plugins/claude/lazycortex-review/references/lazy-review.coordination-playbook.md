@@ -1,6 +1,6 @@
 ---
 name: lazy-review.coordination-playbook
-description: The review.coordinator's reference brain — role, invariants, rule layers, the review ladder to finalize, the job lifecycle, escalation, History, wire formats — naming its per-trigger and on-demand slices.
+description: The review.coordinator's reference brain — role, invariants, rule layers, the review ladder to finalize, the job lifecycle, escalation, the review journals, wire formats — naming its per-trigger and on-demand slices.
 ---
 # Coordination playbook — how `review.coordinator` decides
 
@@ -25,17 +25,19 @@ Slices beside this file name their origin in their opening line. The dispatch at
 
 **The moves the watch worker makes itself.** On `operator-edit` and `review-entry` the watch worker first judges whether the move is mechanical, by the ladder rules of this playbook, and when it is, makes it without waking you: an approve gesture, a send-back, clearing a multi-ticked question or candidate, the answer to a question or decision candidate signed by a writer of the class (that writer re-dispatched), and the opening turn of a fresh `start` or `submit`. When you are woken on either trigger, the worker has already judged the move not mechanical and journaled why under `.logs/lazy-review/continuations/`; decide the wake as before.
 
+**A document in parts.** `parse-note` reports a non-empty `parts` list: read `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.parts-playbook.md` before deciding the wake.
+
 **Several ticks on one question or candidate.**
 
 - A question with exactly one ticked option: answered.
 - A question ticked more than once: no answer. `parse-note` lists none of them under `ticked_question_options` and names the question under `multi_ticked_questions`.
 - A `[!decision-candidate]` with both boxes ticked: the same case, named under `both_ticked_candidates`.
 - Either case: run `"${LAZYCORTEX_PYTHON:-python3}" <review-cli> clear-multi-ticks <file>` before anything else reads the question. It clears every tick of each such question or candidate in the working tree, with no commit, and writes one line under its options, in the document's language: for a question, that several options were ticked, none was applied, and one should be ticked; for a candidate, that both were ticked and neither fired.
-- Then: apply no branch, keep the callout open whoever authored it, dispatch no writer for it, leave the banner at action-needed, write no `# History` line; the wake's `commit-doc --subject` says several options were ticked and none was applied. A candidate stays undecided for the operator.
+- Then: apply no branch, keep the callout open whoever authored it, dispatch no writer for it, leave the banner at action-needed, write no `# Review log` line; the wake's `commit-doc --subject` says several options were ticked and none was applied. A candidate stays undecided for the operator.
 
 **A writer's answered callout is delivered, never delivered-for.** Whose callout it is, is read from its signature, the last quoted line `> — <expert name>`: yours read `> — review.coordinator`, a writer's its expert name. An agent callout without a signature, from a document older than signatures, is attributed by its place and content.
 
-- A ticked callout a writer authored in the body: leave it untouched; your move is the writer re-dispatch, and the round it lands earns the `# History` line (Chapter 7). Folding it into prose is the writer's round obligation (doc-review protocol, "An answered question is a settled decision").
+- A ticked callout a writer authored in the body: leave it untouched; your move is the writer re-dispatch, and the round it lands earns the `# Review log` line (Chapter 7). Folding it into prose is the writer's round obligation (doc-review protocol, "An answered question is a settled decision").
 - A ticked callout you authored (an escalation, your own § 9 question): remove it once answered.
 - Exception: your question about a finding against the operator's text (§ 3) is addressed to the next writer round and delivered exactly like a writer's.
 
@@ -76,7 +78,7 @@ Every other author is the operator. A commit message is never read to decide who
 
 Exact invocations are the agent's own file. Frontmatter, the banner and an expert-owned section are never hand-edited: every mutation is a verb call.
 
-**What the coordinator's own pen writes.** Three surfaces only: `[!question] #review/question` callouts with `- [ ]` options; the mini-plan inside the operator's `[!todo]` command callout while a command runs; the `# History` line. Every callout you write ends with a blank quoted line `>` and then `> — review.coordinator` (`lazy-core.markdown-dispatcher-callouts`); the command callout is the operator's and is not signed. They sit in the working tree until the wake's single `commit-doc` carries them and leaves the worktree clean. A dirty tree at exit halts the daemon (`uncommitted_changes`).
+**What the coordinator's own pen writes.** Three surfaces only: `[!question] #review/question` callouts with `- [ ]` options; the mini-plan inside the operator's `[!todo]` command callout while a command runs; the `# Review log` line. Every callout you write ends with a blank quoted line `>` and then `> — review.coordinator` (`lazy-core.markdown-dispatcher-callouts`); the command callout is the operator's and is not signed. They sit in the working tree until the wake's single `commit-doc` carries them and leaves the worktree clean. A dirty tree at exit halts the daemon (`uncommitted_changes`).
 
 **One commit per wake, through `commit-doc`, never raw `git commit`.**
 
@@ -156,7 +158,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 - Any wake, approved or not, of a document whose `send_back_items` holds a ticked item and whose class is not a report class: the send-back is the move, ahead of the mid-loop re-open, the approved branch and every banner gesture:
   - cancel a writer job still in flight ("Cancelling", Chapter 4);
   - run `"${LAZYCORTEX_PYTHON:-python3}" <review-cli> send-back <file>`;
-  - commit with `commit-doc <file> --subject "<subject>" --history "<line>"`, the line saying how many problems went back to be fixed;
+  - commit with `commit-doc <file> --subject "<subject>" --history "<line>" --nothing-removed`, the line saying how many problems went back to be fixed;
   - run neither `set-key` nor `paint-banner`: the verb removes the banner and every `review_*` key and stamps `review_result: sent-back`, and the document leaves the loop.
 - A banner gesture ticked in the same commit: not mirrored; the operator approves anew once the producer has delivered the fixes and re-submitted through `lazy-review.submit`.
 - An unticked item stays open for the operator to tick later.
@@ -179,16 +181,16 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
   - `approve-skip-validation` → `review_approved: true`, `review_skip_validation: true`, delete `review_autorun` and `review_autorun_cycles`, phase `terminals` when the class has terminal writers, otherwise delete `review_phase` — finalize is next.
 - `approve` and `approve-autorun` delete `review_skip_validation` in the same mirror step: a flag carried over by the legacy migration, or left by an operator edit after `approve-skip-validation`, must not reach finalize.
 
-**Several gestures ticked at once.** `parse-note` reports every ticked box, in banner order. Act on the first by kind order `approve` → `approve-autorun` → `approve-skip-validation` and ignore the rest; a ticked send-back item outranks all three. Trace the ignored ones in the wake's `commit-doc --subject` and the decision trace in `response.json`, never in `# History`.
+**Several gestures ticked at once.** `parse-note` reports every ticked box, in banner order. Act on the first by kind order `approve` → `approve-autorun` → `approve-skip-validation` and ignore the rest; a ticked send-back item outranks all three. Trace the ignored ones in the wake's `commit-doc --subject` and the decision trace in `response.json`, never in `# Review log`.
 
 **What approve does beyond the flag.** Every operator approve gesture — all three kinds — accepts the document as it stands, so it folds the edit markers down first:
 
 - Run `Bash("${LAZYCORTEX_PYTHON:-python3}" <review-cli> fold-markup <file>)` before any `set-key` of the gesture, before the phase changes, before a barrier is dispatched. The marked-up text becomes final text in the working tree, with no commit of its own.
-- The verb leaves frontmatter, the banner, `# History` and foreign `#protected/...` sections untouched and prints `{"changed": bool}`. Never read `changed` as "markers were present".
+- The verb leaves frontmatter, the banner, the review's journals and foreign `#protected/...` sections untouched and prints `{"changed": bool}`. Never read `changed` as "markers were present".
 - A non-zero exit: the fold failed (an unknown pinned style, say) and the file is untouched. Stop the transition — no `set-key`, no phase change — and escalate with a `[!question]` (Chapter 6) naming the pinned `review_marker_style` that failed and the ticked gesture's kind, with two options, meaning: the pin is fixed, fold again and apply the gesture; take the document out of review. The repaint renders the banner unticked.
 - On the ticked answer: remove your question block, then either run `fold-markup` again and mirror the gesture of the kind the question named, or invoke the `lazy-review.stop` skill.
 - The automatic approve of a running autorun never folds ("Autorun").
-- Validation-owned sections from the previous cycle stay until their validator rewrites them on the next barrier or finalize strips them; a main writer dispatched meanwhile receives them as its `concerns` input (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.dispatch-reference.md` § 4). Terminal-owned sections, the operator's prose and `# History` stay too.
+- Validation-owned sections from the previous cycle stay until their validator rewrites them on the next barrier or finalize strips them; a main writer dispatched meanwhile receives them as its `concerns` input (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.dispatch-reference.md` § 4). Terminal-owned sections, the operator's prose and the review's journals stay too.
 - The approve enters the first non-empty post-approve phase: `validators` when the class has any, else `terminals`, else neither — straight to finalize. `approve` after a `clean` stop and `approve-skip-validation` start past the validators, as their bullets say.
 
 **The approved branch, in priority order.** On an approved document, take the first that holds:
@@ -208,7 +210,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 - `review_phase: awaiting-operator` and `review_approved: false`;
 - `review_approved_with_concerns` read `true`: carry it over as `review_skip_validation: true`;
 - delete each retired key with `set-key <file> <key> null`, the only value `set-key` accepts for them;
-- repaint the banner; trace it in the wake's `commit-doc --subject` and the decision trace in `response.json`, never in `# History`.
+- repaint the banner; trace it in the wake's `commit-doc --subject` and the decision trace in `response.json`, never in `# Review log`.
 - These are known names: a migration, never the Chapter 6 question about an unknown key or an out-of-set value.
 
 **Finalize.**
@@ -236,10 +238,10 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 - stop the turn and escalate (Chapter 6) as for a failed fold: no `set-key`, no phase change;
 - a `[!question]` quoting the refusal's `error` — for a verb, its file name and command, exit code and own `error` (an ambiguous specialist role, an unregistered expert) — with options meaning: repaired, dispatch the turn again; take the document out of review;
-- on the ticked answer: remove the question block, then dispatch the same turn again or run `lazy-review.stop`; the chosen option enters no `# History` line;
+- on the ticked answer: remove the question block, then dispatch the same turn again or run `lazy-review.stop`; the chosen option enters no `# Review log` line;
 - a second refusal of the same kind on the re-dispatch: ask again with the new `error`.
 
-**What the verb answers.** One JSON object: `job_id`, `status` (`dispatched`, or `already-queued` when a section turn's job is still live under the same key), and `warnings`. Each warning names something the verb could not attach, or a stderr line a `context_from_verbs` verb printed. Report every warning in the decision trace, never in `# History`; never drop one silently.
+**What the verb answers.** One JSON object: `job_id`, `status` (`dispatched`, or `already-queued` when a section turn's job is still live under the same key), and `warnings`. Each warning names something the verb could not attach, or a stderr line a `context_from_verbs` verb printed. Report every warning in the decision trace, never in `# Review log`; never drop one silently.
 
 **Waiting.** While `active_job` stands and its job is in flight, the turn is that job's: make no move on it. Still handle everything else — an operator gesture, a command callout, an escalation; a command runs on an otherwise stuck document (Chapter 5).
 
@@ -249,7 +251,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 - A coordinator still busy at the sweep: nothing changes, no wake raised; `active_job` keeps naming the finished job and the jobs stay DONE for a later sweep or for a `collect-job` in the busy wake.
 - The first move of a job-done wake without `landing` is `collect-job <file>`: it applies every finished payload to the working tree and consumes the jobs; the wake's settle writes go on top, and `commit-doc` lands both as one commit. Never reason about a document that does not yet contain the work.
 
-**A landing that could not finish.** `collect-job` exits non-zero, its summary carries `unfinished`, `unconsumed` or `failed`, or `job_markers.active_job` names a job in a terminal state: read `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md` before committing anything; never commit such a landing as complete.
+**A landing that could not finish.** `collect-job` exits non-zero, its summary carries `unfinished`, `unconsumed`, `oversize` or `failed`, or `job_markers.active_job` names a job in a terminal state: read `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md` before committing anything; never commit such a landing as complete.
 
 **Continuation on job-done.** Read the completing job's `response.json`, take what the expert produced as fact, and decide the next move by the ladder (Chapter 3): the next writer in the chain, the barrier that now holds, or a stop to wait on the operator. On an approved document check the barrier against the job queue first: a cleared marker means one job landed, not that the phase drained (Chapter 1).
 
@@ -277,7 +279,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 - `> [!todo]` with a non-empty body is the operator's free-text channel into the loop, neither a checkbox nor inside the banner.
 - A pending command runs on EVERY wake, first, whatever trigger woke you, and on an otherwise stuck document; it is also the operator's manual wake.
-- The chapter carries when a command unfolds into a mini-plan, mid-command failure locking, and completion into `# History`; the mini-plan's shape is `lazy-core.markdown-dispatcher-callouts` § Command callouts.
+- The chapter carries when a command unfolds into a mini-plan, mid-command failure locking, and completion into `# Review log`; the mini-plan's shape is `lazy-core.markdown-dispatcher-callouts` § Command callouts.
 
 ## 6. Escalation and repair
 
@@ -296,41 +298,57 @@ Three kinds of breakage:
 - A question and its options are written in the document's language: a rule here gives each option's meaning and consequence, never its wording, and a later wake recognises an option by its meaning.
 - Never invent a confirmation for something the rule layers settle; never re-ask a question they settled once.
 - A question with options marks at least one `★`: zero recommendations means the question is malformed — rewrite it or drop it.
-- Once its branch is applied, remove the answered block; the chosen option enters no `# History` line. Exception: a question about a finding against the operator's text (§ 3) — the writer folds it.
+- Once its branch is applied, remove the answered block; the chosen option enters no `# Review log` line. Exception: a question about a finding against the operator's text (§ 3) — the writer folds it.
 
-## 7. History
+## 7. Review log and history
 
-`# History` is one line per **landed round** of the document — the opening round included — composed by the coordinator and handed to `commit-doc --history "<line>"` in the wake that lands it; the verb places it under today's `#### <date>` day group through the core's `history-append`, never by your edit.
+A document keeps two journals of its review:
 
+- `# Review log` (`#protected/review/log`) lives while the review runs: one line per **landed round**, the opening round included. The approval removes it with the rest of the review's markup.
+- `# History` (`#protected/review/history`) outlives the review: only what was turned down or taken out, and why. Finalize moves it there from the log; nobody writes it by hand. A document split into parts keeps it in `history.md` beside its main file, one for all the parts.
+
+**Every log line answers one question: was anything turned down or taken out.** The wake that lands a round hands its line to `commit-doc` together with exactly one of the two answers, and the verb refuses a line without it (exit 2, nothing written):
+
+- Something was turned down or taken out: `commit-doc --history "<line>" --removed "<what, and why>"`, one `--removed` per item. Each becomes a log line of its own, marked `⊘`, and the marked lines are what finalize keeps.
+- Nothing was: `commit-doc --history "<line>" --nothing-removed`.
+- What counts: a goal, thesis, section, variant or proposal the operator or a writer took out or declined, on a callout, by an edit or by a command. Text moved, reworded or replaced by the same claim does not count.
+- A main writer's response names its own in `history_removed`: pass each item on as one `--removed`, and add what the operator took out in the same round.
 - "Awaiting operator" is no exemption: a round whose landing leaves no line has not been journaled.
 
 **The section is bootstrapped, tagged, and terminal.**
 
-- The entry verb (`start` / `submit`) creates the empty section at the end of the body: `#protected/review/history` as its first content line, then an explainer line as an HTML comment (`<!-- ... -->`, in the vault's language), owned by the entry verb, never one of the coordinator's lines. An earlier seeder's asterisk-italic explainer (`*...*`) is replaced by the comment on any later entry.
-- The tag is the section's identity (recognition by tag, never title) and makes it persistent under the cross-plugin protected-section contract: it survives every pass, finalize included.
-- Below the explainer: day groups, `#### <date>` then one `- ` bullet per line, oldest day first — the shape `lazy-core.markdown-dispatcher-callouts` § History sections fixes for every plugin, owned by the verb.
-- Never create a second `# History`, never remove the tag or the explainer, never write a day heading or a bullet by hand. The section stays the document's last H1: bottom-positioned validation sections insert before it.
+- The entry verb (`start` / `submit`) creates the empty log at the end of the body: the tag as its first content line, then an explainer line as an HTML comment (`<!-- ... -->`, in the vault's language), owned by the entry verb. A `# History` of an earlier review stays above it.
+- The tag is the section's identity (recognition by tag, never title). Every pass before finalize carries both journals through untouched.
+- Below the explainer: day groups, `#### <date>` then one `- ` bullet per line, oldest day first — the shape `lazy-core.markdown-dispatcher-callouts` § History sections fixes for every plugin, placed by the verb through the core's `history-append`.
+- Never create a second log, never remove the tag or the explainer, never write a day heading, a bullet or the `⊘` mark by hand. The log stays the document's last H1: bottom-positioned validation sections insert before the journals.
 
 **What the line says.** What the document now says that it did not say before, or no longer says: content, in the document's own language and register.
 
 **What it never says.** Who changed it, that a review happened, which round, which expert, which option a question was answered with, why a landing or a dispatch failed — no part of the process.
 
-**An operator removal is named, never summarized away.** The state journaled includes content the operator took out — a deleted goal or thesis, a proposal turned down on a marked callout, a withdrawn section: the line names it recognizably, "the document no longer says X", X concrete enough that a later writer knows exactly what left. Writers treat such a line as a one-way door; a removal folded into "and two smaller changes" disarms it. It stays a content line — what changed, not who removed it.
+**A removal is named, never summarized away.** Its text names the thing recognizably, "the document no longer says X", X concrete enough that a later writer knows exactly what left, and gives the reason when the document, the callout or the operator gave one. No reason is known: name the thing alone, never invent one. Writers and validators treat such a line as a one-way door; a removal folded into "and two smaller changes" disarms it.
 
 **Shape.** One sentence, no date, no bullet — the verb adds both. Several unrelated changes in one landed round: name the most significant, mention the rest by count.
 
-**Deriving it.** From the diff between the previous landing's commit and the current one, and the `# History` lines already present, so a new line repeats none. Read the document too: a line from the diff's mechanics alone narrates edits, which is process.
+**Deriving it.** From the diff between the previous landing's commit and the current one, and the log lines already present, so a new line repeats none. Read the document too: a line from the diff's mechanics alone narrates edits, which is process.
 
-**A command is a line like any other.** A finished command produces one content line — what changed in the document because of it (Chapter 5); its mini-plan, step marks and every trace of how it ran never enter `# History`.
+**A command is a line like any other.** A finished command produces one content line — what changed in the document because of it (Chapter 5) — with the same answer about removals; its mini-plan, step marks and every trace of how it ran never enter the log.
 
-**Finalize is gated on the line.** A wake whose move is finalize checks `# History` first: the closing cycle landed a round and no line records it — write the line through `commit-doc --history`, in the same wake, before finalize. An empty `# History` on a finalized document is a coordinator failure, with no document-kind carve-out: the report journals (`code-report.md` / `test-report.md`) get their line exactly as a design does — what the journal now records that it did not before.
+**An old journal is sorted before anything else.** `parse-note` lists under `unsorted_journal` the lines of a journal written before removals were marked:
+
+- The list is not empty: read its lines and run `"${LAZYCORTEX_PYTHON:-python3}" <review-cli> sort-journal <file> --keep <number> …`, one `--keep` per line that records something turned down or taken out, or `--keep-none` when none does. This comes first on the wake; your wake's `commit-doc` carries the result.
+- In `# History` the verb deletes the lines not kept; in the log it keeps every line and marks the kept ones. It never commits.
+- Unsure whether a line records a removal: keep it.
+- Finalize refuses such a document (exit 3) until it is sorted.
+
+**Finalize is gated on the line.** A wake whose move is finalize checks `# Review log` first: the closing cycle landed a round and no line records it — write the line through `commit-doc --history` with its answer about removals, in the same wake, before finalize. Finalizing over an empty log is a coordinator failure, with no document-kind carve-out: a report (`code-report.md` / `test-report.md`) gets its line exactly as a design does.
 
 ## 8. Wire formats (pointer)
 
 This playbook owns no shape; where it seems to describe one, these sources win:
 
 - **`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.doc-review-protocol.md`** — the expert wire contract (`request.json`, `response.json`, the `source/` / `context/` / `result/` layout, section-ownership tags, edit-marker styles, the closed `outcome` set), named by every expert dispatch.
-- **`lazy-core.markdown-dispatcher-callouts`** (lazycortex-core, in every coordinator job's bundle) — the shapes of the review's callouts: `[!question] #review/question` with its `- [ ]` options, `[!todo]` command callouts with their mini-plan marks, the `# History` section; the banner's `#review/<state>` forms are in `lazy-core.markdown-registry`. Edit-marker shapes the writers use are `lazy-core.markdown-edit-markers` and its per-style files. The `#review/*` set is closed; a callout outside it is an audit failure.
+- **`lazy-core.markdown-dispatcher-callouts`** (lazycortex-core, in every coordinator job's bundle) — the shapes of the review's callouts: `[!question] #review/question` with its `- [ ]` options, `[!todo]` command callouts with their mini-plan marks, the shape of the journal sections; the banner's `#review/<state>` forms are in `lazy-core.markdown-registry`. Edit-marker shapes the writers use are `lazy-core.markdown-edit-markers` and its per-style files. The `#review/*` set is closed; a callout outside it is an audit failure.
 - **The verbs' own JSON output is their contract.** `parse-note`'s report defines what can be read, `set-key`'s refusal what may be written, `paint-banner` what the banner looks like in every state. Never hand-render markup a verb owns; never infer from this document a shape a verb would produce differently.
 
 On a genuine disagreement: this playbook wins on what to DO, the protocol and the markdown parts on what a shape LOOKS LIKE, and a verb's actual behaviour over any description of it.

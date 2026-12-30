@@ -21,8 +21,8 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
    - `Step 3 — Run the deploy worker`
    - `Step 4 — Report what landed`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means the step's logic ran AND an outcome word was produced.
-3. **Do not reach the Log step until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.**
-4. **The Log step is a structural verifier.** Its output MUST contain one line per task above.
+3. **Do not reach the Report until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.**
+4. **The Report is a structural verifier.** Its output MUST contain one line per task above.
 
 ## Input
 
@@ -46,11 +46,11 @@ Context (print before asking):
 - Where: /lazy-obsidian.deploy · Step 2 — Guard an existing vault; target <repo_root>/.obsidian/
 - Found: `.obsidian/` present at <repo_root>; manifest located in Step 1 at <repo_root>/.obsidian.manifest.json
 - Why asking: overwriting a live config is destructive — local changes made since the last capture are lost
-- Answers: `Deploy anyway` — Step 3 rewrites the config files from the manifest (outcome `overwrite-approved`); `Cancel` — nothing written, outcome `cancelled-by-operator`, straight to Step 5; not persisted, asked on every run that finds a vault
+- Answers: `Deploy anyway` — Step 3 rewrites the config files from the manifest (outcome `overwrite-approved`); `Cancel` — nothing written, outcome `cancelled-by-operator`, straight to the Report; not persisted, asked on every run that finds a vault
 AskUserQuestion: header "Existing vault", question ".obsidian/ already exists at <repo_root>. Deploy overwrites its config from .obsidian.manifest.json — local changes made since the last capture are lost. Proceed?", options `Deploy anyway` — "overwrite the live config from the manifest", `Cancel` — "leave the vault untouched" (default).
 ```
 
-On cancel, stop the skill with outcome `cancelled-by-operator` and go straight to Step 5.
+On cancel, stop the skill with outcome `cancelled-by-operator` and go straight to the Report.
 
 Outcome: `fresh`, `overwrite-approved`, or `cancelled-by-operator`.
 

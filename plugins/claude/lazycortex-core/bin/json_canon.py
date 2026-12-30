@@ -66,7 +66,9 @@ def render_canonical_json(data: object, *, ensure_ascii: bool = True) -> str:
   return _render_value(data, 0, 0, ensure_ascii) + _NEWLINE
 
 
-def write_canonical_json(path: Path, data: object, *, ensure_ascii: bool = True) -> None:
+def write_canonical_json(path: Path, data: object, *,
+                         ensure_ascii: bool = True,
+                         narrows_only: bool = False) -> None:
   """
   Write data to a JSON config file in the canonical layout.
 
@@ -82,9 +84,12 @@ def write_canonical_json(path: Path, data: object, *, ensure_ascii: bool = True)
     path: The file to write; its parent directory is created when missing.
     data: The value to write; objects, arrays and primitive values JSON can represent.
     ensure_ascii: Whether non-ASCII text is written as unicode escapes; raw otherwise.
+    narrows_only: Whether the caller vouches that the new content gives a session nothing it does not have
+      already, so that a routine may write it to a file that grants rights.
 
   Raises:
     TypeError: If an object key is not a string, or a value cannot be represented in JSON.
+    RightsWriteError: If a routine's process writes a file that grants rights without `narrows_only`.
     OSError: If the file or its parent directory cannot be written.
   """
 
@@ -96,7 +101,8 @@ def write_canonical_json(path: Path, data: object, *, ensure_ascii: bool = True)
   # a failed write restores the previous bytes, but a concurrent reader may see a partial write meanwhile.
 
   # the canonical text replaces the file in one atomic step
-  runtime_state.atomic_write_text(path, render_canonical_json(data, ensure_ascii = ensure_ascii))
+  text = render_canonical_json(data, ensure_ascii = ensure_ascii)
+  runtime_state.atomic_write_text(path, text, narrows_only = narrows_only)
 
 
 def _render_value(value: object, depth: int, column: int, ensure_ascii: bool) -> str:

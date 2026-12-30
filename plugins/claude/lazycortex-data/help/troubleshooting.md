@@ -11,9 +11,10 @@ diagram_spec:
 source_skills:
   - lazy-data.install
   - lazy-data.check-style
-last_regen: 2026-12-25
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: 1fb65a512fdd703d9ee8ead99c190fb223c72943fde37098de2522fe79f70e2b
+last_regen: 2026-12-30
+source_sha: 1379ad65deead12bd389ffe17c89caefc95e5c19
+surface_sha: 4380d59cca283ea628bc6d169cf317306adf77fc2d4c1accc157e0a74c8ce6c9
+code_sha: e7b0da7ba55bb7410d901d1e796b9b6e5be0cb673fa6993b81d619bf137e2f3b
 ---
 # Troubleshooting
 
@@ -69,11 +70,11 @@ surface_sha: 1fb65a512fdd703d9ee8ead99c190fb223c72943fde37098de2522fe79f70e2b
 
 ## Install reports `yamllint-via-uvx` in Step 6
 
-**Symptom**: after an install attempt for `yamllint`, Step 6 reports `yamllint-via-uvx`.
+**Symptom**: Step 6 reports `yamllint-via-uvx`, so no `yamllint` at the pinned version is found on your `PATH`.
 
-**Likely cause**: the directory `uv` installs tools into is not on your `PATH`, so the freshly installed tool is not found directly.
+**Likely cause**: one of these applies. The `uv tool install` attempt failed, and the step relays what went wrong. Or the install went through, but the directory `uv` installs tools into is not on your `PATH`, or another `yamllint` version comes first there. Or protected mode is on (`LAZYCORTEX_PROTECTED` is set to something other than empty or `0`), so the step installs nothing.
 
-**Fix**: add the directory printed by `uv tool dir --bin` to your shell profile and run `/lazy-data.install` again. `chk-data` keeps working through `uvx` in the meantime.
+**Fix**: if the step relayed an error from `uv`, resolve it. Otherwise make sure the directory printed by `uv tool dir --bin` is on your `PATH`, ahead of any other `yamllint`. In protected mode, turn it off if you want the install to happen. Then run `/lazy-data.install` again. `chk-data` keeps working through `uvx` in the meantime.
 
 ---
 
@@ -101,9 +102,9 @@ surface_sha: 1fb65a512fdd703d9ee8ead99c190fb223c72943fde37098de2522fe79f70e2b
 
 **Symptom**: Step 8 reports `expert-failed` while registering the plugin's experts.
 
-**Likely cause**: `.claude/lazy.settings.json` is not valid JSON, or its `experts` section is not an object.
+**Likely cause**: `.claude/lazy.settings.json` is not valid JSON, its `experts` section is not an object, or the file cannot be read or written.
 
-**Fix**: repair the file so it parses, with `experts` as an object, then run `/lazy-data.install` again.
+**Fix**: repair the file so it parses, with `experts` as an object, and check that it is readable and writable. Then run `/lazy-data.install` again.
 
 ---
 
@@ -141,19 +142,19 @@ surface_sha: 1fb65a512fdd703d9ee8ead99c190fb223c72943fde37098de2522fe79f70e2b
 
 **Symptom**: Step 2 of `/lazy-data.check-style` reports `listing-failed` and no files are collected.
 
-**Likely cause**: the directory is not a git repository, or `git` is not on `PATH`, so the changed files cannot be listed.
+**Likely cause**: the step relays a one-line message that names it. Either the changed files cannot be listed because the directory is not a git repository, `git` is not on `PATH`, or a `git` command failed. Or the listing had to consult the `project.toml` at the root of your checkout, to decide on a changed file that is skipped by default (in `node_modules`, for example), and could not read it: the file is not valid TOML, or a `[data.dcf]` value has the wrong shape.
 
-**Fix**: pass the files to check explicitly.
+**Fix**: if the message names `project.toml`, repair what it reports and run `/lazy-data.check-style` again. For a `git` cause, pass the files to check explicitly.
 
 ---
 
 ## Step 3 finds issues but Step 4 reports clean
 
-**Symptom**: the checker's phase finds issues, yet the following clean-up phase reports nothing to fix.
+**Symptom**: the manual review in Step 3 finds issues, yet the automated `chk-data` run in Step 4 reports clean.
 
-**Likely cause**: the checker proves form, not meaning. The issues it found are manual findings that no automatic pass can correct.
+**Likely cause**: the checker proves form, not meaning. Step 3 judges things such as naming, duplication and comment purpose, which `chk-data` cannot prove.
 
-**Fix**: nothing is wrong with the tool. The manual findings stand, and you fix them in Step 6.
+**Fix**: nothing is wrong with the tool. The manual findings stand, and they are fixed in Step 6.
 
 ---
 

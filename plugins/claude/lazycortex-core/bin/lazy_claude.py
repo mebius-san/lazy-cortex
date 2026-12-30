@@ -4,25 +4,27 @@
 Drop-in `claude` wrapper giving third-party daemons the subscription rate-limit guard.
 
 A standalone daemon replaces the word `claude` in its launch command with the installed copy of
-this wrapper (`~/.local/bin/lazy-claude`) and gains two behaviours: a headless call whose own
-account has a closed rate-limit window is refused with the distinctive exit code 75 before any
-tokens burn, and a headless call that streams JSON feeds the frames it sees back into the
-host-local flag, stamped with the caller's account, for every reader under that account.
+this wrapper (`~/.local/bin/lazy-claude`) and gains two behaviours: a headless call of an account
+whose rate-limit window is closed or nearly spent, or which is running paid overage, is refused with the distinctive
+exit code 75 before any tokens burn, and a headless call that streams JSON stores the readings it sees in the
+host-local flag directory, stamped with the caller's account, for every reader under that account.
 Interactive sessions pass straight through — the guard never refuses the operator.
 
 The wrapper is self-contained: it imports nothing from the plugin tree and carries its own copy of
 the flag contract of `rate_limit_flag.py` — the flag directory, the per-window-and-account record
 files, the account-identity resolution, and the reading rules. Windows of another account never
 refuse the call; records without an account stay host-global. Unlike the runtime, the wrapper
-carries no configuration — it always reads and always writes the flag, all triggers active, with no
-warning-utilization threshold — and its writes never raise. Switching a daemon back to the bare
-`claude` word is the off switch.
+carries no configuration — it always reads and always writes the flag, all triggers active, at the
+runtime's default stop boundary — and its writes never raise. Switching a daemon back to the
+bare `claude` word is the off switch.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -46,6 +48,12 @@ EXIT_RATE_LIMITED = 75
 EXIT_NO_CLAUDE = 69
 # The literal path contract shared with `rate_limit_flag.py` — the host-local flag directory.
 FLAG_REL = "lazycortex/rate-limit"
+# Subdirectory of the flag directory holding the last reading of every window, shared with `rate_limit_flag.py`.
+READINGS_DIR = "readings"
+# File inside the readings directory every writer locks while it replaces a reading.
+_LOCK_NAME = ".lock"
+# Window utilization at or above which a reading holds the call — the runtime's shipped default.
+WARNING_THRESHOLD = 0.97
 # Lifetime of a record whose frame carried no reset timestamp — the shortest provider window.
 FALLBACK_TTL_SEC = 5 * 3600
 # Filename stem for a frame that named no window type.
@@ -62,6 +70,10 @@ _OUTPUT_FORMAT_TOKEN = "--output-format"
 _STREAM_JSON = "stream-json"
 # Writer label stored on every record this wrapper writes.
 _WRITER = "lazy-claude"
+# The provider status of a closed window.
+_REJECTED = "rejected"
+# Separator between the window and the account in a record's file name, shared with `rate_limit_flag.py`.
+_NAME_SEP = "--"
 # Record field holding the account identity, shared with `rate_limit_flag.py`.
 _ACCOUNT_FIELD = "account"
 # Prefix opening every diagnostic line this wrapper writes to stderr.
@@ -125,11 +137,28 @@ def read_account_identity() -> str:
 
 def flag_dir() -> Path:
   """
-  Return the host-local directory holding one record file per rate-limit window and account.
+  Return the host-local directory holding the rate-limit records of every window and account.
+
+  Guarantees:
+    - The record layout under the directory is one cross-version format, shared by the runtime and the standalone
+      `lazy-claude` wrapper.
 
   Returns:
     Absolute path to the flag directory, which need not exist yet.
+
+  Raises:
+    RuntimeError: If `XDG_CACHE_HOME` is unset or empty and no home directory resolves.
   """
+
+  # Contract:
+  # The record layout under this directory is one cross-version format, shared with `rate_limit_flag.py`
+  # without an import between the two: readings live in `readings/`, stop records directly in this directory, each
+  # file is named `<window>--<account>.json`, and a writer compares and replaces a reading only while it holds an
+  # exclusive lock on `readings/.lock`. The fields are `resets_at`, `status`, `is_using_overage`, `writer` and
+  # `account`, plus `utilization`, `overage_resets_at` and `measured_at` on a reading, and `trigger` and
+  # `written_at` on a stop record. A change on one side MUST be made on the other and MUST stay readable by an
+  # earlier version.
+
   # waiver: environment-variable name, not a domain key
   base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
   return Path(base) / FLAG_REL
@@ -137,7 +166,7 @@ def flag_dir() -> Path:
 
 def is_raised() -> bool:
   """
-  Report whether a rate-limit window of the caller's own account is currently closed on this host.
+  Report whether a rate-limit record on this host holds a headless call of the caller's account.
 
   Fail-open: an unreadable or malformed record, or one with an unusable reset time, never blocks the
   call — it is reported on stderr and skipped, and nothing is written to any error ledger.
@@ -147,11 +176,14 @@ def is_raised() -> bool:
       number naming a calendar date, is reported on stderr naming the record file and treated as
       absent, and the call still returns a verdict; a record with no reset time is skipped silently.
     - A record raised under a different account identity than the caller's own never gates the call;
-      a record carrying no account field gates every caller on this host.
+      a record carrying no account field is judged for every caller on this host.
+    - A measured share of 0.97 or more holds the call whatever status the provider gave it; a record without a
+      measured share never holds on spend.
+    - A stop record holds nothing once a reading of its window measured no earlier exists.
 
   Returns:
-    True while at least one record with an unexpired reset timestamp exists that belongs to the caller's account
-    or carries no account.
+    True while at least one record of the caller's account, or one without an account, holds the call: its window is
+    closed or spent to 0.97 and has not reset, or its paid overage is still running.
   """
 
   # Contract:
@@ -162,30 +194,81 @@ def is_raised() -> bool:
 
   # Contract:
   # A record raised under a different account identity than the caller's own never gates
-  # the call; a record carrying no account field gates every caller on this host,
+  # the call; a record carrying no account field is judged for every caller on this host,
   # whatever account it runs under.
 
-  base = flag_dir()
+  # Contract:
+  # A measured share at or above `WARNING_THRESHOLD`, the runtime's shipped default, MUST hold the call whatever
+  # status the provider gave it. The early-warning status alone NEVER holds: a record without a measured share does
+  # not hold on spend.
 
-  # guard: no writer has ever raised the flag on this host
-  if not base.is_dir():
+  # Contract:
+  # A stop record holds nothing once a reading of the same window measured no earlier exists; the reading alone is
+  # judged instead.
+
+  # Domain(runtime.job-execution):
+  # # Guard of a caller without settings
+  # A third-party daemon that calls through the standalone wrapper belongs to no configured project, so it has no
+  # threshold of its own and no trigger to switch off. It is held once 97% of a window is spent, the shipped default,
+  # and also by a closed window and by paid overage. An operator's release concerns one project, so it dismisses
+  # nothing for such a caller: it waits until what holds it resets, or until a newer reading of the window no longer
+  # holds it.
+
+  # RuntimeError is what `Path.home()` raises when no home directory resolves and no
+  # cache-home override is set; with no locatable directory nothing can hold the call
+  try:
+    base = flag_dir()
+  except RuntimeError as error:
+    sys.stderr.write(f"{STDERR_PREFIX} cannot locate the flag directory: {error}\n")
     return False
   now = time.time()
 
-  # loop-invariant: the reader's own identity, checked against every record below
+  # the last reading of each window of the caller's own account decides first
   own = read_account_identity()
+  readings = dict(_read_records(base / READINGS_DIR, own))
+  if any(_is_holding(reading, now) for reading in readings.values()):
+    return True
+
+  # a stop record holds until its reset, unless a reading taken no earlier says how the window stands now
+  # waiver: record field names shared with rate_limit_flag.py, duplicated by the standalone contract
+  return any(
+    _is_holding(entry, now) for window, entry in _read_records(base, own)
+    if window not in readings
+    or _to_number(readings[window].get("measured_at")) < _to_number(entry.get("written_at"))
+  )
+
+
+def _read_records(directory: Path, own: str) -> list[tuple[str, dict]]:
+  """
+  Read the usable record files of one directory that concern the given account.
+
+  Args:
+    directory: Directory holding one record file per window and account; it need not exist.
+    own: The account identity of the caller.
+
+  Returns:
+    The window name and parsed record of each usable record of the account or without an account, expired ones
+    included, in file-name order.
+  """
+  # the directory itself may be out of reach, which reads as nothing stored
   try:
-    names = sorted(os.listdir(base))
+    # guard: no writer has ever stored a record here
+    if not directory.is_dir():
+      return []
+    names = sorted(os.listdir(directory))
   except OSError as error:
-    sys.stderr.write(f"{STDERR_PREFIX} cannot list {base}: {error}\n")
-    return False
+    sys.stderr.write(f"{STDERR_PREFIX} cannot list {directory}: {error}\n")
+    return []
+
+  # every record file is read and judged on its own; one bad file never stops the scan
+  found: list[tuple[str, dict]] = []
   for name in names:
     # guard: only record files belong to this contract
     # waiver: filesystem suffix idiom, not a domain key
     if not name.endswith(".json"):
       continue
     try:
-      entry = json.loads((base / name).read_text(encoding = "utf-8"))
+      entry = json.loads((directory / name).read_text(encoding = "utf-8"))
     # ValueError covers both a JSON parse failure and a file that is not valid UTF-8
     except (OSError, ValueError) as error:
       sys.stderr.write(f"{STDERR_PREFIX} ignoring unreadable record {name}: {error}\n")
@@ -208,17 +291,76 @@ def is_raised() -> bool:
       sys.stderr.write(f"{STDERR_PREFIX} ignoring record {name}: reset time is not a number naming a date\n")
       continue
 
-    # an expired reset timestamp holds nothing up
-    if now >= float(resets):
-      continue
-
     # another account's window says nothing about this caller's budget; a record
     # without the field predates the scoping and stays visible to everyone
     owner = entry.get(_ACCOUNT_FIELD)
     if isinstance(owner, str) and owner and owner != own:
       continue
+    # waiver: filesystem suffix idiom, not a domain key
+    found.append(( name.removesuffix(".json").partition(_NAME_SEP)[0], entry ))
+  return found
+
+
+def _is_holding(record: dict, now: float) -> bool:
+  """
+  Report whether one record stops a headless call at the given moment.
+
+  Args:
+    record: A stored reading or stop record with a usable reset time.
+    now: The current time in epoch seconds.
+
+  Returns:
+    True while the window is closed or spent to the threshold and has not reset, or paid overage is running.
+  """
+  # waiver: record field names shared with rate_limit_flag.py, duplicated by the standalone contract
+  resets = float(record["resets_at"])
+  # waiver: record field name shared with rate_limit_flag.py, duplicated by the standalone contract
+  spent = _to_number(record.get("utilization")) >= WARNING_THRESHOLD
+  # waiver: record field name shared with rate_limit_flag.py, duplicated by the standalone contract
+  if now < resets and (record.get("status") == _REJECTED or spent):
     return True
-  return False
+
+  # paid overage reopens on a clock of its own; without a usable one the window's reset bounds it
+  # waiver: record field names shared with rate_limit_flag.py, duplicated by the standalone contract
+  overage_resets = _to_number(record.get("overage_resets_at")) or resets
+  # waiver: record field name shared with rate_limit_flag.py, duplicated by the standalone contract
+  return record.get("is_using_overage") is True and now < overage_resets
+
+
+def _to_number(value: object) -> float:
+  """
+  Read a stored or received field as a finite number.
+
+  Args:
+    value: The field's value, of any type.
+
+  Returns:
+    The number, or 0.0 when the value is absent, not a number, or not finite.
+  """
+  number = _read_number(value)
+  return number if number is not None else 0.0
+
+
+def _read_number(value: object) -> float | None:
+  """
+  Read a field as a finite number, telling an unusable value from a zero.
+
+  Args:
+    value: The field's value, of any type.
+
+  Returns:
+    The number, or None when the value is absent, not a number, or not finite.
+  """
+  # guard: neither text nor a flag is a measurement
+  if not isinstance(value, (int, float)) or isinstance(value, bool):
+    return None
+
+  # an integer beyond the float range is as unusable as an infinity
+  try:
+    number = float(value)
+  except OverflowError:
+    return None
+  return number if math.isfinite(number) else None
 
 
 def parse_frames(text: str) -> list[dict]:
@@ -231,7 +373,21 @@ def parse_frames(text: str) -> list[dict]:
   Returns:
     The payload dicts in the order they appeared; empty when the text carries none.
   """
-  found: list[dict] = []
+  return [ info for info, _ in _parse_events(text) ]
+
+
+def _parse_events(text: str) -> list[tuple[dict, float]]:
+  """
+  Extract every rate-limit payload of a stream-json text with the time it was measured.
+
+  Args:
+    text: Raw stream-json output, one or more lines.
+
+  Returns:
+    Each payload and its time in epoch seconds, in the order they appeared; the current time stands in for a
+    stamp that is absent, unreadable or in the future.
+  """
+  found: list[tuple[dict, float]] = []
   for line in text.splitlines():
     raw = line.strip()
 
@@ -251,39 +407,47 @@ def parse_frames(text: str) -> list[dict]:
     # waiver: external Claude Code stream-json field name, not an internal key
     info = frame.get("rate_limit_info")
     if isinstance(info, dict):
-      found.append(info)
+      # waiver: external Claude Code stream-json field name, not an internal key
+      found.append(( info, _read_stamp(frame.get("written_at")) ))
   return found
+
+
+def _read_stamp(raw: object) -> float:
+  """
+  Read a frame's own time stamp.
+
+  Args:
+    raw: The stamp as the frame carried it, an ISO 8601 text when present.
+
+  Returns:
+    The stamp in epoch seconds, or the current time when it is absent, unreadable or in the future.
+  """
+  now = time.time()
+
+  # guard: a frame of an older Claude Code carries no stamp
+  if not isinstance(raw, str):
+    return now
+  try:
+    stamp = datetime.fromisoformat(raw)
+    return min(now, (stamp if stamp.tzinfo is not None else stamp.replace(tzinfo = UTC)).timestamp())
+  except (ValueError, OverflowError, OSError):
+    return now
 
 
 def evaluate_trigger(info: dict) -> str | None:
   """
-  Decide whether a rate-limit payload trips the guard.
-
-  All three triggers are permanently active — the wrapper has no configuration.
+  Decide whether a rate-limit payload reports a stop by the provider.
 
   Args:
     info: One rate-limit payload as carried by a stream frame.
 
   Returns:
-    The trigger token that fired, or None when the payload is benign.
+    The trigger token of the stop, or None when the provider still serves the account within its window.
   """
-
-  # Domain(runtime.job-execution):
-  # # Immediate trigger, no warning threshold
-  # A daemon with its own configuration can tolerate an early rate-limit warning up to a chosen
-  # share of the window before it actually stops. A standalone wrapper substituted for a
-  # third-party daemon's own launch command carries no such per-daemon configuration to read a
-  # threshold from, so it treats any warning or rejection frame as an immediate trigger instead —
-  # trading the daemon's graduated tolerance for a simpler rule that is safe for every caller
-  # regardless of what it knows about itself.
-
+  # the provider status that closes a window
   # waiver: external Claude Code stream-json field name, not an internal key
-  status = info.get("status")
-
-  # the two provider statuses that close a window
-  # waiver: provider status tokens, a fixed external contract
-  if status in ("allowed_warning", "rejected"):
-    return str(status)
+  if info.get("status") == _REJECTED:
+    return _REJECTED
 
   # spend has crossed into paid overage — an absent field means unknown, never "no"
   # waiver: external Claude Code stream-json field name, not an internal key
@@ -293,9 +457,235 @@ def evaluate_trigger(info: dict) -> str | None:
   return None
 
 
-def save_record(info: dict, trigger: str) -> None:
+def save_readings(text: str) -> None:
   """
-  Persist one raised window to the host-local flag directory.
+  Store the last reading of every window the rate-limit frames of a stream-json text describe.
+
+  Guarantees:
+    - Never raises: a failure to write is reported on stderr and swallowed.
+    - Every reading is offered to the shared store, with no threshold or trigger filtering it.
+    - A stored reading is never replaced by one measured before it, unless the stored one is stamped in the future.
+    - A stop by the provider, a closed window or paid overage, is also stored as a record a reader of an earlier
+      version holds on; a mere reading never is.
+
+  Notes:
+    - Writes under the host-local flag directory and may block while another writer replaces a reading.
+
+  Args:
+    text: Raw stream-json output, one or more lines.
+  """
+
+  # Contract:
+  # This function NEVER raises into the process it guards; a write failure is reported on stderr and swallowed.
+
+  # Contract:
+  # Every reading MUST be stored whether or not it reaches any threshold: other projects of the account judge it by
+  # their own settings.
+
+  # Contract:
+  # A stored reading is NEVER replaced by one of the same window and account measured before it, in whatever order
+  # the two are recorded. The one exception is a stored reading stamped in the future: it is a clock error and is
+  # replaced.
+
+  # Contract:
+  # Only a stop by the provider, a closed window or paid overage, leaves a record directly in the flag directory; a
+  # mere reading or an early warning never does, so a reader of an earlier version, which holds on every such
+  # record, is not stopped by it.
+
+  events = _parse_events(text)
+
+  # guard: the text carries no reading — the account is not worth resolving
+  if not events:
+    return
+  account = read_account_identity()
+  for info, measured_at in events:
+    for window, reading in _build_readings(info, measured_at, account).items():
+      _save_reading(window, reading)
+
+    # a stop by the provider is also left where a reader of the previous version looks for it
+    if (trigger := evaluate_trigger(info)) is not None:
+      save_record(info, trigger, measured_at = measured_at)
+
+
+def _build_readings(info: dict, measured_at: float, account: str) -> dict[str, dict]:
+  """
+  Turn one rate-limit payload into a reading per window it describes.
+
+  Args:
+    info: One rate-limit payload as carried by a stream frame.
+    measured_at: The time the payload was measured, in epoch seconds.
+    account: The identity of the account the payload describes.
+
+  Returns:
+    The reading of each window by window name; a window with neither a utilization nor a stop is left out.
+  """
+  # every window the payload lists, then the one it is about, whose top-level fields win
+  # waiver: external Claude Code stream-json field names, not internal keys
+  listed = info.get("unifiedWindows")
+  windows = {
+    _window_key(name): entry for name, entry in listed.items() if isinstance(entry, dict)
+  } if isinstance(listed, dict) else {}
+  # waiver: external Claude Code stream-json field name, not an internal key
+  own = _window_key(info.get("rateLimitType"))
+  windows[own] = {
+    **windows.get(own, {}),
+    # waiver: external Claude Code stream-json field names, not internal keys
+    **{ key: info[key] for key in ("status", "utilization", "resetsAt") if info.get(key) is not None },
+  }
+
+  # overage belongs to the account, so every window of the payload carries it
+  # waiver: external Claude Code stream-json field name, not an internal key
+  overage = info.get("isUsingOverage") is True
+  # waiver: external Claude Code stream-json field name, not an internal key
+  overage_resets = _to_number(info.get("overageResetsAt"))
+
+  # one reading per window that has something to say
+  readings: dict[str, dict] = {}
+  for window, entry in windows.items():
+    # waiver: external Claude Code stream-json field name, not an internal key
+    utilization = _read_number(entry.get("utilization"))
+    # waiver: external Claude Code stream-json field name, not an internal key
+    status = str(entry.get("status") or "")
+
+    # guard: nothing was measured and nothing is closed, so the last reading stands
+    if utilization is None and status != _REJECTED and not overage:
+      continue
+    # waiver: record field names, a fixed cross-writer contract; "resetsAt" is the provider's
+    dated = { **info, "resetsAt": entry.get("resetsAt") }
+    readings[window] = {
+      "utilization": utilization,
+      "resets_at": _compute_reset(dated, _REJECTED, window),
+      "overage_resets_at": overage_resets if overage_resets and _is_date(overage_resets) else None,
+      "status": status,
+      "is_using_overage": overage,
+      "measured_at": measured_at,
+      "writer": _WRITER,
+      _ACCOUNT_FIELD: account,
+    }
+  return readings
+
+
+def _save_reading(window: str, reading: dict) -> None:
+  """
+  Replace the stored reading of one window and account unless the stored one is newer.
+
+  A stored reading stamped in the future is replaced. A reading without a utilization keeps the share stored for a
+  window that had not reset when the new reading was measured. Any failure to store the reading is reported on stderr
+  and swallowed.
+
+  Notes:
+    - Writes under the host-local flag directory and may block while another writer replaces a reading.
+
+  Args:
+    window: The window's name, safe as a file-name part.
+    reading: The reading to store.
+  """
+  # noinspection PyBroadException
+  try:
+    # waiver: filesystem suffix idiom, shared with rate_limit_flag.py
+    target = flag_dir() / READINGS_DIR / f"{window}{_NAME_SEP}{reading[_ACCOUNT_FIELD]}.json"
+    target.parent.mkdir(parents = True, exist_ok = True)
+
+    # the comparison and the replace are one step under the lock, so a slower writer never undoes a newer reading
+    # waiver: stdlib file-mode idiom
+    with open(target.parent / _LOCK_NAME, "a", encoding = "utf-8") as lock:
+      fcntl.flock(lock, fcntl.LOCK_EX)
+      try:
+        stored = json.loads(target.read_text(encoding = "utf-8"))
+      except (OSError, ValueError):
+        stored = None
+
+      # guard: a newer reading is stored; one stamped in the future is a clock error and is replaced
+      # waiver: record field name shared with rate_limit_flag.py, duplicated by the standalone contract
+      if isinstance(stored, dict) and reading["measured_at"] < _to_number(stored.get("measured_at")) <= time.time():
+        return
+
+      # a stop that names no utilization measured nothing, so the share last measured in the same window stands
+      # waiver: record field names shared with rate_limit_flag.py, duplicated by the standalone contract
+      if (
+        isinstance(stored, dict) and reading["utilization"] is None
+        and _to_number(stored.get("resets_at")) > reading["measured_at"]
+      ):
+        # waiver: record field name shared with rate_limit_flag.py, duplicated by the standalone contract
+        reading = { **reading, "utilization": _read_number(stored.get("utilization")) }
+      _replace_json(target, reading)
+  # waiver: the guard must never take down the daemon it protects, whatever the write failure was
+  # pylint: disable-next=broad-exception-caught
+  except Exception as error:
+    sys.stderr.write(f"{STDERR_PREFIX} cannot write rate-limit reading: {error}\n")
+
+
+def _replace_json(target: Path, entry: dict) -> None:
+  """
+  Write one record file in a single atomic step, leaving no temporary file behind on a failure.
+
+  Args:
+    target: The record file; its directory exists.
+    entry: The record to store.
+
+  Raises:
+    OSError: If the record cannot be written.
+  """
+  # atomic replace so a concurrent reader never sees a half-written record
+  # waiver: temp-file naming idiom, not a domain constant
+  fd, tmp = tempfile.mkstemp(prefix = ".flag.", suffix = ".tmp", dir = str(target.parent))
+  # noinspection PyBroadException
+  try:
+    # waiver: stdlib file-mode idiom
+    with os.fdopen(fd, "w", encoding = "utf-8") as fh:
+      json.dump(entry, fh, indent = 2)
+    os.replace(tmp, target)
+  except Exception:
+    # best-effort cleanup before surfacing the failure — nothing on this host ever
+    # collects an orphan temp file in the shared flag directory
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise
+
+
+def _window_key(raw: object) -> str:
+  """
+  Derive the file-name part naming a window.
+
+  Args:
+    raw: The window type as the provider sent it.
+
+  Returns:
+    The window type when it is safe as a path segment, else the unknown stem.
+  """
+  return raw if isinstance(raw, str) and raw and set(raw) <= _SAFE_KEY_CHARS else UNKNOWN_KEY
+
+
+def _compute_reset(info: dict, trigger: str, window: str) -> float:
+  """
+  Compute when the stop a trigger names ends.
+
+  Args:
+    info: One rate-limit payload as carried by a stream frame.
+    trigger: The trigger token the reset is wanted for.
+    window: The window's name, used in the diagnostic line.
+
+  Returns:
+    The reset time in epoch seconds; the fallback expiry when the payload names none that can be read as a date.
+  """
+  # an overage trigger is bounded by the overage window, every other trigger by the plain one
+  # waiver: external Claude Code stream-json field names, not internal keys
+  order = ("overageResetsAt", "resetsAt") if trigger == "overage" else ("resetsAt", "overageResetsAt")
+  resets = next(( info[key] for key in order if isinstance(info.get(key), (int, float)) ), None)
+
+  # guard: a reset no date can hold (milliseconds sent as seconds, overflow, non-finite) is
+  # repaired to absent, so every reader can still format the record it lands on
+  if resets is not None and not _is_date(resets):
+    sys.stderr.write(f"{STDERR_PREFIX} ignoring reset {resets!r} for {window} — not representable as a date\n")
+    resets = None
+  return resets if resets is not None else time.time() + FALLBACK_TTL_SEC
+
+
+def save_record(info: dict, trigger: str, *, measured_at: float | None = None) -> None:
+  """
+  Persist one stop by the provider to the host-local flag directory.
 
   Best-effort: a write failure is reported on stderr and swallowed — the guard must never take
   down the daemon it protects.
@@ -307,8 +697,9 @@ def save_record(info: dict, trigger: str) -> None:
     - Never raises: a write failure of any kind is reported on stderr and swallowed instead of
       propagating to the caller.
     - A failed write leaves no temporary file behind in the flag directory.
-    - A written record carries the writer's account identity, so it gates every reader running under the
-      same account, wrapper or runtime.
+    - A written record carries the writer's account identity, so it reaches every reader running under the same
+      account, wrapper or runtime, and no reader of another; it stops counting once the window's reset time passes
+      or a reading of the same window measured no earlier takes its place.
     - A record is filed per (window, account) under the same file-name scheme the runtime uses, so two accounts
       raising the same window never overwrite each other's records.
     - A written record always carries a reset time that can be read as a calendar date; a reset the payload
@@ -318,6 +709,7 @@ def save_record(info: dict, trigger: str) -> None:
   Args:
     info: The rate-limit payload that raised the flag.
     trigger: The trigger token that fired for this payload.
+    measured_at: The time the payload was measured, in epoch seconds; None for the current time.
   """
 
   # Contract:
@@ -328,8 +720,10 @@ def save_record(info: dict, trigger: str) -> None:
   # A failed write leaves no temporary file behind in the shared flag directory.
 
   # Contract:
-  # A written record carries the writer's account identity, so it gates every reader
-  # running under the same account, whether that reader is the wrapper or the runtime.
+  # A written record carries the writer's account identity, so it reaches every reader running
+  # under the same account, wrapper or runtime, and no reader of another. It stops counting once
+  # the window's reset time passes, or once a reading of the same window measured no earlier takes
+  # its place.
 
   # Contract:
   # Records are filed per (window, account) under the same file-name scheme the runtime uses,
@@ -344,30 +738,13 @@ def save_record(info: dict, trigger: str) -> None:
 
   now = time.time()
 
-  # an overage trigger is bounded by the overage window, every other trigger by the plain one
-  # waiver: external Claude Code stream-json field names, not internal keys
-  first, second = ("overageResetsAt", "resetsAt") if trigger == "overage" else ("resetsAt", "overageResetsAt")
-  resets: int | float | None = None
-  for key in (first, second):
-    value = info.get(key)
-    if isinstance(value, (int, float)):
-      resets = value
-      break
-
-  # derive the per-window filename, trusting only the known alphabet as a path segment
+  # the window names the file, the reset bounds the record
   # waiver: external Claude Code stream-json field name, not an internal key
-  raw_key = info.get("rateLimitType")
-  window = raw_key if isinstance(raw_key, str) and raw_key and set(raw_key) <= _SAFE_KEY_CHARS else UNKNOWN_KEY
-
-  # guard: a reset no date can hold (milliseconds sent as seconds, overflow, non-finite) is
-  # repaired to absent, so every reader can still format the record it lands on
-  if resets is not None and not _is_date(resets):
-    sys.stderr.write(f"{STDERR_PREFIX} ignoring reset {resets!r} for {window} — not representable as a date\n")
-    resets = None
+  window = _window_key(info.get("rateLimitType"))
+  effective = _compute_reset(info, trigger, window)
 
   # a record born expired protects nothing — the warning is the only clock-skew signal a
   # third-party daemon's host ever emits
-  effective = resets if resets is not None else now + FALLBACK_TTL_SEC
   if effective <= now:
     sys.stderr.write(
       f"{STDERR_PREFIX} record for {window} is already expired on write "
@@ -387,7 +764,7 @@ def save_record(info: dict, trigger: str) -> None:
     "is_using_overage": info.get("isUsingOverage") is True,
     "trigger": trigger,
     "writer": _WRITER,
-    "written_at": now,
+    "written_at": measured_at if measured_at is not None else now,
     _ACCOUNT_FIELD: account,
   }
   # noinspection PyBroadException
@@ -395,26 +772,9 @@ def save_record(info: dict, trigger: str) -> None:
     # one file per (window, account), named exactly as rate_limit_flag.py names it — two accounts
     # raising the same window must never overwrite each other's records
     # waiver: filesystem suffix idiom and record-name separator, shared with rate_limit_flag.py
-    target = flag_dir() / f"{window}--{account}.json"
+    target = flag_dir() / f"{window}{_NAME_SEP}{account}.json"
     target.parent.mkdir(parents = True, exist_ok = True)
-
-    # atomic replace so a concurrent reader never sees a half-written record
-    # waiver: temp-file naming idiom, not a domain constant
-    fd, tmp = tempfile.mkstemp(prefix = ".flag.", suffix = ".tmp", dir = str(target.parent))
-    # noinspection PyBroadException
-    try:
-      # waiver: stdlib file-mode idiom
-      with os.fdopen(fd, "w", encoding = "utf-8") as fh:
-        json.dump(entry, fh, indent = 2)
-      os.replace(tmp, target)
-    except Exception:
-      # best-effort cleanup before surfacing the failure below — nothing on this host ever
-      # collects an orphan temp file in the shared flag directory
-      try:
-        os.unlink(tmp)
-      except OSError:
-        pass
-      raise
+    _replace_json(target, entry)
   # waiver: the guard must never take down the daemon it protects, whatever the write failure was
   # pylint: disable-next=broad-exception-caught
   except Exception as error:
@@ -505,7 +865,7 @@ def run_streaming(real: str, argv: list[str]) -> int:
   Run a stream-json headless call, forwarding its output while reading rate-limit frames.
 
   Stdout lines are forwarded verbatim as they arrive, so the caller's own stream parsing is
-  unaffected; each line is also offered to the frame reader, and any tripped trigger is recorded.
+  unaffected; the rate-limit readings the stream carries are shared with the host.
 
   Guarantees:
     - Every stdout line reaches the caller unmodified and as soon as it arrives, before
@@ -533,9 +893,7 @@ def run_streaming(real: str, argv: list[str]) -> int:
       for line in proc.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
-        for info in parse_frames(line):
-          if (trigger := evaluate_trigger(info)) is not None:
-            save_record(info, trigger)
+        save_readings(line)
     proc.wait()
     return proc.returncode
 
@@ -564,11 +922,10 @@ def main(argv: list[str]) -> int:
 
   # Domain(runtime.job-execution):
   # # Guard scope: headless calls only
-  # The rate-limit guard protects unattended, automated calls from burning tokens against a
-  # closed window — it was never meant to stand between an operator and their own interactive
-  # session. An interactive invocation always passes straight through with no check at all; only
-  # a headless, non-interactive call is ever subject to refusal, since that is the shape every
-  # unattended daemon actually uses to spend tokens on its own.
+  # The rate-limit guard protects unattended, automated calls from burning tokens against a closed or nearly spent
+  # window — it was never meant to stand between an operator and their own interactive session. An interactive
+  # invocation always passes straight through with no check at all; only a headless, non-interactive call is ever
+  # subject to refusal, since that is the shape every unattended daemon actually uses to spend tokens on its own.
 
   # Contract:
   # An interactive (non-headless) invocation always passes straight through with no

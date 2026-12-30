@@ -19,7 +19,9 @@ Each entry under `routines` may carry an optional `type` field. Default is `subp
 
 `command`, `expert`, and `request` are absent from both columns on purpose: they sit in every type's optional set, and the dispatch shape across them is enforced separately by `_validate_command_or_expert`. So **every** row above additionally requires EITHER `command` OR `expert` + `request`, never both, never neither — the § 3 contract, uniform across all five types.
 
-Every type additionally accepts the common keys `type`, `priority`, `protocol` / `protocols`, `ignore_halt`, `hooks_enabled`, and `git_author` (plus the retired `isolate` / `allow_merge`, accepted but ignored) — `hooks_enabled` is the allow-list of lazycortex hook short names this routine's own subprocess may run (empty or absent silences all of them). `ignore_halt` lets a routine tick while the daemon is halted AND skips the post-tick working-tree check for it, so a routine that carries it must report its own failures.
+Which commands run, which settings file holds one, and how to write your own: `lazy-core.routine-commands.md`.
+
+Every type additionally accepts the common keys `type`, `priority`, `protocol` / `protocols`, `ignore_halt`, `hooks_enabled`, `git_author`, `provider`, `model`, and `run_when` (plus the retired `isolate` / `allow_merge`, accepted but ignored) — `hooks_enabled` is the allow-list of lazycortex hook short names this routine's own subprocess may run (empty or absent silences all of them). `ignore_halt` lets a routine tick while the daemon is halted AND skips the post-tick working-tree check for it, so a routine that carries it must report its own failures.
 
 `git_author` (`{name, email}`, the same shape as an expert entry's block) names the bot identity for any commits the routine's own subprocess makes: the daemon exports `GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL` into every command-shape spawn via `build_routine_subprocess_env`, same coverage as the pump gives expert jobs. Committer is deliberately untouched — both consumers of automatic-commit identity (loop-detect and the coordinators' operator-vs-bot check) read the author. Canonical form: `<routine-family>@bot.invalid` (the RFC 2606 `.invalid` TLD is undeliverable by construction). Absent key is not an error — the routine commits under the daemon process's identity, as before. Loop-detect collects `git_author.email` from routines and experts alike, so a deterministic routine cycling on its own diff halts the daemon the same way an expert does.
 
@@ -32,6 +34,63 @@ Every type additionally accepts the common keys `type`, `priority`, `protocol` /
 Closed-set strict validation: unknown type, unknown field, missing required, or per-type custom constraint violation → `RoutineConfigError` at registration time. The daemon re-validates every entry each time it loads the registry, so an entry written by hand, seeded by an install skill, or left behind by a schema change is rejected on read rather than at first dispatch — see `lazy-core.state-schema.md` § 10.
 
 **Common optional fields (any type):** `protocol: <ref>` or `protocols: [<ref>, ...]` — declares which protocol(s) the routine's dispatched jobs follow. The dispatcher resolves each ref via `reference_resolver.resolve(..., category="protocols", ...)` and threads the resolved paths through to each job's `config.json`. Protocols are routine-side, not expert-side — expert entries in `lazy.settings.json[experts]` do NOT carry a `protocol` field. See `lazy-core.expert-protocols-contract.md`.
+
+**Provider and model of a routine's jobs (any type):** `provider: <name>` and `model: <tier>` go before the expert's own values for every job the routine queues, a `command` routine's included: its subprocess receives `LAZYCORTEX_DISPATCHING_ROUTINE`, and each job it dispatches records the routine as `dispatched_by`.
+
+- `provider`: a name in the local overlay's `providers`, or `claude` for the Claude subscription.
+- `model`: one of `fable`, `opus`, `sonnet`, `haiku`, on every provider.
+- A key left out keeps the expert's value. A routine that sends an expert to another provider sets `model` too when the expert pins a full model name, because a provider takes a tier only.
+- Both are read again when the job starts, so a changed routine moves the jobs already queued.
+
+**Conditions on the spent week (any type):** `run_when: [<rule>, ...]` names when the routine may queue work. Every condition of a rule must hold, and one rule that holds is enough. Without the key the routine always runs.
+
+| Condition | Value | Holds when |
+|---|---|---|
+| `spent_below_percent` / `spent_above_percent` | 0–100 | the spent percent of the week is strictly below / above the value |
+| `window_day_from` / `window_day_to` | whole number 1–7 | the day of the week is not before / not after the value; day 1 starts at the reset |
+| `pace_below_percent` / `pace_above_percent` | 0 or more | the spend against the part of the week gone by is strictly below / above the value; 100 is an even spend |
+| `hours_to_reset_below` / `hours_to_reset_above` | 0–168 | strictly fewer / more hours than the value are left to the reset |
+
+- The week is that of the routine's `provider`, else of its expert's, else of `claude`. A `command` routine without `provider` is judged by `claude`.
+- Spent percent unknown, or measured before the last reset: the routine does not run.
+- No rule holds: the tick queues nothing, exits 0 with the note `no rule of run_when holds`, opens no incident, and the next due time asks again. An `inbox` routine still settles its finished jobs; a `git` routine keeps its cursor, so the changes wait for the next tick that runs.
+- `daemon.rate_limit_guard.stop_at_percent` still decides whether a queued job starts (`lazy-core.runtime-schema.md` § 2).
+
+`RoutineConfigError` at registration and at every read of the registry. A mistake about the provider leaves out this routine alone, with one `routine:<name>` incident:
+
+- `run_when` for a provider whose `billing` is `api`: it is paid per token and has no window to use up.
+- `provider`, or the provider `run_when` is judged by, not declared in the checkout's local overlay or not valid.
+
+A mistake in the entry itself halts the daemon like any malformed entry:
+
+- An empty `run_when` or an empty rule, an unknown condition, a value out of its range, or `window_day_from` after `window_day_to`.
+- `model` outside the four tiers.
+- Any of the three keys on `lazy-expert.pump`, which runs the jobs of every provider.
+
+Two rules, either of which lets the routine run: on day 6 with less than 60 percent spent, or at any time the spend is behind an even pace.
+
+```json
+{ "type": "schedule", "cron": "0 * * * *", "expert": "<name>", "request": { "task": "<text>" },
+  "provider": "chatgpt", "model": "opus",
+  "run_when": [
+    { "window_day_from": 6, "window_day_to": 6, "spent_below_percent": 60 },
+    { "pace_below_percent": 100 }
+  ] }
+```
+
+**Parallel mark of a routine's jobs (any type, `expert` + `request` shape only):** `parallel: {"paths": [...], "keys": [...]}` marks every job the routine queues as allowed to run beside another one and names what the job will change. The meaning of the object, what counts as a conflict, and that the mark does not affect the launch yet: `lazy-core.expert-runtime-schema.md` § Parallel mark.
+
+- Elements of `paths` and `keys` take the same placeholders as this type's `request`: `{file}` for `inbox` and `md-scan`, `{cron_fire_ts}` and `{cron_fire_unix}` for `schedule`, the item's variables for `git`. A `subprocess` routine substitutes nothing, so its elements are literal text.
+- An element that is exactly one list placeholder (`"{paths}"` of a `git` routine) adds each member of the list as its own element.
+- In `paths`, an absolute path inside the repository becomes a path from its root, so `{file}` and `{file}/**` work. In a `git` routine with `repo_dir`, an element that begins with a path placeholder is read from the root of the watched repository and converted the same way; any other element is read from the root of the daemon's repository.
+- An item outside the repository is named in `keys`. In `paths` it is refused: no job is queued for it, and the tick result carries a non-zero `exit` and an `error`. The other items of the tick are dispatched as usual, and a `git` routine retries the refused item on the next tick.
+- `RoutineConfigError` at registration: the field beside `command`, a value that breaks the shape above, an element with a malformed placeholder, or an element of `paths` without a placeholder that is absolute or leaves the root. An element with a placeholder is checked at the tick, once rendered.
+
+```json
+{ "type": "inbox", "inbox_dir": "inbox", "interval_sec": 60,
+  "expert": "<name>", "request": { "file": "{file}" },
+  "parallel": { "paths": [ "{file}" ], "keys": [ "mailbox:family" ] } }
+```
 
 **Retired worktree-isolation fields (any type):** `isolate` and `allow_merge` belonged to the retired routine-side worktree path. They are still ACCEPTED by validation (a consumer's config must not start failing over a dead flag) but ignored, with a stderr warning per occurrence; `lazy-core.doctor` / `lazy-core.autocheckup` offer the prune. Job-level isolation lives in `experts[<name>].workspace` instead — see `lazy-core.expert-runtime-schema.md` § Workspace.
 
@@ -181,7 +240,7 @@ The optional `filter` key on `inbox`, `git`, and `md-scan` routines is a composi
 
 **`filter.frontmatter`** — per-key `{ in, not_in }` predicates applied to the item's parsed YAML frontmatter. `in` (allow-list) and `not_in` (deny-list) both AND with each other and with other keys. `null` in either list matches a missing key or an explicit `null`. Non-markdown items and unreadable files parse to `{}` — a `null`-accepting predicate keeps them; a value-requiring predicate drops them. The legacy bare-list/scalar form is rejected.
 
-**`filter.folder_note`** (tri-state) — constrains matches by folder-note status. A file `p` is a folder note iff `Path(p).stem == Path(p).parent.name` (e.g. `plugins/claude/lazycortex-core/lazycortex-core.md`). Obsidian plugin settings are never consulted; the convention is hardcoded.
+**`filter.folder_note`** (tri-state) — constrains matches by folder-note status. A file `p` is a folder note iff `Path(p).stem == Path(p).parent.name` (e.g. `plugins/claude/lazycortex-core/lazycortex-core.md`) and its frontmatter carries no non-empty `spec_doc_type`. A file with that key is a spec document that keeps its further files in a folder of its own name: it counts as a document, so `false` keeps it and `true` drops it. Obsidian plugin settings are never consulted; the convention is hardcoded.
 
 | Value | Effect |
 |---|---|

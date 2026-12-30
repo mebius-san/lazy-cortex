@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -52,6 +52,9 @@ import doc_class as _doc_class  # noqa: E402  # pylint: disable=import-error,wro
 import finalize as _finalize  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -61,7 +64,13 @@ import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-i
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_journal as _journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import review_note_ops as _note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import size_gate as _size_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import writer_dispatch as _writer_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -567,6 +576,7 @@ class _Subject:
   Attributes:
     NEXT_MAIN: A main writer landed and the next one was dispatched.
     LAST_MAIN: The last main writer landed and the operator has the turn.
+    SHORTEN: A main writer landed a file above its size limit and has the turn again.
     AUTORUN_APPROVE: The last main writer landed under autorun and the validators were dispatched.
     AUTORUN_CAP: The last main writer landed under autorun at the cycle cap.
     CLEAN_FINALIZE: The validators finished clean and the document goes to finalize.
@@ -578,6 +588,8 @@ class _Subject:
   NEXT_MAIN = "review: {expert} landed, round {round}, {next} dispatched"
   # The last main writer landed and the operator has the turn.
   LAST_MAIN = "review: {expert} landed, round {round}, awaiting operator"
+  # A main writer landed a file above its size limit and has the turn again.
+  SHORTEN = "review: {expert} landed, back to shorten {files}"
   # The last main writer landed under autorun and the validators were dispatched.
   AUTORUN_APPROVE = "review: {expert} landed, autorun approve {cycle}/{cap}, validators dispatched"
   # The last main writer landed under autorun at the cycle cap.
@@ -611,6 +623,7 @@ class Wire:
     FAILED: The jobs a landing retired without applying their result.
     UNCONSUMED: The jobs whose results a landing could not take back out.
     STALE: The mark of a retired job the operator overtook.
+    STALE_PARTS: The summary's files the operator changed after the writer was asked.
     ACTION: The verdict field of a coordinator dispatch.
     ACTION_DISPATCHED: The `ACTION` value of a queued coordinator job.
     COMMITTED: Whether a wake commit was made.
@@ -656,6 +669,8 @@ class Wire:
   UNCONSUMED = "unconsumed"
   # The mark of a retired job the operator overtook.
   STALE = "stale"
+  # The summary's files the operator changed after the writer was asked.
+  STALE_PARTS = "stale_parts"
   # The verdict field of a coordinator dispatch.
   ACTION = "action"
   # The `ACTION` value of a queued coordinator job.
@@ -687,8 +702,6 @@ class Wire:
 # A question or a decision candidate the operator has yet to answer, at the head of a quoted callout.
 _QUESTION_RE = re.compile(r"^>\s*\[!(?:question|decision-candidate)\]", re.MULTILINE)
 
-# One recorded line of the history section.
-_HISTORY_LINE_RE = re.compile(r"^\s*-\s+\S", re.MULTILINE)
 
 # The encoding of every text file this module reads and writes.
 _ENCODING = "utf-8"
@@ -698,6 +711,9 @@ _APPEND_MODE = "a"
 
 # The folder of a job bundle that holds what the expert produced.
 _RESULT_DIR = "result"
+
+# The report's entries that hold the operator's answer to a question or a decision candidate.
+_ANSWERS = ( Wire.TICKED_OPTIONS, Wire.MULTI_TICKED, Wire.BOTH_TICKED )
 
 # The separator between the document and the section in a validation job's dedup key.
 _SECTION_SEP = "#"
@@ -859,21 +875,80 @@ def _has_standing_question(text: str) -> bool:
   return _QUESTION_RE.search(_parser.strip_code_fences(text)) is not None
 
 
-def has_history_line(text: str) -> bool:
+def read_removals(response: Mapping) -> tuple[str, ...] | None:
   """
-  Report whether a document's history section holds at least one line.
+  Read what a writer says its edit turned down or took out.
+
+  Guarantees:
+    - `None` means the writer did not say; an empty tuple means it removed nothing.
 
   Args:
-    text: Full document text with LF line endings.
+    response: The writer's response.
 
   Returns:
-    `True` when the history section exists and records a line.
+    The texts, none when the writer removed nothing; `None` when the writer did not say, or said it in a shape that
+    is not a list of one-line texts.
   """
-  # the history section is known by its tag, never by its title
-  for section in _parser.parse(text).sections:
-    if _parser.is_historian_section(section.content):
-      return _HISTORY_LINE_RE.search(section.content) is not None
-  return False
+
+  # Contract:
+  # `None` means the writer did not say what its edit removed; an empty tuple means it removed nothing. The two are
+  # NEVER interchangeable.
+
+  # the writer's own statement of what its edit removed
+  removed = response.get(JobKey.HISTORY_REMOVED)
+
+  # guard: an answer that is missing or misshapen leaves the question open
+  if not isinstance(removed, list) or any(
+      not isinstance(text, str) or len(text.strip().splitlines()) != 1 for text in removed):
+    return None
+  return tuple(removed)
+
+
+def _read_part_reason(repo: Path, doc: Path, settings: dict) -> HandoverKind | None:
+  """
+  Report which operator action standing in a part of the document stops a mechanical continuation.
+
+  Args:
+    repo: Repository root.
+    doc: The review document.
+    settings: Settings-shaped dict with the `experts`, `routines` and `review` sections.
+
+  Returns:
+    The reason of the first action found, or `None` when no part holds one.
+
+  Raises:
+    GitOpsError: When the history of the parts cannot be read.
+    OSError: When a part cannot be read, or git cannot be launched.
+  """
+  reports = []
+  for part in _parts.list_parts(doc):
+    text = _atomic_io.to_lf(_atomic_io.read_text(part))[0]
+    reports.append(( text, _note_ops.build_report(text) ))
+
+  # guard: a document without parts, whose history need not be read again
+  if not reports:
+    return None
+  if any(_note_ops.has_open_command(text) for text, _report in reports):
+    return HandoverKind.OPEN_COMMAND
+  if any(report[key] for _text, report in reports for key in _ANSWERS):
+    return HandoverKind.TICKED_ANSWER
+  return HandoverKind.PART_EDIT if _coordinator_dispatch.list_operator_parts(repo, doc, settings) else None
+
+
+def _read_part_bodies(doc: Path) -> list[str]:
+  """
+  Read the text of every part of the document.
+
+  Args:
+    doc: The review document.
+
+  Returns:
+    Each part's body with LF line endings; empty for a document without parts.
+
+  Raises:
+    OSError: When a part cannot be read.
+  """
+  return [ _fm.parse(_atomic_io.to_lf(_atomic_io.read_text(part))[0])[1] for part in _parts.list_parts(doc) ]
 
 
 def _read_gesture_reason(report: dict, text: str) -> HandoverKind | None:
@@ -891,8 +966,7 @@ def _read_gesture_reason(report: dict, text: str) -> HandoverKind | None:
   checks = (
       ( bool(report[Wire.UNKNOWN_KEYS]), HandoverKind.UNKNOWN_KEYS ),
       ( _note_ops.has_open_command(text), HandoverKind.OPEN_COMMAND ),
-      ( bool(report[Wire.TICKED_OPTIONS] or report[Wire.MULTI_TICKED] or report[Wire.BOTH_TICKED]),
-        HandoverKind.TICKED_ANSWER ),
+      ( any(report[key] for key in _ANSWERS), HandoverKind.TICKED_ANSWER ),
       ( any(gesture[Wire.TICKED] for gesture in report[Wire.BANNER][Wire.GESTURES]),
         HandoverKind.BANNER_GESTURE ),
       ( any(item[Wire.TICKED] for item in report[Wire.SEND_BACK]), HandoverKind.SEND_BACK ),
@@ -958,6 +1032,10 @@ def _match_main(frontmatter: dict, text: str, class_cfg: dict, job_dirs: Sequenc
   # guard: an edit's history line is taken verbatim, so it has to be one non-empty line
   if outcome == Outcome.EDITED and (not isinstance(entry, str) or not entry.strip() or len(entry.splitlines()) != 1):
     return CaseMatchRecord(None, HandoverKind.HISTORY_ENTRY_SHAPE)
+
+  # guard: what an edit removed is kept after the approval, so an edit that does not say it goes to the coordinator
+  if outcome == Outcome.EDITED and read_removals(response) is None:
+    return CaseMatchRecord(None, HandoverKind.REMOVALS_UNDECLARED)
   done = _note_ops.parse_main_done(read_text_key(frontmatter, ReviewKey.MAIN_DONE))
   flat = _parser.flatten_expert_name(jdir.parent.name)
 
@@ -1098,9 +1176,10 @@ def _match_barrier(
     is_clean = is_clean and not any(piece.strip() for piece in results)
 
   # the sections this landing does not replace are read from the document as it stands
+  part_bodies = _read_part_bodies(doc)
   standing = [
-      concern for concern in _writer_dispatch.collect_concerns(class_cfg, _fm.parse(text)[1])
-      if concern[JobKey.GROUP] not in landing
+      concern for body in ( _fm.parse(text)[1], *part_bodies )
+      for concern in _writer_dispatch.collect_concerns(class_cfg, body) if concern[JobKey.GROUP] not in landing
   ]
 
   # guard: any finding, landing now or standing already, is read by the coordinator
@@ -1113,7 +1192,8 @@ def _match_barrier(
 
   # guard: a class with terminal writers, and a document the operator still owes an answer, stay with the
   # coordinator
-  if read_section_writers(class_cfg, Bucket.TERMINAL) or _has_standing_question(text):
+  if read_section_writers(class_cfg, Bucket.TERMINAL) or any(
+      _has_standing_question(piece) for piece in ( text, *part_bodies )):
     return CaseMatchRecord(None, HandoverKind.NO_CASE)
   autorun = read_text_key(frontmatter, ReviewKey.AUTORUN)
   cycles = read_count_key(frontmatter, ReviewKey.AUTORUN_CYCLES)
@@ -1130,8 +1210,12 @@ def _match_barrier(
   if autorun is not None and autorun != AutorunState.RUNNING:
     return CaseMatchRecord(None, HandoverKind.NO_CASE)
 
-  # guard: the closing writes no history line, so it closes only a document whose history already holds one
-  if not has_history_line(text):
+  # guard: an old journal is sorted by somebody who reads it
+  if _journal.find_all_unsorted(text):
+    return CaseMatchRecord(None, HandoverKind.JOURNAL_UNSORTED)
+
+  # guard: the closing writes no log line, so it closes only a document whose review log already holds one
+  if not _journal.has_log_line(text):
     return CaseMatchRecord(None, HandoverKind.HISTORY_EMPTY)
   return CaseMatchRecord(ContinuationKind.CLEAN_FINALIZE, None)
 
@@ -1140,8 +1224,8 @@ def match_case(repo: Path, doc: Path, job_dirs: Sequence[Path], settings: dict) 
   """
   Decide whether the next move after a document's finished jobs can be made without the coordinator.
 
-  Judges from the document, its review class and the review state kept on the document, and reads the operator's
-  window through `read_operator_window`. A document or a state it cannot judge is answered with a reason.
+  Judges from the document and its parts, its review class and the review state kept on the document, and reads the
+  operator's window through `read_operator_window`. A document or a state it cannot judge is answered with a reason.
 
   Guarantees:
     - Exactly one of `case` and `reason` of the answer is set.
@@ -1157,6 +1241,10 @@ def match_case(repo: Path, doc: Path, job_dirs: Sequence[Path], settings: dict) 
 
   Returns:
     The continuation to make, or the reason the turn is the coordinator's.
+
+  Raises:
+    GitOpsError: When the history of the document's parts cannot be read.
+    OSError: When a part cannot be read, or git cannot be launched.
   """
 
   # Contract:
@@ -1183,9 +1271,9 @@ def match_case(repo: Path, doc: Path, job_dirs: Sequence[Path], settings: dict) 
   # any unanswered question or decision candidate leaves the move to the coordinator.
   # At the validator barrier, the review is closed when every validator section has spoken, none left a finding, no
   # validator is still owed, the class has no terminal writers and the operator owes no answer. It is closed only
-  # when the history already holds a line, since the closing writes none. An autorun that already approved by itself,
-  # or stopped on a question, is stopped by the clean barrier for the operator instead of closing the review. An
-  # autorun that stopped for any other reason leaves the move to the coordinator.
+  # when the review log already holds a line, since the closing writes none. An autorun that already approved by
+  # itself, or stopped on a question, is stopped by the clean barrier for the operator instead of closing the review.
+  # An autorun that stopped for any other reason leaves the move to the coordinator.
 
   # guard: a document that cannot be read as a review document is not judged any further
   try:
@@ -1217,9 +1305,14 @@ def match_case(repo: Path, doc: Path, job_dirs: Sequence[Path], settings: dict) 
   if (reason := _read_gesture_reason(report, text)) is not None:
     return CaseMatchRecord(None, reason)
 
+  # guard: what the operator left in a part of the document is the coordinator's to read too
+  if (reason := _read_part_reason(repo, doc, settings)) is not None:
+    return CaseMatchRecord(None, reason)
+
   # guard: text the operator entered since the review's last answer is the coordinator's to read
   if (reason := read_operator_window(repo, doc, settings)) is not None:
     return CaseMatchRecord(None, reason)
+
 
   # guard: a class without validators, and a review told to skip them, have no barrier a move could lead to
   if not read_section_writers(class_cfg, Bucket.VALIDATION) or frontmatter.get(ReviewKey.SKIP_VALIDATION) is True:
@@ -1229,7 +1322,8 @@ def match_case(repo: Path, doc: Path, job_dirs: Sequence[Path], settings: dict) 
 
   # the phase names the round the finished jobs belong to
   if phase == Phase.MAIN and not is_approved:
-    return _match_main(frontmatter, text, class_cfg, job_dirs)
+    # a question in a part is a question in the document
+    return _match_main(frontmatter, "\n".join(( text, *_read_part_bodies(doc) )), class_cfg, job_dirs)
   if phase == Bucket.VALIDATORS and is_approved:
     return _match_barrier(repo, doc, frontmatter, text, class_cfg, job_dirs)
   return CaseMatchRecord(None, HandoverKind.NO_CASE)
@@ -1296,7 +1390,8 @@ class _Turn:
     # what the writer answered is read before the landing consumes the job
     response = _read_json(self._job_dirs[0] / JobFile.RESPONSE) or {}
     entry = response.get(JobKey.HISTORY_ENTRY) if response.get(JobKey.OUTCOME) == Outcome.EDITED else None
-    return self._run(lambda: self._move_main(case, str(entry) if entry else None))
+    removed = ( read_removals(response) or () ) if entry else ()
+    return self._run(lambda: self._move_main(case, str(entry) if entry else None, removed))
 
   def run_barrier(self, case: ContinuationKind) -> dict:
     """
@@ -1500,6 +1595,10 @@ class _Turn:
     # guard: a job that was retired, held back or not met did not land as matched
     if failed or self._summary.get(Wire.COLLECTED) != len(self._job_dirs):
       return HandoverKind.LANDING_FAILED
+
+    # guard: the author has yet to answer what the operator changed while it worked
+    if self._summary.get(Wire.STALE_PARTS):
+      return HandoverKind.STALE_ANSWER
     return None
 
   def _settle_landing(self, reason: HandoverKind) -> dict:
@@ -1641,13 +1740,14 @@ class _Turn:
     _atomic_io.write_text_atomic(self._doc, written)
     return written
 
-  def _commit(self, subject: str, history: tuple[str, ...] = ()) -> str:
+  def _commit(self, subject: str, history: tuple[str, ...] = (), removed: tuple[str, ...] = ()) -> str:
     """
     Commit the document and the landing's attachments as the move's commit.
 
     Args:
       subject: The commit subject.
-      history: The history lines the commit carries.
+      history: The log lines the commit carries.
+      removed: What the move turned down or took out, one marked log line each.
 
     Returns:
       The sha of the commit.
@@ -1660,6 +1760,7 @@ class _Turn:
     result = _commit_doc.commit_doc(
         self._repo, self._doc, subject,
         extra_paths = tuple(self._summary.get(Wire.LANDED) or ()), history = history,
+        removed = removed,
     )
 
     # guard: a move that committed nothing was not made
@@ -1696,13 +1797,14 @@ class _Turn:
       raise _MoveRefusedError(HandoverKind.PARSE_FAILED)
     return text, report[Wire.FRONTMATTER]
 
-  def _move_main(self, case: ContinuationKind, entry: str | None) -> dict:
+  def _move_main(self, case: ContinuationKind, entry: str | None, removed: tuple[str, ...]) -> dict:
     """
     Make the main-round move on the landed document.
 
     Args:
       case: The matched continuation.
-      entry: The writer's history line, or `None` when the writer changed nothing.
+      entry: The writer's log line, or `None` when the writer changed nothing.
+      removed: What the writer's edit turned down or took out.
 
     Returns:
       The turn's result record.
@@ -1717,6 +1819,17 @@ class _Turn:
     # guard: a question the landing brought stops a running autorun
     if autorun == AutorunState.RUNNING and _has_standing_question(_atomic_io.to_lf(text)[0]):
       raise _MoveRefusedError(HandoverKind.QUESTION_AFTER_LANDING)
+
+    # a file the edit left above its limit goes back to the same writer, and neither the writer nor the round counts
+    if oversize := self._summary.get(_size_gate.OVERSIZE):
+      expert = self._job_dirs[0].parent.name
+      self._dispatch(expert, None, text)
+      self._paint()
+      files = ", ".join(PurePath(str(record[_size_gate.PATH])).name for record in oversize)
+      return build_mechanical_record(
+          ContinuationKind.SHORTEN,
+          self._commit(
+              _Subject.SHORTEN.format(expert = expert, files = files), ( entry, ) if entry else (), removed))
 
     # Domain(review.lifecycle):
     # # A main writer's landing counts the writer and the round
@@ -1773,7 +1886,7 @@ class _Turn:
     for name, section_id in writers:
       self._dispatch(name, section_id, written)
     self._paint()
-    return build_mechanical_record(case, self._commit(subject, ( entry, ) if entry else ()))
+    return build_mechanical_record(case, self._commit(subject, ( entry, ) if entry else (), removed))
 
   def _read_cap(self) -> int:
     """
@@ -1806,7 +1919,8 @@ class _Turn:
     text, frontmatter = self._read_landed()
 
     # guard: a finding the landing brought is read by the coordinator
-    if _writer_dispatch.collect_concerns(self._class_cfg, _fm.parse(_atomic_io.to_lf(text)[0])[1]):
+    bodies = [ _fm.parse(_atomic_io.to_lf(text)[0])[1], *_read_part_bodies(self._doc) ]
+    if any(_writer_dispatch.collect_concerns(self._class_cfg, body) for body in bodies):
       raise _MoveRefusedError(HandoverKind.VALIDATOR_CONCERNS)
     is_running = read_text_key(frontmatter, ReviewKey.AUTORUN) == AutorunState.RUNNING
 
@@ -1814,11 +1928,11 @@ class _Turn:
     # # A clean validator barrier closes the review or stops the autorun
     # When every validator has finished and none left a finding, the approved document is closed: the review's
     # working marks are taken off and the document is finalized. A finding the landing brought is never closed over;
-    # it stays with the coordinator. No history line is written for the closing itself, which is why it happens only
-    # when the history already holds a line. The one exception is an autorun that has already approved by itself at
-    # least once, or that stopped on a question: there the clean barrier does not close the review. The approval is
-    # withdrawn and the operator gets the turn, so a person looks at what the autorun produced before the document is
-    # closed.
+    # it stays with the coordinator. No log line is written for the closing itself, which is why it happens only
+    # when the review log already holds a line. The one exception is an autorun that has already approved by itself
+    # at least once, or that stopped on a question: there the clean barrier does not close the review. The approval
+    # is withdrawn and the operator gets the turn, so a person looks at what the autorun produced before the document
+    # is closed.
 
     # a clean barrier under an autorun that approved by itself stops for the operator
     if case is ContinuationKind.CLEAN_STOP:

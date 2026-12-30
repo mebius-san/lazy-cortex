@@ -26,7 +26,7 @@ plugins/claude/lazycortex-diagram/
 │   ├── lazy-diagram.draw-ascii.md
 │   └── lazy-diagram.draw-mermaid.md
 ├── rules/
-│   └── lazy-diagram.authoring.md          ← nine-clause contract
+│   └── lazy-diagram.authoring.md          ← closure contract
 ├── skills/
 │   ├── lazy-diagram.audit/
 │   ├── lazy-diagram.draw/

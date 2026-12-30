@@ -26,6 +26,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -74,6 +77,10 @@ class ReleasePlan:
   """
   The release plan of one product as it stands on disk.
 
+  Guarantees:
+    - An asset is the same one on a shelf of finished assets and off it: its token finds the same rules and the same
+      answer however it spells the shelf folders.
+
   Attributes:
     path: The plan's file.
     lines: The non-empty lines of the plan's text, in order; the first one is line 1.
@@ -82,6 +89,10 @@ class ReleasePlan:
     answers: The operator's answers about single assets: the asset's token mapped to a release number, or to None
       for an asset the operator leaves outside the plan.
   """
+
+  # Contract:
+  # An asset is the same one on a shelf of finished assets and off it: its token MUST find the same rules and the
+  # same answer of the operator however it spells the shelf folders.
 
   path: Path
   lines: tuple[str, ...]
@@ -120,7 +131,7 @@ class ReleasePlan:
       True for an answer naming the current release or a later one, and for the answer to leave the asset outside the
       plan; False without an answer and for one naming a release already past.
     """
-    answer = self.answers.get(token, 0)
+    answer = self.answers.get(asset_shelves.bare_token(token), 0)
     return answer is None or answer >= current
 
   def find_release(self, token: str, types: Collection[str], current: int) -> int | None:
@@ -158,7 +169,7 @@ class ReleasePlan:
 
     # the operator's answer about this one asset comes before any description of a kind
     if self.is_answered(token, current):
-      return self.answers[token]
+      return self.answers[asset_shelves.bare_token(token)]
 
     # the descriptions of kinds, the section standing higher in the plan first
     for planned in ahead:
@@ -181,17 +192,21 @@ def _is_rule_met(rule: dict, token: str, types: Collection[str]) -> bool:
   Returns:
     True when all conditions the rule names hold and the asset is not among its exceptions.
   """
+  # an asset is the same one on a shelf and off it, whichever way the caller or the rule spells it
+  token = asset_shelves.bare_token(token)
+
   # guard: an asset the rule excepts is never taken by it
-  if token in rule.get(ReleasePlanKey.RULE_EXCEPT, []):
+  if token in map(asset_shelves.bare_token, rule.get(ReleasePlanKey.RULE_EXCEPT, [])):
     return False
 
   # every condition the rule names must hold; `all` holds for any asset
-  if ReleasePlanKey.RULE_ASSET in rule and rule[ReleasePlanKey.RULE_ASSET] != token:
+  if ReleasePlanKey.RULE_ASSET in rule and asset_shelves.bare_token(rule[ReleasePlanKey.RULE_ASSET]) != token:
     return False
   if ReleasePlanKey.RULE_TYPE in rule and rule[ReleasePlanKey.RULE_TYPE] not in types:
     return False
   under = rule.get(ReleasePlanKey.RULE_UNDER)
-  return under is None or token.startswith(f"{under.rstrip(_TOKEN_SEP)}{_TOKEN_SEP}")
+  return under is None or \
+      token.startswith(f"{asset_shelves.bare_token(under.rstrip(_TOKEN_SEP))}{_TOKEN_SEP}")
 
 
 def plan_path(owner_root: Path) -> Path:
@@ -205,6 +220,19 @@ def plan_path(owner_root: Path) -> Path:
     The path of `releases/plan.md`, whether or not it exists.
   """
   return owner_root / ReleaseKey.FOLDER / ReleasePlanKey.FILE
+
+
+def is_plan_file(path: Path) -> bool:
+  """
+  Tell whether a path is where a product keeps its release plan.
+
+  Args:
+    path: The path, existing or not.
+
+  Returns:
+    True for `plan.md` directly in a releases folder.
+  """
+  return path.name == ReleasePlanKey.FILE and path.parent.name == ReleaseKey.FOLDER
 
 
 def find_all_plan_files(repo: Path, products: dict) -> dict[str, Path]:
@@ -548,17 +576,40 @@ def assign(repo: Path, owner_key: str, owner_root: Path, token: str, release: in
   if release is not None and not _is_number(release):
     raise ValueError(f"release must be a number: {release!r}")
   _write_state(repo, owner_key, digest = _read_state(repo, owner_key).get(ReleasePlanKey.DIGEST, ""),
-               releases = plan.releases, answers = { **plan.answers, token: release })
+               releases = plan.releases, answers = { **plan.answers, asset_shelves.bare_token(token): release })
+
+
+def keep_translated(repo: Path, owner_key: str, owner_root: Path) -> Path:
+  """
+  Take the plan's text as it stands now for the one its stored conditions were translated from.
+
+  Meant for a change that rewrote links in the plan and left its meaning alone.
+
+  Args:
+    repo: The settings root.
+    owner_key: The release owner's product key.
+    owner_root: The product's root folder.
+
+  Returns:
+    The file of the stored conditions, rewritten.
+
+  Raises:
+    ValueError: If the product has no plan, or its stored conditions cannot be read.
+    OSError: If a file cannot be read or written.
+  """
+  plan = _require_plan(repo, owner_key, owner_root)
+  _write_state(repo, owner_key, digest = plan.digest, releases = plan.releases, answers = plan.answers)
+  return state_path(repo, owner_key)
 
 
 def drop_release(repo: Path, owner_key: str, owner_root: Path, release: int) -> list[Path]:
   """
-  Take the section of a published release out of a product's plan.
+  Take the section of a closed release out of a product's plan.
 
   The operator's answers that put an asset into that release are forgotten with it.
 
   Guarantees:
-    - Only the lines that describe the published release and no other one leave the plan; every other line stays byte
+    - Only the lines that describe the closed release and no other one leave the plan; every other line stays byte
       for byte.
     - The blank lines around the removed section close into one; a section at the top or the end of the text leaves
       the blank lines outside it as they were and takes those between it and the rest of the text along.
@@ -568,7 +619,7 @@ def drop_release(repo: Path, owner_key: str, owner_root: Path, release: int) -> 
     repo: The settings root.
     owner_key: The release owner's product key.
     owner_root: The product's root folder.
-    release: The published release's number.
+    release: The closed release's number.
 
   Returns:
     The files written: the plan and its stored conditions; empty when there is no plan, the plan is not translated,
@@ -580,17 +631,17 @@ def drop_release(repo: Path, owner_key: str, owner_root: Path, release: int) -> 
   """
 
   # Contract:
-  # Only the lines that describe the published release and no other one leave the plan, and every other line stays
+  # Only the lines that describe the closed release and no other one leave the plan, and every other line stays
   # byte for byte. The blank lines around the removed section close into one; a section at the top or the end of the
   # text leaves the blank lines outside it as they were and takes those between it and the rest of the text along.
   # The plan stays translated.
 
   # Domain(spec.lifecycle):
-  # # A published release leaves the plan
-  # Once a release is published, its passage is taken out of the operator's plan and nothing else in the text is
+  # # A closed release leaves the plan
+  # Once a release is closed, its passage is taken out of the operator's plan and nothing else in the text is
   # touched, a line that also describes another release included: the plan looks only ahead, and the history of
   # releases is kept in their archive. A plan the operator has changed since it was last read is left alone, because
-  # nobody can say yet which of its lines still describe the published release; the next reading of the plan settles
+  # nobody can say yet which of its lines still describe the closed release; the next reading of the plan settles
   # that.
 
   plan = read_plan(repo, owner_key, owner_root)
@@ -614,7 +665,7 @@ def drop_release(repo: Path, owner_key: str, owner_root: Path, release: int) -> 
       continue
     number += 1
 
-    # a line of the published section leaves, and the blank lines before it are remembered as the seam's
+    # a line of the closed release's section leaves, and the blank lines before it are remembered as the seam's
     if number in gone:
       gap_at = len(blanks) if gap_at is None else gap_at
       del blanks[gap_at:]

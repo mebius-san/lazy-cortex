@@ -14,9 +14,13 @@ Merge semantics on read mirror Claude Code's stack:
 - arrays: union + dedupe (tracked order first, novel local entries appended);
 - objects: recursive deep merge.
 
-A few keys count from the local overlay alone (`LOCAL_ONLY_KEYS`): the whole `sandbox` section, the worktree bootstrap
-command, the supervisor block, the daemon's token variable and the whole `providers` section. The merged read ignores
-their tracked values; `find_tracked_local_only` names the ones the tracked file still records.
+A routine's `command` is the one list that is not unioned: a local one replaces the tracked one whole.
+
+A few keys count from the local overlay alone (`LOCAL_ONLY_KEYS`): the whole `sandbox` section, the worktree
+bootstrap command, the post-push command, the git hooks allowed to run under the daemon, the supervisor block, the
+daemon's token variable, the whole `providers` and `live_session` sections, the root of the external directories and
+the list of the ones opened to jobs. The merged read ignores their tracked values; `find_tracked_local_only` names
+the ones the tracked file still records.
 
 The `_version` key is owned by tracked and never adopted from local — `migrate_all` walks every
 overlay section through its ladder: a stamped section from its own stamp, an unstamped one from the
@@ -54,7 +58,8 @@ from importlib import import_module
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import DaemonKey, GitConfigKey, SettingsKey  # pylint: disable=import-error
+# pylint: disable-next=import-error
+from constants import DaemonKey, ExternalDirsKey, GitConfigKey, RoutineKey, SettingsKey
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from json_canon import write_canonical_json  # pylint: disable=import-error
 
@@ -101,16 +106,22 @@ _ABSENT = object()
 # Decision: these keys come from the local overlay alone, never from the tracked file — the daemon runs outside the
 # sandbox and reads the tracked file of its checkout, which a job can write, and each key lets the daemon run code
 # outside the sandbox or hand a token away. Every key of the `sandbox` section widens or narrows the confinement of
-# the next job, so the whole section counts only from the overlay (operator decision 2026-12-09).
+# the next job, so the whole section counts only from the overlay (operator decision 2026-12-09). The root of the
+# external directories and the list of the confirmed ones together name the outside directories jobs may write.
 
 # The keys read from the local overlay alone, each as its path of keys from the top of the file; a path of one key
 # is a whole section
 LOCAL_ONLY_KEYS: tuple[tuple[str, ...], ...] = (
   ( SettingsKey.SANDBOX, ),
   ( SettingsKey.DAEMON, DaemonKey.GIT, GitConfigKey.WORKTREE_BOOTSTRAP_CMD ),
+  ( SettingsKey.DAEMON, DaemonKey.GIT, GitConfigKey.POST_PUSH_HOOK ),
+  ( SettingsKey.DAEMON, DaemonKey.GIT, GitConfigKey.ALLOWED_HOOKS ),
   ( SettingsKey.DAEMON, DaemonKey.SUPERVISOR ),
   ( SettingsKey.DAEMON, DaemonKey.TOKEN_ENV ),
   ( SettingsKey.PROVIDERS, ),
+  ( SettingsKey.LIVE_SESSION, ),
+  ( SettingsKey.EXTERNAL_DIRS, ExternalDirsKey.ROOT ),
+  ( SettingsKey.EXTERNAL_DIRS, ExternalDirsKey.CONFIRMED ),
 )
 
 
@@ -306,13 +317,13 @@ def _deep_merge_claude(base: object, overlay: object) -> object:
 
   # Domain(settings.versioning):
   # # Two-layer settings merge
-  # A project's settings are read from two layers: a shared, committed file and a personal,
-  # per-machine overlay sitting beside it. The overlay never rewrites a plain value outright —
-  # a scalar in the overlay replaces the shared one, a list keeps every shared entry in its
-  # original order and only appends overlay entries not already present, and a nested structure
-  # merges recursively so an overlay only has to state what it changes. Across every layer the
-  # section's own version marker always comes from the shared file; the personal overlay can
-  # never advance or shadow it.
+  # A project's settings are read from two layers: a shared, committed file and a personal, per-machine overlay
+  # sitting beside it. The overlay never rewrites a plain value outright — a scalar in the overlay replaces the
+  # shared one, a list keeps every shared entry in its original order and only appends overlay entries not already
+  # present, and a nested structure merges recursively so an overlay only has to state what it changes. One list is
+  # the exception: a routine's command is one program with its arguments, so a command in the overlay replaces the
+  # shared one whole, because a union of two of them would run neither. Across every layer the section's own version
+  # marker always comes from the shared file; the personal overlay can never advance or shadow it.
 
   if isinstance(base, dict) and isinstance(overlay, dict):
     result = { **base }
@@ -334,6 +345,40 @@ def _deep_merge_claude(base: object, overlay: object) -> object:
         merged.append(item)
     return merged
   return overlay
+
+
+def merge_routines(shared: dict, local: dict) -> dict:
+  """
+  Merge the local routine entries onto the shared ones.
+
+  The merge follows the settings merge of every section, except that a routine's command in the local entry replaces
+  the shared command whole.
+
+  Guarantees:
+    - A `command` in a local entry replaces the shared command whole; the words of the two are NEVER combined.
+
+  Args:
+    shared: Routine entries of the tracked file, keyed by routine name.
+    local: Routine entries of the local overlay, keyed by routine name.
+
+  Returns:
+    The merged entries, keyed by routine name.
+  """
+
+  # Contract:
+  # A `command` in a local entry replaces the shared command whole; the words of the two are NEVER combined.
+
+  merged = _deep_merge_claude(shared, local)
+
+  # guard: a merge of two objects is always one; this keeps the declared return type honest
+  if not isinstance(merged, dict):
+    return {}
+
+  # a command is one program with its arguments, so a union of two of them would run neither
+  for name, entry in local.items():
+    if isinstance(entry, dict) and RoutineKey.COMMAND in entry:
+      merged[name] = { **merged[name], RoutineKey.COMMAND: copy.deepcopy(entry[RoutineKey.COMMAND]) }
+  return merged
 
 
 def _parse_layer(path: Path) -> dict:
@@ -532,12 +577,15 @@ def strip_local_only(section_key: str, section: dict) -> dict:
 
   # Domain(settings.versioning):
   # # Keys the shared settings can never set
-  # Some settings let the background daemon run code outside a job's confinement or hand a credential away: the
-  # whole declaration of the confinement, the command that prepares a job's working copy, the options of the unit
-  # that starts the daemon, the variable naming the daemon's token, and the whole list of model providers. The daemon
-  # runs unconfined and reads the shared settings file of its checkout, which a job can write, so for these keys only
-  # the machine's own overlay counts. A value of one of them in the shared file is ignored as if absent; one explicit
-  # migration moves such values into the overlay.
+  # Some settings let the background daemon run code outside a job's confinement, widen that confinement or hand a
+  # credential away: the whole declaration of the confinement, the command that prepares a job's working copy, the
+  # command the daemon runs after a push that advanced the published branch, the options of the unit that starts
+  # the daemon, the variable naming the daemon's token, the whole list of model providers, the access of live test
+  # sessions, the place the external directories are linked from, and the list of those directories jobs may write.
+  # The daemon runs unconfined and reads the shared settings file of its checkout, which a job can write, so for
+  # these keys only the machine's own overlay counts. A value of one of them in the shared file is ignored as if
+  # absent, and nothing ever copies it into the overlay: only the operator enables such a key, on the machine
+  # itself.
 
   stripped = copy.deepcopy(section)
   for path in LOCAL_ONLY_KEYS:
@@ -610,7 +658,8 @@ def load_section(path: Path | str, section_key: str) -> dict:
 
   This is the reading entry point for nearly every caller. The returned value is the effective
   view per Claude Code semantics (scalar replace, array union+dedupe, object deep merge), with
-  the section version sticky to the tracked layer. PURE read — no migration, no write-back.
+  the section version sticky to the tracked layer. The one exception is a routine's `command`, which the overlay
+  replaces whole. PURE read — no migration, no write-back.
 
   Callers that intend to write back the loaded section (load → modify → save) MUST use
   `load_tracked_section` instead — saving a merged view would leak local-overlay entries
@@ -656,6 +705,8 @@ def load_section(path: Path | str, section_key: str) -> dict:
   # guard: no local-overlay content — tracked view is already the effective view
   if not local_section:
     return tracked
+  if section_key == SettingsKey.ROUTINES:
+    return merge_routines(tracked, local_section)
   merged = _deep_merge_claude(tracked, local_section)
 
   # a merge of two dict layers is always a dict; the fallback keeps the declared return type honest
@@ -713,6 +764,7 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
     json.JSONDecodeError: If the tracked file or the overlay is not valid JSON.
     KeyError: If a section's ladder has no step for a version the tracked file or an overlay section
       is sitting on, so the walk to the current version cannot complete.
+    RightsWriteError: If a routine's process runs a migration that rewrites a file that grants rights.
   """
 
   # Contract:
@@ -1021,6 +1073,7 @@ def _migrate_local_overlay(
     OSError: If the migrated overlay cannot be written back to disk.
     json.JSONDecodeError: If the overlay is not valid JSON.
     KeyError: If an overlay section's ladder has no step for a version the walk passes through.
+    RightsWriteError: If a routine's process runs a migration that rewrites the overlay.
   """
   # guard: no overlay on disk — nothing to migrate, and the overlay is never created
   if not local_path.exists():
@@ -1100,6 +1153,7 @@ def save_section(path: Path | str, section_key: str, section: dict, *, stamp: bo
   Raises:
     OSError: If the tracked file or its parent directory cannot be written.
     json.JSONDecodeError: If the existing tracked file is not valid JSON.
+    RightsWriteError: If a routine's process names a settings file that grants rights.
   """
 
   # Contract:
@@ -1146,6 +1200,7 @@ def save_local_section(path: Path | str, section_key: str, section: dict) -> Non
 
   Guarantees:
     - The tracked settings file is never touched by this call.
+    - In a process the daemon started for a routine the call is refused and the overlay stays as it is.
 
   Args:
     path: Path to the tracked settings file; the sibling `.local.json` overlay is written.
@@ -1153,6 +1208,7 @@ def save_local_section(path: Path | str, section_key: str, section: dict) -> Non
     section: Section dict to persist into the overlay.
 
   Raises:
+    RightsWriteError: If the call comes from a routine's process.
     OSError: If the overlay file or its parent directory cannot be written.
     json.JSONDecodeError: If the existing overlay file is not valid JSON.
   """
@@ -1179,6 +1235,7 @@ def _atomic_write(path: Path, data: dict) -> None:
   Raises:
     OSError: If the destination file or its parent directory cannot be written.
     TypeError: If `data` is not JSON-serialisable.
+    RightsWriteError: If a routine's process names a file that grants rights as the destination.
   """
   # the shared writer keeps the file's mode and writes through a symlink to its real target
   write_canonical_json(path, data)
@@ -1197,6 +1254,7 @@ def _cli() -> None:
   Raises:
     SystemExit: With code 2 after a usage line on stderr when the subcommand is missing or is not `migrate`, or
       after a one-line stderr message when the path is a directory.
+    RightsWriteError: If a routine's process runs a migration that rewrites a file that grants rights.
   """
   # guard: only the "migrate" subcommand is supported
   # waiver: argparse CLI signature, not a domain key

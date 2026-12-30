@@ -69,6 +69,7 @@ class ResultKey:
     STATUS: The compatibility classification carried in the version report.
     COMMITTED: The count of notes a run committed after repainting them.
     ERROR: The one-line reason a run could not land its repaint.
+    RESTORED: The list of paths whose repaint a run took back because it could not commit them.
   """
 
   # Domain(obsidian.icon-repaint):
@@ -79,9 +80,11 @@ class ResultKey:
   # individual paths are not tracked, only their count. A reconcile run can be scoped narrowly to one
   # sub-tree prefix, broadly to a set of dirty prefixes, or to every note belonging to one plugin.
   # Only the run triggered by a commit goes on to commit anything: it commits the notes whose drift is
-  # icon-only and reports how many landed in the commit, which can differ from the number of notes the
-  # run rewrote, or a one-line reason when the commit could not land. Every other run leaves committing
-  # to its caller and reports no commit count.
+  # icon-only and reports how many landed in its commits, which can differ from the number of notes the
+  # run rewrote. It adds a one-line reason when a commit could not land, when the run was stopped or left
+  # notes for later, or when a note could not be handled. Every other run leaves committing to its caller
+  # and reports no commit count. The commit-triggered run also names the notes whose repaint it took back
+  # because it could not commit them, and does not count those as rewritten.
 
   # The operation discriminator naming which subcommand produced the envelope.
   OP = "op"
@@ -113,6 +116,8 @@ class ResultKey:
   COMMITTED = "committed"
   # The one-line reason a run could not land its repaint.
   ERROR = "error"
+  # The list of paths whose repaint a run took back because it could not commit them.
+  RESTORED = "restored"
 
 
 # ----------------------------------------------------------------------------------------
@@ -421,6 +426,7 @@ class PluginErrorCause:
     ICON_REGISTRY_UNUSABLE: A plugin-shipped icon registry was dropped, so its rules did not act.
     ICON_CALLBACK_FAILED: A matcher's external callback failed to answer, so its rule judged without it.
     SYNC_PATH_REJECTED: A path handed to the repaint was not vault-relative, so it was skipped.
+    REPAINT_NOT_COMMITTED: A note the repaint wrote could not be committed, so the write was taken back.
   """
 
   # The icon-map could not be loaded, so the run stayed inert.
@@ -431,6 +437,8 @@ class PluginErrorCause:
   ICON_CALLBACK_FAILED = "icon-callback-failed"
   # A path handed to the repaint was not vault-relative, so it was skipped.
   SYNC_PATH_REJECTED = "sync-path-rejected"
+  # A note the repaint wrote could not be committed, so the write was taken back.
+  REPAINT_NOT_COMMITTED = "icon-repaint-not-committed"
 
 
 # ----------------------------------------------------------------------------------------
@@ -443,6 +451,7 @@ class IncidentKey:
     REGISTRY_PREFIX: The prefix of a dropped registry's incident, completed by the registry's file name.
     CALLBACK_PREFIX: The prefix of a failed callback's incident, completed by the callback's id.
     SYNC_PATHS_REJECTED: The incident of a repaint that skipped a path it could not accept.
+    NOTE_PREFIX: The prefix of an uncommittable note's incident, completed by the note's vault-relative path.
   """
 
   # The incident of an icon-map that could not be loaded.
@@ -453,3 +462,5 @@ class IncidentKey:
   CALLBACK_PREFIX = "iconize-callback:"
   # The incident of a repaint that skipped a path it could not accept.
   SYNC_PATHS_REJECTED = "iconize:sync-paths-rejected"
+  # The prefix of an uncommittable note's incident, completed by the note's vault-relative path.
+  NOTE_PREFIX = "iconize-note:"

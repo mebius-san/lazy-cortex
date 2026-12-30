@@ -13,20 +13,24 @@ Store shape — `<repo>/.runtime/lazy-specs.jobs.json`, keyed by the note's repo
       "specs/my-product/bugs/thing/thing.md": {
         "coordinator_job": {"trigger": ..., "expert": ..., "job_id": ...} | null,
         "active_job":      {"checkbox": ..., "expert": ..., "job_id": ...} | null,
-        "pending_wake":    "job-done" | "declined" | null,
+        "pending_wake":    "job-done" | "declined" | "tick-pending" | "edit-moved" | null,
         "last_job":        {"checkbox": ..., "expert": ..., "job_id": ..., "outcome": ..., "marker": ...,
                              "unlanded": true, "retired_by_cancel": true} | null,
-        "coherence_jobs":  [{"doc": ..., "expert": ..., "job_id": ..., "dropped": ...}, ...] | null,
-        "requires_job":    {"doc": ..., "expert": ..., "job_id": ...} | null
+        "coherence_jobs":  [{"doc": ..., "expert": ..., "job_id": ...}, ...] | null,
+        "requires_job":    {"doc": ..., "expert": ..., "job_id": ...} | null,
+        "dead_jobs":       [{"checkbox": ..., "expert": ..., "job_id": ...}, ...] | null,
+        "split_jobs":      [{"doc": ..., "expert": ..., "job_id": ...}, ...] | null
       }
     }
 
 The four job fields (`coordinator_job`, `active_job`, `last_job`, the launch job last retired on the note, and
 `requires_job`, the search for the assets of other products a feature needs) carry native JSON objects validated
-against the closed sub-schema their key declares, and every member of the `coherence_jobs` list is validated the
-same way, so a malformed value refuses at write time rather than crashing a later tick. A `coherence_jobs` member's
-`dropped` is optional, and so are `last_job`'s two flags, each the literal true when present: `unlanded` marks a job
-let go before its result landed, `retired_by_cancel` a job whose result the asset's cancellation kept from landing.
+against the closed sub-schema their key declares, and every member of the three lists, `coherence_jobs`,
+`dead_jobs`, the launch jobs that died on the note and whose bundles nobody retired yet, and `split_jobs`, the jobs
+that choose the parts of a document too large to edit, is validated the same way, so a malformed value refuses at write time rather than crashing a later tick. `last_job`'s two flags are optional,
+each the literal true when present: `unlanded` marks a job let go before its result landed, `retired_by_cancel` a job
+whose result the asset's cancellation kept from landing. A `coherence_jobs` member written by an earlier version may
+also carry `dropped` or `history`; both are accepted and nothing writes them.
 An absent key and an all-null entry mean the same thing; `update` prunes an entry once every field is null, so an
 untouched note leaves no row. Writes are atomic (temp file + rename) — the daemon's main loop is serial by contract,
 so nothing beyond atomicity is needed.
@@ -57,6 +61,9 @@ if str(_BIN) not in sys.path:
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_keys import CoordinatorTrigger, JobMarker, PluginErrorCause, PluginIncident  # noqa: E402
+# waiver: same deferred sibling import as above
+# pylint: disable-next=import-error,wrong-import-position
+import asset_shelves  # noqa: E402
 # waiver: same deferred sibling import as above
 # pylint: disable-next=import-error,wrong-import-position
 import error_report  # noqa: E402
@@ -100,17 +107,20 @@ _JOBS_SIDECAR = "lazy-specs.jobs.json"
 # The sibling sidecar recording each stage lag already raised on a note, so a repeat warns instead of waking.
 _STAGE_LAG_SIDECAR = "lazy-specs.stage-lag.json"
 
+# The sibling sidecar holding the commit each note was last dispatched on, written by the dispatch worker.
+_CURSOR_SIDECAR = "lazy-specs.dispatch-cursors.json"
+
 # The closed field schema of one note's entry. A field outside it is refused, so a typo never becomes state.
 _FIELDS = (
     JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.PENDING_WAKE, JobMarker.COHERENCE_JOBS,
-    JobMarker.LAST_JOB, JobMarker.REQUIRES_JOB,
+    JobMarker.LAST_JOB, JobMarker.REQUIRES_JOB, JobMarker.DEAD_JOBS, JobMarker.SPLIT_JOBS,
 )
 
 # The dict-valued fields, whose values are validated against a closed sub-schema below.
 _DICT_FIELDS = (JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.LAST_JOB, JobMarker.REQUIRES_JOB)
 
-# The list-valued field, each member of which is validated against the field's closed sub-schema below.
-_LIST_FIELDS = (JobMarker.COHERENCE_JOBS,)
+# The list-valued fields, each member of which is validated against the field's closed sub-schema below.
+_LIST_FIELDS = (JobMarker.COHERENCE_JOBS, JobMarker.DEAD_JOBS, JobMarker.SPLIT_JOBS)
 
 # Maps the `mark-job` CLI's kind token to the entry field it writes.
 _FIELD_BY_KIND = {
@@ -163,6 +173,14 @@ _SUB_SCHEMAS: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] = {
         frozenset({ JobMarker.DOC, JobMarker.EXPERT, JobMarker.JOB_ID }),
         {},
     ),
+    JobMarker.DEAD_JOBS: (
+        frozenset({ JobMarker.CHECKBOX, JobMarker.EXPERT, JobMarker.JOB_ID }),
+        {},
+    ),
+    JobMarker.SPLIT_JOBS: (
+        frozenset({ JobMarker.DOC, JobMarker.EXPERT, JobMarker.JOB_ID }),
+        {},
+    ),
     JobMarker.REQUIRES_JOB: (
         frozenset({ JobMarker.DOC, JobMarker.EXPERT, JobMarker.JOB_ID }),
         {},
@@ -173,14 +191,17 @@ _SUB_SCHEMAS: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] = {
     ),
 }
 
-# The optional keys a field's object may carry beside its required ones, each a positive count when present
+# The optional keys a field's object may carry beside its required ones, each a positive count when present; the one
+# here is left in the entries of an earlier version and nothing writes it any more
 _OPTIONAL_COUNTS: dict[str, frozenset[str]] = {
     JobMarker.COHERENCE_JOBS: frozenset({ JobMarker.DROPPED }),
 }
 
-# The optional keys a field's object may carry beside its required ones, each a non-empty string when present
+# The optional keys a field's object may carry beside its required ones, each a non-empty string when present; the
+# one of a coherence check is left in the entries of an earlier version and nothing writes it any more
 _OPTIONAL_TEXTS: dict[str, frozenset[str]] = {
     JobMarker.COHERENCE_JOBS: frozenset({ JobMarker.HISTORY }),
+    JobMarker.SPLIT_JOBS: frozenset({ JobMarker.THEN, JobMarker.WRITER }),
 }
 
 # waiver: the sidecar's own `last_job` sub-key, private to this store; not a frontmatter key in `spec_keys`
@@ -264,13 +285,14 @@ def check_sub_schema(field: str, value: dict) -> str | None:
   Every marker's key set stays closed. A field's VALUE set is closed only where the vocabulary
   belongs to this worker — the coordinator's own `trigger`. A launch checkbox's label does not:
   which labels exist is decided by the asset type's playbook, which declares its launch rows,
-  so the label is validated for shape alone. A member of the `coherence_jobs` list is checked the
+  so the label is validated for shape alone. A member of a list field is checked the
   same way, as one object of that field. A member or record may also carry the optional keys its sub-schema
   declares, each held to that key's own value rule; any other extra key is refused.
 
   Args:
-    field: The entry field being written (`coordinator_job` / `active_job` / `last_job` / `coherence_jobs`).
-    value: The candidate job-metadata object — for `coherence_jobs`, one member of the list.
+    field: The entry field being written (`coordinator_job` / `active_job` / `last_job` / `coherence_jobs` /
+      `dead_jobs` / `split_jobs`).
+    value: The candidate job-metadata object — for a list field, one member of the list.
 
   Returns:
     An error string naming the violation, or None when `field` declares no sub-schema or `value`
@@ -493,8 +515,8 @@ def read_stage_lag(repo: Path, note: Path) -> dict[str, str]:
 
   Returns:
     A mapping of `<basename>:<review_result>` to `woken` or `warned`, plus, per woken lag, a
-    `<basename>:<review_result>/lines-before` entry holding a count as text that marks where the lag's episode
-    began; empty when nothing is recorded.
+    `<basename>:<review_result>/woken-by` entry naming the job whose finish woke it; empty when nothing is
+    recorded.
 
   Raises:
     OSError: If the sidecar cannot be read for a reason other than its absence, or cannot be moved aside as no store
@@ -531,8 +553,7 @@ def write_stage_lag(repo: Path, note: Path, fingerprints: Mapping[str, str]) -> 
     repo: The repository root.
     note: The asset's status folder-note.
     fingerprints: The new record, mapping `<basename>:<review_result>` to `woken` or `warned`, plus, per woken lag, a
-      `<basename>:<review_result>/lines-before` entry holding a count as text that marks where the lag's episode
-      began.
+      `<basename>:<review_result>/woken-by` entry naming the job whose finish woke it.
 
   Raises:
     OSError: If the sidecar cannot be read for a reason other than its absence, cannot be moved aside as no store
@@ -630,6 +651,61 @@ def prune_stage_lag(repo: Path, drop: Callable[[str], bool], *, dry_run: bool = 
   return dropped
 
 
+def cursor_path(repo: Path) -> Path:
+  """
+  Locate the dispatch-cursor sidecar.
+
+  Args:
+    repo: Repository root holding the sidecar.
+
+  Returns:
+    The sidecar's path, whether or not it exists.
+  """
+  return sidecar_path(repo).with_name(_CURSOR_SIDECAR)
+
+
+def follow_moved(repo: Path) -> list[str]:
+  """
+  Re-key every sidecar row whose note moved between the work folder and the shelves of finished assets.
+
+  Guarantees:
+    - A value already recorded under a note's new key wins over the one that follows the note from its former key.
+    - The row of a note that is nowhere to be found is never dropped or re-keyed.
+
+  Args:
+    repo: Repository root holding the sidecars.
+
+  Returns:
+    The former keys of the rows that followed their notes, each once, sorted.
+
+  Raises:
+    OSError: If a sidecar cannot be read for a reason other than its absence, or cannot be written.
+  """
+
+  # Contract:
+  # A value already recorded under a note's new key MUST win over the one that follows the note from its former key.
+
+  # Contract:
+  # The row of a note that is nowhere to be found is NEVER dropped or re-keyed; dropping it is left to the pruning
+  # of the sidecar that holds it.
+
+  followed: set[str] = set()
+  for path in ( sidecar_path(repo), stage_lag_path(repo), cursor_path(repo) ):
+    store = _read_json(repo, path)
+
+    # a row follows only a note that left its place and is found at another one
+    places = { key: found for key in store if not (repo / key).exists()
+               and ( found := asset_shelves.locate(repo, repo / key) ) is not None }
+
+    # guard: a sidecar with nothing to follow is not rewritten
+    if not places:
+      continue
+    moved = { places[key].relative_to(repo).as_posix(): store[key] for key in places }
+    _write_json(path, { **moved, **{ key: value for key, value in store.items() if key not in places } })
+    followed.update(places)
+  return sorted(followed)
+
+
 def _normalize_entry(stored: object) -> dict[str, dict | list | str | None]:
   """
   Normalize one raw store row into the closed-schema entry shape.
@@ -697,6 +773,27 @@ def coherence_jobs(repo: Path, note: Path) -> list[dict]:
   """
   jobs = read(repo, note)[JobMarker.COHERENCE_JOBS]
   return [ { str(key): value if key == JobMarker.DROPPED else str(value) for key, value in job.items() }
+           for job in jobs if isinstance(job, dict) ] if isinstance(jobs, list) else []
+
+
+def split_jobs(repo: Path, note: Path) -> list[dict[str, str]]:
+  """
+  Read the jobs that choose the parts of one note's documents.
+
+  Args:
+    repo: Repository root holding the sidecar.
+    note: The folder-note's path.
+
+  Returns:
+    The recorded members in recorded order, each `{"doc", "expert", "job_id"}`, with `then` and, when the edit names
+    one, `writer` on a member whose job holds back another edit than it was queued for; empty when none is recorded.
+
+  Raises:
+    OSError: If the sidecar cannot be read for a reason other than its absence, or cannot be moved aside as no store
+      for a reason other than its being gone.
+  """
+  jobs = read(repo, note)[JobMarker.SPLIT_JOBS]
+  return [ { str(key): str(value) for key, value in job.items() }
            for job in jobs if isinstance(job, dict) ] if isinstance(jobs, list) else []
 
 

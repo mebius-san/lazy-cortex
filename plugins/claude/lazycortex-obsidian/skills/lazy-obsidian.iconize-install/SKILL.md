@@ -177,7 +177,7 @@ Cases 1–5 below operate on `<repo-root>/.claude/iconize/obsidian-icon-map.json
        - Where: /lazy-obsidian.iconize-install · Step 2.7 — Icon-map scaffold, case 2 merge; target <repo-root>/.claude/iconize/obsidian-icon-map.json
        - Found: `<key path>`: authored `<authored value>` vs shipped `<shipped value>`
        - Why asking: the same key carries incompatible values on both sides; nothing can tell which should survive
-       - Answers: `keep-authored` — your value stays for this key; `take-shipped` — the template value replaces it; applied in the single atomic write that ends the merge; not persisted, asked again on the next run while the values still differ
+       - Answers: `keep-authored` — your value stays for this key; `take-shipped` — the template value replaces it; applied in the single atomic write that ends the merge; the merge then records the current template as the snapshot, so this key is asked about again only when a later template changes it
        AskUserQuestion: header "Icon-map conflict", question "obsidian-icon-map.json key `<key path>` — keep your value `<authored value>` or take the shipped `<shipped value>`?", options `keep-authored` — "your value stays", `take-shipped` — "the template value replaces yours".
        ```
 

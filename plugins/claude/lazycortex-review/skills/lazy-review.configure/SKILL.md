@@ -138,7 +138,7 @@ If section writers (`experts.validation` / `experts.terminal`) are already recor
       - Answers: `top` — `position: top`; `bottom` — `position: bottom`; persisted in Phase 5
       AskUserQuestion: header "Section position", question "Where does section `<section-id>` (`<heading>`) sit relative to the operator's free body in `<token>` documents?", options:
       - `top` — the section renders ABOVE the free body (after the banner/status).
-      - `bottom` — the section renders BELOW the free body (before `# History`).
+      - `bottom` — the section renders BELOW the free body (before the review's journals).
       ```
    e. Writer:
 

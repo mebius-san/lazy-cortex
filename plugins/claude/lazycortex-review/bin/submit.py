@@ -70,6 +70,9 @@ import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_language as _language  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import review_note_ops as _note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -77,12 +80,12 @@ import review_note_ops as _note_ops  # noqa: E402  # pylint: disable=import-erro
 import parser as _parser  # noqa: E402  # pylint: disable=import-error,wrong-import-position,deprecated-module
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-from errors import SettingsReadError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from keys import BotIdentity, Bucket, JobKey, Phase, ReviewKey, Trailer  # noqa: E402
 # waiver: deferred sibling imports follow the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import size_gate as _size_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import start as _start  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
@@ -92,31 +95,6 @@ _YAML_TRUE = "true"
 # Git's per-path magic prefix that makes one path argument a literal name. A git call that can run a hook marks its
 # paths with it; the global `--literal-pathspecs` option would reach the hook's environment.
 _LITERAL_MAGIC = ":(literal)"
-
-
-def _load_settings(settings_root: Path) -> dict:
-  """
-  Read the `review` and `experts` sections for a settings root as core sees them, local overlay merged.
-
-  Notes:
-    - Core routes each section: the daemon-read `experts` section comes from the checkout toplevel, and `review`
-      from the nearest settings root `settings_root`.
-
-  Args:
-    settings_root: The nearest settings root of the document.
-
-  Returns:
-    Settings-shaped dict holding the merged `review` and `experts` sections, or `{}` when the
-    settings are unreadable.
-
-  Raises:
-    RuntimeError: When no core CLI is resolvable.
-  """
-  # an unreadable settings layer registers nothing, exactly as an absent one does
-  try:
-    return _core_settings.read_merged_sections(settings_root, JobKey.REVIEW, JobKey.EXPERTS)
-  except SettingsReadError:
-    return {}
 
 
 def open_submit(
@@ -237,9 +215,12 @@ def open_submit(
   # A document of a report class is NEVER leapfrogged: it lands in the same writer state, so its
   # implementer records a verdict before the operator is shown a decision box.
 
+  # what the operator left in a part of a split document counts as left in the document
+  parts = _note_ops.list_part_states(file_path)
+
   # a pending operator command is the opening round's input, and a report's implementer owes its verdict first,
   # so the writer round runs instead of the leapfrog
-  if report or _note_ops.has_open_command(bootstrapped):
+  if report or _note_ops.has_open_command(bootstrapped) or any(part.has_command for part in parts):
     new_text = _note_ops.set_key(new_text, ReviewKey.PHASE, Phase.MAIN)
     new_text = _note_ops.set_key(
         new_text, ReviewKey.MAIN_DONE, _note_ops.serialize_main_done([]))
@@ -257,30 +238,10 @@ def open_submit(
 
   # the banner follows the state just seated, and the file is rewritten only when the entry moved it
   new_text = _note_ops.repaint_banner(
-      new_text, lang = _note_ops.resolve_language(file_path), report = report)
+      new_text, lang = _language.resolve_language(file_path), report = report, parts = parts)
   if new_text != bootstrapped:
     _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(new_text, ending))
   return _atomic_io.read_text(file_path) != text
-
-
-def _resolve_main_writers(file_path: Path, expert: str | None) -> list[str] | None:
-  """
-  Resolve the writer set to pre-seed into `review_main_done`.
-
-  Args:
-    file_path: The document being submitted, used to locate its review class.
-    expert: Per-document main-writer override; when provided the result is `[expert]`.
-
-  Returns:
-    List of expert names to seed, or `None` when no review class matches and no expert was given.
-  """
-  if expert:
-    return [expert]
-  settings_root = _core_settings.query_settings_root_for(file_path)
-  class_cfg = _doc_class.class_for_file(_load_settings(settings_root), settings_root, file_path)
-  if not class_cfg:
-    return None
-  return [m[JobKey.NAME] for m in (class_cfg.get(JobKey.EXPERTS, {}).get(Phase.MAIN) or [])]
 
 
 def _is_expert_known(file_path: Path, expert: str) -> bool:
@@ -294,7 +255,8 @@ def _is_expert_known(file_path: Path, expert: str) -> bool:
   Returns:
     `True` if the name exists in the global experts table; `False` otherwise.
   """
-  return expert in (_load_settings(_core_settings.query_settings_root_for(file_path)).get(JobKey.EXPERTS) or {})
+  settings = _doc_class.load_settings(_core_settings.query_settings_root_for(file_path))
+  return expert in (settings.get(JobKey.EXPERTS) or {})
 
 
 def _query_repo_root_for(file_path: Path) -> Path:
@@ -377,6 +339,10 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--no-commit", action="store_true",
                       # waiver: argparse CLI signature, not a domain key
                       help="apply mutations but do not commit")
+  # waiver: argparse CLI signature, not a domain key
+  parser.add_argument("--size-checked", action="store_true",
+                      # waiver: argparse CLI signature, not a domain key
+                      help="open the review without asking the spec catalog whether to split the document first")
   args = parser.parse_args(argv)
   file_path: Path = args.file.resolve()
 
@@ -393,15 +359,21 @@ def main(argv: list[str]) -> int:
     return 3
 
   # guard: no review class to seed the main-writer set from
-  if (writers := _resolve_main_writers(file_path, args.expert)) is None:
+  if (writers := _doc_class.resolve_main_writers(file_path, args.expert)) is None:
     sys.stderr.write(f"no review class matches: {file_path}\n")
     # waiver: inline numeric literal, not a domain constant
     return 4
 
+  # guard: a document that has outgrown its limit is split first, and the spec catalog opens the review afterwards
+  if not args.size_checked and _size_gate.needs_split(
+      file_path, then = _size_gate.THEN_SUBMIT, writer = next(iter(writers), None), expert = args.expert):
+    print(f"split first: {file_path}")
+    return 0
+
   # open the review, then commit it unless the caller asked for an uncommitted run
   # a report class's document opens its implementer's turn instead of the operator's
   settings_root = _core_settings.query_settings_root_for(file_path)
-  report = _doc_class.is_report_class(_load_settings(settings_root), settings_root, file_path)
+  report = _doc_class.is_report_class(_doc_class.load_settings(settings_root), settings_root, file_path)
   changed = open_submit(file_path, expert=args.expert, main_writers=writers, report=report)
   if changed and not args.no_commit:
     _atomic_commit(file_path)

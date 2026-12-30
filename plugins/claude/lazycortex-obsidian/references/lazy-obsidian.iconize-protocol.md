@@ -57,7 +57,7 @@ Your registries (roles, steps, requests, custom) live in the local `obsidian-ico
 
 Input: `(vault_relative_path, frontmatter_dict)`. Output: zero or one `(icon, color?)` pair written to the note's own frontmatter.
 
-The matcher list is a **composition of layers**, rebuilt on every run: the personal map's `matchers` plus every matcher from the plugin-shipped registries discovered via `$LAZYCORTEX_PLUGIN_DIRS` and the plugin cache (see `lazy-obsidian.iconize-registry-contract.md`). Evaluation is first-match-wins over the composed list, ordered by descending matcher `priority`; on equal priority the operator's matcher beats a plugin's. Personal matchers without `priority` default to `1000` (above every registry band), so a map that never heard of priorities behaves exactly as before. Each matcher has a `when` predicate and a `resolve` spec. (The `emit` field retired at schema 2 — folder decoration flows from folder-notes, not from matcher output.)
+The matcher list is a **composition of layers**, rebuilt on every run: the personal map's `matchers` plus every matcher from the plugin-shipped registries discovered via `$LAZYCORTEX_PLUGIN_DIRS`, the dev-vault sibling layout and Claude Code's install registry, never by walking the plugin cache (see `lazy-obsidian.iconize-registry-contract.md`). Evaluation is first-match-wins over the composed list, ordered by descending matcher `priority`; on equal priority the operator's matcher beats a plugin's. Personal matchers without `priority` default to `1000` (above every registry band), so a map that never heard of priorities behaves exactly as before. Each matcher has a `when` predicate and a `resolve` spec. (The `emit` field retired at schema 2 — folder decoration flows from folder-notes, not from matcher output.)
 
 **Paint roots bound the whole resolver.** The icon-map's optional top-level `paint_roots` is a list of repo-relative directory prefixes the worker may paint inside — `[ "specs", "plugins/claude" ]`, say. Outside `paint_roots` the worker does not read or write the note: no matcher is consulted for it, no frontmatter is parsed, nothing is written, and it never appears in a run's `touched`. Whatever `iconize_icon` / `iconize_color` it carries stays exactly as whoever put it there left it. A prefix claims a path across a directory boundary only, so `specs` never claims `specsheets/...`.
 
@@ -101,13 +101,13 @@ If you use a stage-colored schema, define the table in `obsidian-icon-map.json` 
 
 ## Entry format rules
 
-**Frontmatter:** YAML keys, UTF-8, line-terminated with `\n`. Worker preserves the existing fence style (`---` or `...`), key order, and quote style of other keys. See the worker's frontmatter rewriter for details.
+**Frontmatter:** YAML keys, UTF-8, line-terminated with `\n`. The worker recognises only `---` as a frontmatter fence, never `...`, and preserves the key order and the quote style of other keys. See the worker's frontmatter rewriter for details.
 
-**`data.json`:** vault-relative paths with forward slashes, no leading `/`, no trailing `/` on folders. JSON with two-space indent; reloader writes atomically via `data.json.tmp` rename.
+**`data.json`:** vault-relative paths with forward slashes, no leading `/`, no trailing `/` on folders. JSON with two-space indent; the reloader writes the file in place, with no temporary file.
 
 ## Logging
 
-Every `lazy-obsidian.iconize-sync` invocation logs to `./.logs/claude/lazy-obsidian.iconize-sync/YYYY-MM-DD_HH-MM-SS.md`. Hooks do not log (they are silent on no-op). Hook failures go to stderr and block the commit.
+Neither the worker nor the hook writes a run log. A failure of the hook goes to stderr and blocks nothing: the hook always exits 0.
 
 ## Non-goals
 

@@ -2,7 +2,7 @@
 Closing of the error-ledger incidents this plugin opened whose matter is over.
 
 An incident is normally closed by the success of the very step that failed. When that step never runs again, because
-its document was deleted, its asset is finished or its unit was dropped, nothing would close it. Each open incident
+its document was deleted, its asset is finished or another plugin took it over, nothing would close it. Each open incident
 is therefore judged, from the repository as it stands, on whether its matter is over; the incidents of jobs that could
 not be cancelled are left to the worker that opens them.
 """
@@ -22,7 +22,13 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import asset_settle  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import coordinator_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -31,13 +37,13 @@ import error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import set_stage  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-import upstream_tick  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
@@ -49,7 +55,7 @@ _MD_SUFFIX = ".md"
 # The families whose failed step only had to tell somebody: the sweep runs it again, and the step itself closes the
 # incident once it goes through.
 RETRIED = frozenset({
-    PluginIncident.WAKE, PluginIncident.PUBLISH_OWNER_WAKE, PluginIncident.RELEASE_LOOKUP,
+    PluginIncident.WAKE, PluginIncident.CLOSE_OWNER_WAKE, PluginIncident.RELEASE_LOOKUP,
     PluginIncident.WAITING_OWNERS, PluginIncident.CASCADE_LOOKUP,
 })
 
@@ -81,10 +87,10 @@ def sweep(repo: Path, *, dry_run: bool = False) -> list[str]:
   # # A reported failure ends when there is nothing left to act on
   # A failure is reported once and stays reported until it is cleared, usually by the same step going through later.
   # Some steps never come again: the document was deleted or renamed, the asset was released or cancelled, the
-  # halted asset was let go on, the review ended, the upstream unit was dropped. Such a report has nobody left to act
-  # on it, so once a day every open report is judged against the catalog as it stands and the settled ones are
-  # closed. Where the failed step only had to tell somebody of a change, it is tried again instead, so the telling is
-  # late rather than lost.
+  # halted asset was let go on, the review ended, the failed work passed to another plugin that reports for itself.
+  # Such a report has nobody left to act on it, so once a day every open report is judged against the catalog as it
+  # stands and the settled ones are closed. Where the failed step only had to tell somebody of a change, it is tried
+  # again instead, so the telling is late rather than lost.
 
   # Contract:
   # A dry run closes no incident and repeats no failed lookup or wake.
@@ -192,18 +198,34 @@ def _is_halt_over(repo: Path, subject: str) -> bool:
   )
 
 
-def _read_note_path(subject: str) -> str:
+def _is_lag_over(repo: Path, subject: str) -> bool:
   """
-  Read the note's path off an incident subject that names a note and then a job.
+  Tell whether a document reported as left at `draft` was promoted, or its asset is finished.
 
   Args:
-    subject: The subject, `<note path>/<job>`.
+    repo: The repository root.
+    subject: The status note's repo-relative path followed by the document's name.
+
+  Returns:
+    True when the document is gone or no longer lags its approval, or nothing is left to do on the asset.
+  """
+  note = _read_note_path(subject)
+  doc = doc_paths.locate((repo / note).parent, subject.removeprefix(f"{note}/"))
+  return _is_finished(repo, note) or not doc.is_file() or not set_stage.is_stage_lagging(doc)
+
+
+def _read_note_path(subject: str) -> str:
+  """
+  Read the note's path off an incident subject that names a note and then what of it failed.
+
+  Args:
+    subject: The subject, `<note path>/<rest>`.
 
   Returns:
     The note's repo-relative path.
 
   Raises:
-    ValueError: When the subject names no note followed by a job.
+    ValueError: When the subject names no note followed by anything.
   """
   return subject[:subject.index(f"{_MD_SUFFIX}/") + len(_MD_SUFFIX)]
 
@@ -247,7 +269,7 @@ def _is_review_over(repo: Path, subject: str) -> bool:
 JUDGES: dict[str, Callable[[Path, str], bool]] = {
     # a folder is what an earlier version named here, and it is nobody to wake
     PluginIncident.WAKE: lambda repo, note: not (repo / note).is_file(),
-    PluginIncident.PUBLISH_OWNER_WAKE: _is_gone,
+    PluginIncident.CLOSE_OWNER_WAKE: _is_gone,
     # an asset in play again is awaited anew, and its next release wakes whoever waits
     PluginIncident.WAITING_OWNERS: lambda repo, note: not coordinator_dispatch.is_closed(repo / note),
     PluginIncident.CASCADE_LOOKUP: _is_gone,
@@ -256,10 +278,16 @@ JUDGES: dict[str, Callable[[Path, str], bool]] = {
     PluginIncident.REQUIRES_APPLY: _is_finished,
     PluginIncident.LANDING_REFUSED: _is_halt_over,
     PluginIncident.COHERENCE_APPLY: _is_note_finished,
+    PluginIncident.SPLIT_APPLY: _is_note_finished,
+    PluginIncident.JOB_INPUT: _is_note_finished,
+    PluginIncident.STAGE_LAG: _is_lag_over,
     PluginIncident.UNCANCEL_STAMP: _is_stamp_gone,
     PluginIncident.REVIEW_REWAKE: _is_review_over,
     PluginIncident.SIDECAR_CORRUPT: lambda repo, name: not spec_job_markers.has_set_aside(repo, name),
-    PluginIncident.UPSTREAM_SYNC: lambda repo, unit: not upstream_tick.is_configured(repo, unit),
+    # an earlier version synced the units; a sync that still fails is reported afresh by the plugin that syncs them
+    PluginIncident.UPSTREAM_SYNC: lambda _repo, _unit: True,
+    PluginIncident.ASSET_PLACE: lambda repo, note: not (repo / note).is_file()
+                                or not asset_settle.is_misplaced((repo / note).parent),
     # the next commit that repaints an icon closes it, so its matter is never over by itself
     PluginIncident.ICON_REPAINT: lambda _repo, _subject: False,
 }

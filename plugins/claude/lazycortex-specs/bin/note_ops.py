@@ -36,7 +36,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Mapping
+  pass
 
 
 _BIN = Path(__file__).resolve().parent
@@ -49,6 +49,9 @@ import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-po
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import cascade_round  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -341,7 +344,7 @@ _WIKI_PINNED_TOPICS_KEY = "wiki_pinned_topics"
 
 # `note-check`'s recognized-key superset: every `_WRITABLE_SCHEMA` entry plus the other legitimate
 # frontmatter keys a status folder-note carries that this verb never writes itself — the
-# scaffold-time `spec_role` / `tags`, the `spec_source_requests` slot `apply_request.py` owns, and
+# scaffold-time `spec_role` / `tags`, the `spec_source_requests` slot `source_attribution.py` owns, and
 # `coordinator_dispatch.py`'s own three worker-internal markers — the answered-question fingerprint,
 # the sibling-doc review-result marker, and the approval snapshot (all deliberately outside
 # `_WRITABLE_SCHEMA` — the coordinator persona never writes any of them itself). The busy-guard's
@@ -438,175 +441,41 @@ ANY_CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!")
 OPTION_LINE_RE = re.compile(r"^(?P<open>>\s*-\s*\[)(?P<tick>[^\]\n]*)(?P<close>\]\s*)(?P<text>.*)$")
 # The tick character of a ticked option, compared case-insensitively.
 TICK = "x"
-# A routing option attaching the request to an asset or a level document; captures the repo-relative path.
-_ROUTING_ATTACH_RE = re.compile(r"^attach\s+(\S+)")
-# A routing option spawning a change onto assets; captures the comma-separated targets.
-_ROUTING_CHANGE_RE = re.compile(r"^spawn\s+change\s+\S+.*?\btargets=(\S+)")
-# The `product=` field of a change-spawn routing option; captures the product key.
-_ROUTING_PRODUCT_RE = re.compile(r"\bproduct=(\S+)")
-# The suffix of a markdown file an attach path names.
+# The suffix of a markdown note.
 _NOTE_SUFFIX = ".md"
-# The characters an option's text may be wrapped in, stripped before it is read as a routing line.
-_OPTION_WRAP = "` "
-# The recommendation mark an option may open with, stripped before it is read as a routing line.
-RECOMMENDATION_MARK = "★"
-# The product-record key holding a product's repo-relative spec path.
-_SPEC_PATH = "spec_path"
-# The prefix of an asset key whose product cannot be resolved, so it never equals a repo-relative path.
-_UNRESOLVED_PREFIX = "unresolved:"
 
 
-def _attach_target(path: str) -> str:
-  """
-  Name what an attach routing option settles.
-
-  Args:
-    path: The repo-relative path the attach line names.
-
-  Returns:
-    The asset folder when the path is an asset's folder-note, named like its folder; the path itself otherwise, a
-    level document or a folder named directly.
-  """
-  folder, _sep, name = path.rpartition("/")
-
-  # a folder-note is named like the folder it opens, and that folder is the asset
-  if name.endswith(_NOTE_SUFFIX) and name.removesuffix(_NOTE_SUFFIX) == folder.rpartition("/")[2]:
-    return folder
-  return path
-
-
-def _default_product(roots: Mapping[str, str]) -> str | None:
-  """
-  Name the product a change-spawn that names none lands in.
-
-  Args:
-    roots: Product key to the product's repo-relative spec path.
-
-  Returns:
-    The alphabetically first product whose spec path no other product's encloses; the alphabetically first product
-    when every one is enclosed; `None` for an empty mapping.
-  """
-  top = [
-      key for key, path in roots.items()
-      if not any(other != key and path.startswith(f"{root}/") for other, root in roots.items())
-  ]
-  return min(top or roots, default = None)
-
-
-def routing_assets(option: str, roots: Mapping[str, str]) -> list[str] | None:
-  """
-  Name the assets a routing option settles, each as one comparable key.
-
-  A change target is resolved against the spec path of its product, the `product=` one or else the default product.
-
-  Args:
-    option: The text of one option line, past its checkbox.
-    roots: Product key to the product's repo-relative spec path.
-
-  Returns:
-    The repo-relative paths the option settles; a change target whose product has no known spec path is keyed by
-    its product and token, so it equals only the same target of the same product. `None` when the option is not an
-    attach or a change-spawn routing line.
-  """
-  text = option.strip().removeprefix(RECOMMENDATION_MARK).strip(_OPTION_WRAP)
-
-  # an attach names its target by a repo-relative path
-  if attach := _ROUTING_ATTACH_RE.match(text):
-    return [ _attach_target(attach.group(1).strip(_OPTION_WRAP)) ]
-
-  # a change-spawn names its assets by paths relative to its product, the named one or the default
-  if change := _ROUTING_CHANGE_RE.match(text):
-    named = _ROUTING_PRODUCT_RE.search(text)
-    product = named.group(1).strip(_OPTION_WRAP) if named else _default_product(roots)
-    root = roots.get(product) if product is not None else None
-    tokens = [ token.strip("/") for token in change.group(1).strip(_OPTION_WRAP).split(",") if token ]
-    return [ f"{root}/{token}" if root else f"{_UNRESOLVED_PREFIX}{product}:{token}" for token in tokens ]
-  return None
-
-
-def product_roots(repo: Path) -> dict[str, str]:
-  """
-  Read each registered product's spec path, the roots routing options are resolved against.
-
-  Args:
-    repo: The repository root holding `.claude/lazy.settings.json`.
-
-  Returns:
-    Product key to its repo-relative spec path; empty when the settings cannot be read or register no product.
-  """
-  # an unreadable registry resolves no product, so change targets are compared by their own product and token
-  try:
-    registry = resolve_product.load_products(repo)
-  except ValueError:
-    return {}
-  return {
-      key: str(record[_SPEC_PATH]).strip("/") for key, record in registry.items()
-      if isinstance(record, dict) and record.get(_SPEC_PATH)
-  }
-
-
-def ticks_contradict(options: list[str], roots: Mapping[str, str] | None = None) -> bool:
+def ticks_contradict(options: list[str]) -> bool:
   """
   Judge whether the ticked options of one coordinator question contradict each other.
 
   Guarantees:
     - One ticked option, or none, never contradicts.
-    - Routing options ticked once for each of several assets or level documents do not contradict; two ticked
-      routing options that settle one asset do. A change target is resolved against its own product, the named one
-      or the default, so the same relative path in two products is two assets.
-    - A routing option opening with the recommendation mark `★` is the same routing option as without it.
-    - The free-text row `other — my answer in prose below` is not a routing option: ticked alone it is an answer,
-      ticked beside any other option it contradicts.
-    - Any other pair of ticked options contradicts.
+    - Two or more ticked options always contradict.
 
   Args:
     options: The texts of the question's ticked options, past their checkboxes.
-    roots: Product key to the product's repo-relative spec path; `None` resolves no product.
 
   Returns:
     True when the ticks cannot all be applied, False otherwise.
   """
 
   # Contract:
-  # One ticked option, or none, never contradicts. Routing options ticked for different assets, each asset resolved
-  # against its own product, never contradict; two different options settling the same resolved asset always do.
-  # A routing option opening with the recommendation mark `★` is the same routing option as without it.
-  # The free-text row `other — my answer in prose below` is not a routing option: ticked alone it is an answer,
-  # ticked beside any other option it always contradicts.
-  # Any other pair of ticked options always contradicts.
+  # One ticked option, or none, never contradicts. Two or more ticked options always contradict.
 
   # Domain(spec.lifecycle):
   # # Contradicting ticks on a coordinator question apply nothing
   # The options of a coordinator question exclude one another, so a question the operator ticked more than once
-  # carries no answer and none of its ticked options is applied. The one question whose options do not all exclude
-  # one another is the routing question, which offers an attach and a change for each existing asset the request
-  # touches: ticks on different assets are one answer per asset, while two ticks on the same asset contradict each
-  # other and settle nothing.
-  # The free-text row `other — my answer in prose below` is not a routing option. Ticked alone it is the operator's
-  # answer in prose; ticked beside any other option, the routing question's options included, it contradicts that
-  # option, because a prose answer and a chosen option cannot both stand. A routing option that opens with the
-  # coordinator's recommendation mark `★` is the same option as the one without the mark: the mark advises the
-  # operator and changes neither which asset the option settles nor how it counts against another tick.
+  # carries no answer and none of its ticked options is applied.
+  # The free-text row `other — my answer in prose below` is an option like the rest. Ticked alone it is the
+  # operator's answer in prose; ticked beside any other option it contradicts that option, because a prose answer
+  # and a chosen option cannot both stand.
 
   # one tick or none is an answer, or no answer yet
-  if len(options) < 2:
-    return False
-  assets = [ routing_assets(option, roots or {}) for option in options ]
-
-  # a ticked option that is not a routing line makes every second tick a contradiction
-  if any(named is None for named in assets):
-    return True
-
-  # routing ticks contradict only when two different options settle one asset
-  seen: dict[str, int] = {}
-  for index, named in enumerate(assets):
-    for asset in set(named or ()):
-      if seen.setdefault(asset, index) != index:
-        return True
-  return False
+  return len(options) > 1
 
 
-def clear_contradicting_questions(text: str, notice: str, roots: Mapping[str, str] | None = None) -> tuple[str, int]:
+def clear_contradicting_questions(text: str, notice: str) -> tuple[str, int]:
   """
   Clear the ticks of every coordinator question whose ticked options contradict each other, and say why.
 
@@ -618,8 +487,6 @@ def clear_contradicting_questions(text: str, notice: str, roots: Mapping[str, st
   Args:
     text: The note's full text.
     notice: The line written under the options, in the note's language.
-    roots: Product key to the product's repo-relative spec path, the routing question's targets are resolved
-      against; `None` resolves no product.
 
   Returns:
     The note's text with the ticks cleared, and the number of questions cleared.
@@ -651,7 +518,7 @@ def clear_contradicting_questions(text: str, notice: str, roots: Mapping[str, st
     ticked = [ match["text"] for _row, match in options if match["tick"].strip().lower() == TICK ]
 
     # an unsigned question, or one whose ticks do not contradict, is left as it is
-    if not body or body[-1] not in QUESTION_SIGNATURES or not ticks_contradict(ticked, roots):
+    if not body or body[-1] not in QUESTION_SIGNATURES or not ticks_contradict(ticked):
       index = end
       continue
 
@@ -672,8 +539,7 @@ def main_clear_ticks(argv: list[str]) -> int:
   Run `question-clear-ticks` from the command line.
 
   Unticks the options of every coordinator question in the note whose ticks contradict each other and writes a
-  notice, in the note's language, under each. Nothing is committed. Routing targets are resolved against the
-  products registered in the note's vault.
+  notice, in the note's language, under each. Nothing is committed.
 
   Notes:
     - Prints a JSON object with the number of questions cleared to standard output.
@@ -698,10 +564,8 @@ def main_clear_ticks(argv: list[str]) -> int:
 
   # the note is rewritten only when a question was cleared, so a repeat call is a no-op on disk
   original = note.read_text(encoding = "utf-8")
-  vault = spec_paths.find_settings_root(note.parent)
   text, cleared = clear_contradicting_questions(
-      original, Lockit.text(MULTI_TICKED_KEY, note_explainers.lang_for_note(note)),
-      product_roots(vault) if vault is not None else None)
+      original, Lockit.text(MULTI_TICKED_KEY, note_explainers.lang_for_note(note)))
   if cleared:
     note.write_text(text, encoding = "utf-8")
   print(json.dumps({ "cleared": cleared }))
@@ -818,7 +682,9 @@ def _parse_value(kind: str, raw: str, key: str) -> tuple[object, str | None]:
   # An asset points at another asset — as a cascade target — through the
   # target's path from the owning product's root, however deep that is: a bare slug for an asset
   # sitting at the product root, two segments for one under a group folder, more for one nested
-  # inside another asset. Anchoring at the product root is what lets the token resolve to exactly
+  # inside another asset. The folder of released or cancelled assets is no part of that path: a
+  # finished target keeps the reference it had in work, and a reference that does name that folder
+  # still finds it. Anchoring at the product root is what lets the token resolve to exactly
   # one asset across a catalog where the same slug can legitimately recur under different
   # folders, so a token that anchors nowhere is refused here rather than accepted and silently
   # failing to resolve later.
@@ -1521,13 +1387,37 @@ def main_check(argv: list[str]) -> int:
   return 0 if result[_ResultKey.OK] else 1
 
 
+def _add_history_section(target: Path, text: str) -> None:
+  """
+  Add an empty history section to the end of a document or to its separate history file.
+
+  Args:
+    target: The document, or the separate history file, which need not exist.
+    text: The text the file holds now.
+
+  Raises:
+    OSError: When the file cannot be written.
+  """
+  section = f"{Section.HISTORY}\n{doc_paths.HISTORY_TAG}\n"
+
+  # during a review its log closes the document, and the history stands right above it
+  if ( log := text.find(f"\n{doc_paths.REVIEW_LOG}\n") ) >= 0:
+    spec_paths.write_text_atomic(target, f"{text[:log + 1]}{section}\n{text[log + 1:]}")
+    return
+  spec_paths.write_text_atomic(target, f"{text.rstrip()}\n\n{section}" if text.strip() else section)
+
+
 def main_history(argv: list[str]) -> int:
   """
   Run `note-history` from the command line: append one line under today's day group.
 
-  The coordinator persona's door into `# History`. The line lands through the shared core verb,
-  so the section keeps its one shape whoever writes; nothing is committed — the coordinator's
-  own wake commit carries it, like every other edit of its pen.
+  The coordinator persona's door into `# History`, and the door of whoever records on a spec document that a
+  statement was removed. The line lands through the shared core verb, so the section keeps its one shape whoever
+  writes; nothing is committed — the caller's own commit carries it.
+
+  Notes:
+    - The line of a document split into parts goes to `history.md` beside it, created when missing.
+    - A document's section is created under the review plugin's own tag when missing.
 
   Args:
     argv: Command-line arguments, excluding the program name and subcommand.
@@ -1555,11 +1445,28 @@ def main_history(argv: list[str]) -> int:
     sys.stderr.write(f"no status folder-note: {asset_note}\n")
     return 2
 
+  # a document's history belongs to the review plugin, so its section stands under that plugin's tag, in the
+  # document or in the file of a document split into parts
+  target = asset_note
+  before: bytes | None = None
+  is_section_new = False
+  if doc_paths.is_document(asset_note):
+    target = doc_paths.history_place(asset_note)
+    before = target.read_bytes() if target.is_file() else None
+    text = spec_paths.read_text(target) if before is not None else ""
+    is_section_new = Section.HISTORY not in ( line.rstrip() for line in text.splitlines() )
+    if is_section_new:
+      _add_history_section(target, text)
+
   # land the line and print the core verb's result as JSON on stdout
   try:
-    result = history_journal.append_to_file(asset_note, args.line, args.today, repo = spec_locator.query_repo_root())
-  # the core verb refused the line or could not be resolved — surface the reason, exit 1
+    result = history_journal.append_to_file(target, args.line, args.today, repo = spec_locator.query_repo_root())
+  # the core verb refused the line or could not be resolved — surface the reason, exit 1, and leave no empty section
   except RuntimeError as error:
+    if is_section_new and before is not None:
+      target.write_bytes(before)
+    elif is_section_new:
+      target.unlink()
     sys.stderr.write(f"{error}\n")
     return 1
   print(json.dumps(result))

@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -612,19 +612,19 @@ def find_refusal_reason(repo: Path, path: str, context: SyncContext) -> str | No
   # A link edit refuses a document that is missing, one under a mirror, and one inside a dictionary directory or the
   # generated domain tree, since those are written by their own owners. It refuses a document its scope excludes
   # from link editing; an operator's request is such a document and stays verbatim. It refuses a folder note, which
-  # stands for its folder. It also refuses a document under an open review round, unless the caller lifts that,
+  # stands for its folder; a typed spec document that lies in a folder of its own name is no such note and is edited
+  # like any other. It also refuses a document under an open review round, unless the caller lifts that,
   # because the review loop owns the text until the round closes.
 
   matcher = _scope.GlobMatcher()
-  pure = PurePosixPath(path)
 
   # each document kind the pass leaves alone, in a fixed order
   reasons = (
     ( not (repo / path).is_file(), _REASON_MISSING ),
     ( _terms.is_under_mirror(path, context.mirror_paths), _REASON_MIRROR ),
     ( any(path.startswith(f"{base}/") for base in context.managed_dirs if base), _REASON_MANAGED ),
-    ( any(matcher.match(path, glob) for glob in context.link_exclude), _REASON_LINK_EXCLUDED ),
-    ( pure.stem == pure.parent.name, _REASON_FOLDER_NOTE ),
+    ( _scope.is_excluded(repo, path, context.link_exclude, matcher), _REASON_LINK_EXCLUDED ),
+    ( _scope.is_folder_note(repo / path), _REASON_FOLDER_NOTE ),
   )
   return next(( reason for refused, reason in reasons if refused ), None)
 

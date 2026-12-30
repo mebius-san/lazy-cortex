@@ -12,6 +12,7 @@ subject is gone, and a close with nothing remembered spawns no core call at all.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -78,6 +79,11 @@ _OPEN_INCIDENTS_REL = ".runtime/lazy-obsidian/open-incidents"
 _KEY_SEPARATOR = ":"
 _MARKER_SEPARATOR = "."
 
+# The start of a marker name built from the key's digest, for a key that cannot be read back from a file name.
+_DIGEST_MARKER = "by-key."
+# The longest key spelled out in a marker name, in bytes; common file systems refuse a name over 255.
+_MAX_NAMED_KEY = 200
+
 # The `(repository, incident)` pairs this process has already reported, so a failure met on many notes in one run
 # reaches the ledger once and a success later in the same run does not close it again.
 # opt: one process is one run of the worker; a fresh process starts with an empty set, so a later run still reports
@@ -119,8 +125,25 @@ def _incident_marker(repo: Path, incident: str) -> Path:
   Returns:
     The marker path; it exists only while the incident is remembered as open.
   """
-  # the incident key with its separator made filename-safe on every host
-  return repo / _OPEN_INCIDENTS_REL / incident.replace(_KEY_SEPARATOR, _MARKER_SEPARATOR)
+  # a key that reads back from the file name exactly names its marker, its separator made filename-safe
+  name = incident.replace(_KEY_SEPARATOR, _MARKER_SEPARATOR)
+  raw = os.fsencode(incident)
+  unfit = ("/" in name or "\\" in name or len(raw) > _MAX_NAMED_KEY or name.startswith(_DIGEST_MARKER)
+           or name.replace(_MARKER_SEPARATOR, _KEY_SEPARATOR, 1) != incident)
+
+  # two keys differing in case alone would share one file on a case-insensitive disk, so a key with capitals is
+  # spelled out in the name only when an earlier version already left such a marker
+  if not unfit and name != name.lower():
+    try:
+      unfit = name not in os.listdir(repo / _OPEN_INCIDENTS_REL)
+    # waiver: best-effort boundary — a directory that cannot be listed holds no earlier marker to honour
+    except OSError:
+      unfit = True
+
+  # any other key, such as one carrying a path, is named by its digest and spelled out inside the marker
+  if unfit:
+    name = _DIGEST_MARKER + hashlib.sha256(raw).hexdigest()
+  return repo / _OPEN_INCIDENTS_REL / name
 
 
 def report_marked_warning(repo: Path, *, cause: str, incident: str, detail: str) -> None:
@@ -162,7 +185,7 @@ def report_marked_warning(repo: Path, *, cause: str, incident: str, detail: str)
   marker = _incident_marker(repo, incident)
   try:
     marker.parent.mkdir(parents = True, exist_ok = True)
-    marker.touch()
+    marker.write_bytes(os.fsencode(incident) if marker.name.startswith(_DIGEST_MARKER) else b"")
   # waiver: best-effort boundary — an unwritable runtime directory must not fail the flow that reports
   except OSError:
     pass
@@ -173,6 +196,10 @@ def list_marked(repo: Path, prefix: str) -> list[str]:
   List the incidents under a key prefix that this plugin remembers as open.
 
   Guarantees:
+    - Every incident remembered as open is listed with exactly the key it was reported under, whatever
+      characters or length the key has.
+    - Two different incident keys are never remembered as one.
+    - Markers of the older layout, whose name spells the key with its first `:` written as `.`, are still listed.
     - Never raises; markers that cannot be read are answered as no open incident.
     - No core verb is run, so asking what is open never spawns the core CLI.
 
@@ -183,6 +210,17 @@ def list_marked(repo: Path, prefix: str) -> list[str]:
   Returns:
     The incident keys, sorted; empty when no such incident is remembered or the markers cannot be read.
   """
+
+  # Contract:
+  # Every incident remembered as open MUST be listed with exactly the key it was reported under, whatever
+  # characters or length that key has.
+
+  # Contract:
+  # Two different incident keys are NEVER remembered as one.
+
+  # Contract:
+  # A marker of the older layout, whose name spells the key with its first `:` written as `.`, MUST still be
+  # listed under that key.
 
   # Contract:
   # The call MUST NEVER raise to its caller; markers that cannot be read are answered as no open incident.
@@ -197,9 +235,18 @@ def list_marked(repo: Path, prefix: str) -> list[str]:
   except OSError:
     return []
 
-  # the first separator of a marker name is the key's own; every later one belongs to the file name or the
-  # callback id the key ends with
-  keys = [ name.replace(_MARKER_SEPARATOR, _KEY_SEPARATOR, 1) for name in names ]
+  # a digest-named marker spells its key inside; otherwise the first separator of the name is the key's own and
+  # every later one belongs to the file name or the callback id the key ends with
+  keys: list[str] = []
+  for name in names:
+    if name.startswith(_DIGEST_MARKER):
+      try:
+        keys.append(os.fsdecode((repo / _OPEN_INCIDENTS_REL / name).read_bytes()))
+      # waiver: best-effort boundary — one unreadable marker leaves its incident to a later run
+      except OSError:
+        continue
+    else:
+      keys.append(name.replace(_MARKER_SEPARATOR, _KEY_SEPARATOR, 1))
   return sorted(key for key in keys if key.startswith(prefix))
 
 

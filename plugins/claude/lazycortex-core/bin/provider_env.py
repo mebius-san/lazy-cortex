@@ -42,6 +42,9 @@ class ProviderKey:
     BASE_URL: The key naming the provider's endpoint URL field.
     TOKEN_ENV: The key naming the field holding the auth token's environment variable name.
     MODELS: The key naming the field mapping each tier in `PROVIDER_TIERS` to a model alias.
+    BILLING: The key naming how the provider is paid for, one of `ProviderBilling.ALL`.
+    ACCOUNT: The key naming the account an API provider spends under.
+    CODEX_HOME: The key naming the login directory a subscription provider's usage is read through.
   """
   # The key naming the provider entry's dict field.
   NAME = "name"
@@ -51,15 +54,39 @@ class ProviderKey:
   TOKEN_ENV = "token_env"
   # The key naming the field mapping each tier in `PROVIDER_TIERS` to a model alias.
   MODELS = "models"
+  # The key naming how the provider is paid for, one of `ProviderBilling.ALL`.
+  BILLING = "billing"
+  # The key naming the account an API provider spends under.
+  ACCOUNT = "account"
+  # The key naming the login directory a subscription provider's usage is read through.
+  CODEX_HOME = "codex_home"
+
+
+# ----------------------------------------------------------------------------------------
+class ProviderBilling:
+  """
+  Closed-set tokens of the ways a provider is paid for.
+
+  Attributes:
+    API: Every token costs money, counted by the runtime at the account's prices.
+    SUBSCRIPTION: A paid plan whose spent percent the provider itself reports.
+    ALL: Every token of the set.
+  """
+
+  # Every token costs money, counted by the runtime at the account's prices.
+  API = "api"
+  # A paid plan whose spent percent the provider itself reports.
+  SUBSCRIPTION = "subscription"
+  # Every token of the set.
+  ALL = ( API, SUBSCRIPTION )
 
 
 class ProviderConfigError(ValueError):
   """
   Configuration error for an invalid provider registry entry.
 
-  Raised for an entry that is missing, incomplete, or violates a naming constraint —
-  for example a literal `claude-*` model alias, or the `openai` provider's tiers omitting
-  the required `rt-openai/` prefix.
+  Raised for a provider or account declaration that is missing, incomplete, or violates a constraint —
+  for example a literal `claude-*` model alias, or a tier on the interactive `openai/` route.
   """
   pass
 
@@ -78,13 +105,14 @@ def validate_entry(name: str, entry: object) -> dict:
 
   Returns:
     The resolved configuration block, with every tier in `PROVIDER_TIERS` covered and
-    stringified.
+    stringified, the `billing` field, and `account` or `codex_home` when the entry sets the one its billing takes.
 
   Raises:
     ProviderConfigError: If `name` is `CLAUDE_PROVIDER`, if `entry` is not a dict, if `base_url`
-      or `token_env` is missing or blank, if any tier in `PROVIDER_TIERS` is missing from
-      `models`, if any tier value starts with `claude-`, or if `name` is `openai` and any tier
-      value does not start with `rt-openai/`.
+      or `token_env` is missing or not a text, if any tier in `PROVIDER_TIERS` is missing from
+      `models`, if any tier value starts with `claude-` or `openai/`, if `billing` is not one of
+      `ProviderBilling.ALL`, if the entry carries the key of the other billing, if `account` or `codex_home` is not
+      a non-blank text, or if a subscription names no `codex_home`.
   """
 
   # Domain(runtime.providers):
@@ -129,7 +157,8 @@ def validate_entry(name: str, entry: object) -> dict:
 
   # the tier map must cover every alias the harness can emit, or an uncovered
   # tier leaks to the foreign endpoint under its Claude alias name
-  models = entry.get(ProviderKey.MODELS) or {}
+  recorded = entry.get(ProviderKey.MODELS)
+  models = recorded if isinstance(recorded, dict) else {}
   missing = [ tier for tier in PROVIDER_TIERS if not models.get(tier) ]
 
   # guard: incomplete tier coverage
@@ -145,18 +174,16 @@ def validate_entry(name: str, entry: object) -> dict:
   if bad_literal:
     raise ProviderConfigError(f"provider {name!r}: claude-* literal in tiers {bad_literal}")
 
-  # Decision: the rt-openai/ prefix rule is named for the one provider it governs, not
-  # generalised into config — the proxy reserves openai/* for the interactive key and the
-  # runtime must never borrow it (spec, section Validation and Rejections — see lazy-core.provider-abstraction spec).
+  # Decision: only the interactive route itself is refused, not every route but one — each project group has a
+  # runtime route of its own, and their names are the proxy's to choose
 
   # the openai/* route is the operator's interactive key — runtime traffic must never borrow it
-  if name == "openai":
-    # waiver: proxy route names fixed by the LiteLLM contract, not this module's vocabulary
-    off_prefix = [ tier for tier in PROVIDER_TIERS if not str(models[tier]).startswith("rt-openai/") ]
+  # waiver: proxy route name fixed by the LiteLLM contract, not this module's vocabulary
+  interactive = [ tier for tier in PROVIDER_TIERS if str(models[tier]).startswith("openai/") ]
 
-    # guard: runtime traffic must ride the rt-openai/ wildcard route only
-    if off_prefix:
-      raise ProviderConfigError(f"provider 'openai': tiers {off_prefix} must use the rt-openai/ prefix")
+  # guard: runtime traffic rides a route of its own
+  if interactive:
+    raise ProviderConfigError(f"provider {name!r}: tiers {interactive} use the interactive openai/ route")
 
   # the resolved block is the shape the dispatcher records and the pump's spawn environment consumes
   return {
@@ -164,7 +191,61 @@ def validate_entry(name: str, entry: object) -> dict:
     ProviderKey.BASE_URL: base_url,
     ProviderKey.TOKEN_ENV: token_env,
     ProviderKey.MODELS: { tier: str(models[tier]) for tier in PROVIDER_TIERS },
+    **_resolve_billing(name, entry),
   }
+
+
+def _resolve_billing(name: str, entry: dict) -> dict:
+  """
+  Resolve how a provider is paid and the key its spend is found by.
+
+  Args:
+    name: Provider key the entry is declared under, used to identify it in error messages.
+    entry: The provider's configuration block.
+
+  Returns:
+    The `billing` field, `api` when the entry names none, with `account` or `codex_home` when the entry sets the one
+    that belongs to that billing.
+
+  Raises:
+    ProviderConfigError: If `billing` is not one of `ProviderBilling.ALL`, if the entry carries the key of the other
+      billing, if its own key is not a non-blank text, or if a subscription names no `codex_home`.
+  """
+
+  # Domain(runtime.providers):
+  # # Two ways a provider is paid
+  # A provider is paid either by the token, as an API, or by a subscription with usage windows of its own. How it
+  # is paid decides where the spent percent of its week comes from. The provider of a subscription is asked for
+  # it. An API is measured by the runtime itself, which counts the money its own sessions spent under an account
+  # with a weekly limit. A provider recorded without a kind is an API, and an API without an account is neither
+  # counted nor limited.
+
+
+  # an entry recorded before billing existed is an API without a limit
+  billing = entry.get(ProviderKey.BILLING, ProviderBilling.API)
+
+  # guard: any other token would leave the provider judged by nobody
+  if billing not in ProviderBilling.ALL:
+    raise ProviderConfigError(
+      f"provider {name!r}: {ProviderKey.BILLING} must be one of {list(ProviderBilling.ALL)}, got {billing!r}")
+
+  # each kind of billing has the one key its spend is found by, and the other kind's key is a mistake
+  own, foreign = (( ProviderKey.CODEX_HOME, ProviderKey.ACCOUNT ) if billing == ProviderBilling.SUBSCRIPTION
+                  else ( ProviderKey.ACCOUNT, ProviderKey.CODEX_HOME ))
+
+  # guard: the key of the other kind of billing
+  if foreign in entry:
+    raise ProviderConfigError(f"provider {name!r}: {foreign} does not belong to {billing} billing")
+  value = entry.get(own)
+
+  # guard: a value of any other shape names nothing
+  if value is not None and (not isinstance(value, str) or not value.strip()):
+    raise ProviderConfigError(f"provider {name!r}: {own} must be a non-empty text")
+
+  # guard: without a login directory nobody can ask how much of the subscription is spent
+  if billing == ProviderBilling.SUBSCRIPTION and value is None:
+    raise ProviderConfigError(f"provider {name!r}: {ProviderKey.CODEX_HOME} is required for {billing} billing")
+  return { ProviderKey.BILLING: billing, **({ own: value } if value is not None else {}) }
 
 
 # waiver: `model` is typed `object` because it is the raw, unvalidated settings value — any JSON type can
@@ -226,10 +307,69 @@ def resolve_provider(repo: Path, name: str) -> dict:
   Raises:
     ProviderConfigError: Under the same conditions as `validate_entry`, including when
       `name` is not declared in the local overlay.
+    ValueError: If a settings file is not a valid JSON object.
+    OSError: If a settings file cannot be read.
   """
-  # the merged providers registry is the single source of truth for endpoints
+  # the registry in the local overlay is the single source of truth for endpoints
   providers = load_section(Path(repo) / SettingsFile.REL, SettingsKey.PROVIDERS)
   return validate_entry(name, providers.get(name))
+
+
+# waiver: `object` is the honest type, the name comes from a job's own record and is narrowed inside
+def bind_routine(routines: dict, entry: dict, routine: object) -> dict:
+  """
+  Apply the provider and model a routine sets to the entry of the expert that runs its job.
+
+  Guarantees:
+    - A provider or a model the routine sets goes before the expert's own.
+    - A key the routine leaves out keeps the expert's value.
+    - A routine that is not in the registry changes nothing.
+
+  Args:
+    routines: The routines registry of the settings, by routine name.
+    entry: The expert's settings block; it is not changed.
+    routine: Name of the routine that queued the job, or any other value when none did.
+
+  Returns:
+    The expert entry the job runs on; the given `entry` itself when no routine applies.
+  """
+
+  # Contract:
+  # A provider or a model the routine sets goes before the expert's own; a key the routine leaves out keeps the
+  # expert's value. A routine that is not in the registry changes nothing.
+
+  # Domain(runtime.providers):
+  # # A routine chooses the provider of the jobs it queues
+  # A provider and a model may be set on an expert and on a routine. For a job a routine queued, by itself or
+  # through the command it runs, the routine's value wins, so one expert can work on different providers for
+  # different routines. A job nobody's routine queued runs on the expert's own values. The routine is read when
+  # the job starts, so a changed routine also moves the jobs already waiting in the queue.
+
+
+  # the routine is looked up as it stands now, so a job in the queue follows a changed setting
+  source = routines.get(routine) if isinstance(routine, str) else None
+
+  # guard: no routine queued the job, or the routine is gone, so the expert's own values stand
+  if not isinstance(source, dict):
+    return entry
+  bound = (JobConfigKey.PROVIDER, JobConfigKey.MODEL)
+  return { **entry, **{ key: source[key] for key in bound if source.get(key) } }
+
+
+def find_provider_name(*entries: dict | None) -> str:
+  """
+  Name the provider the given settings entries select.
+
+  Args:
+    *entries: Settings blocks in order of precedence; a `None` or empty one is passed over.
+
+  Returns:
+    The provider of the first entry that names one, or `CLAUDE_PROVIDER` when none does.
+  """
+
+  # the first entry that names a provider decides, so a routine's value goes before its expert's
+  names = ( entry.get(JobConfigKey.PROVIDER) for entry in entries if entry )
+  return next(( name for name in names if name ), CLAUDE_PROVIDER)
 
 
 def resolve_expert_provider(repo: Path, entry: dict) -> dict | None:
@@ -251,10 +391,12 @@ def resolve_expert_provider(repo: Path, entry: dict) -> dict | None:
   Raises:
     ProviderConfigError: If the named provider is not declared or invalid, or the entry's `model`
       is not a tier alias.
+    ValueError: If a settings file is not a valid JSON object.
+    OSError: If a settings file cannot be read.
   """
 
   # Contract:
-  # This function is the only reader of an expert entry's `provider` field: an absent, empty or
+  # The provider an expert entry runs on is resolved here and nowhere else: an absent, empty or
   # `claude` value MUST yield `None`; any other value MUST yield the registry block, and only when
   # the entry's `model` is a tier alias or unset.
 
@@ -269,16 +411,52 @@ def resolve_expert_provider(repo: Path, entry: dict) -> dict | None:
   return resolve_provider(repo, name)
 
 
+def read_env_file(path: Path, name: str) -> str | None:
+  """
+  Read one variable from an env file, ignoring the process environment.
+
+  Notes:
+    - Reads the file on every call.
+
+  Args:
+    path: The env file; a missing one holds nothing.
+    name: Name of the variable.
+
+  Returns:
+    The value of the last assignment, or `None` if the file holds none or an empty one.
+
+  Raises:
+    OSError: If the file cannot be read.
+    UnicodeDecodeError: If the file is not UTF-8 text.
+  """
+
+  # guard: no file means no value
+  if not path.is_file():
+    return None
+
+  # parse the env file, favoring the last assignment of the variable
+  for line in reversed(path.read_text(encoding = "utf-8").splitlines()):
+    # waiver: export prefix and quote chars are file-format literals
+    stripped = line.strip().removeprefix("export ").strip()
+    if stripped.startswith(f"{name}="):
+      return (
+        stripped.split("=", 1)[1].strip().strip('"').strip("'") or None
+      )
+  return None
+
+
 def resolve_token(token_env: str, *, env_file: Path | None = None) -> str | None:
   """
   Resolve a provider's auth token from the environment or a fallback file.
 
-  Checks the process environment first, then falls back to reading an env file, favoring
-  its last assignment of the variable when several are present.
+  An exported token is the explicit choice of the run, so an env file serves only as a fallback.
 
   Guarantees:
     - The process environment always takes precedence over the fallback file.
     - When the fallback file is read, its last assignment of the variable wins over earlier ones.
+
+  Notes:
+    - Reads the process environment, and the fallback file only when the environment holds no token.
 
   Args:
     token_env: Name of the environment variable that carries the provider's token.
@@ -287,6 +465,11 @@ def resolve_token(token_env: str, *, env_file: Path | None = None) -> str | None
 
   Returns:
     The resolved token, or `None` if it is found in neither place.
+
+  Raises:
+    OSError: If the fallback file is consulted and cannot be read.
+    UnicodeDecodeError: If the fallback file is consulted and is not UTF-8 text.
+    RuntimeError: If the default fallback file is needed and the home directory cannot be determined.
   """
 
   # Contract:
@@ -302,21 +485,7 @@ def resolve_token(token_env: str, *, env_file: Path | None = None) -> str | None
 
   # resolve the env file path (override or daemon-canonical default)
   # waiver: .claude, .env paths are daemon-canonical, not config
-  path = env_file if env_file is not None else Path.home() / ".claude" / ".env"
-
-  # guard: no fallback file means no token
-  if not path.is_file():
-    return None
-
-  # parse the env file, favoring the last assignment of the variable
-  for line in reversed(path.read_text(encoding = "utf-8").splitlines()):
-    # waiver: export prefix and quote chars are file-format literals
-    stripped = line.strip().removeprefix("export ").strip()
-    if stripped.startswith(f"{token_env}="):
-      return (
-        stripped.split("=", 1)[1].strip().strip('"').strip("'") or None
-      )
-  return None
+  return read_env_file(env_file if env_file is not None else Path.home() / ".claude" / ".env", token_env)
 
 
 def build_spawn_env(provider: dict, token: str) -> dict[str, str]:

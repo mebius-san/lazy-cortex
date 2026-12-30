@@ -1,19 +1,20 @@
 ---
 chapter_type: block
-summary: "Set up markup checking in a project with one re-runnable nine-step install, and verify the whole setup with a read-only thirteen-check audit."
+summary: "Set up markup checking in a project with one re-runnable nine-step install, and verify the whole setup with a read-only fourteen-check audit."
 diagram_spec:
   - anchor: "Install sequence"
     request: "The nine ordered steps of /lazy-html.install (rules, cli wrapper and locator, home launcher, overlay stubs, scaffold templates, djLint, agent-model tiers, reviewer expert, project.toml checker table)."
   - anchor: "Audit checks"
-    request: "The read-only /lazy-html.audit with its thirteen checks, each failing check pointing back to a re-run of install or a plugin update."
+    request: "The read-only /lazy-html.audit with its fourteen checks; each failing check names its repair route: re-run install, update the plugin, install or enable lazycortex-core, or fix a file by hand."
 source_skills:
   - lazy-html.install
   - lazy-html.audit
   - html_install_phases.py
   - html_audit_checks.py
-last_regen: 2026-12-25
-source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
-surface_sha: 3b76016aa40f7986dd5c16bcec96ba4100b80149fb7aebeed740c2394f6c78da
+last_regen: 2026-12-30
+source_sha: d0aad815c4a48db1596691caaf9e2439b8f7535f
+surface_sha: 4575e126ca587618d8bf1afd77b5bed8f767fccab83c217db9166d5ddfba7040
+code_sha: 95914551651170f78da923f0920b14f32d421974af267fa1dda6f1fc5a77d8f1
 ---
 # Install and audit the markup checking setup
 
@@ -35,7 +36,7 @@ This block gets markup checking running in a project and tells you when it stops
 
 Everything the plugin owns (rules, wrapper, locator, launcher, templates) is compared byte for byte: absent files are installed, identical files are left alone, different files are overwritten from the shipped copy. Each write is read back before it counts. Files that are yours stay yours: overlays are never overwritten; in `lazy.settings.json` the install adds the reviewer entry and keeps only its `agent` and `aspects` fields current, and every other field and section stays as you recorded it; in `project.toml` it only adds missing keys of `[html.hcf]`.
 
-**`/lazy-html.audit`** runs thirteen read-only checks and prints one line per check with its severity (`PASS`, `INFO`, `WARN` or `FAIL`), its message and its repair route. The numbers have gaps (1, 2, 3, 4, 7, 8, 10, 12, 16, 17, 21, 22, 23) because a check shared with the other language plugins keeps the number it has in all of them. The report ends with a summary line whose verdict is the highest severity present, counting `INFO` as `PASS`.
+**`/lazy-html.audit`** runs fourteen read-only checks and prints one line per check with its severity (`PASS`, `INFO`, `WARN` or `FAIL`), its message and its repair route. The numbers have gaps (1, 2, 3, 4, 7, 8, 10, 12, 16, 17, 21, 22, 23, 24) because a check shared with the other language plugins keeps the number it has in all of them. The report ends with a summary line whose verdict is the highest severity present, counting `INFO` as `PASS`.
 
 1. Check 1, rule mirror integrity: both rules are in `.claude/rules/` and identical to the shipped ones.
 2. Check 2, references resolve: every `lazy-html.*` file the mirrored rules name is shipped by the plugin.
@@ -50,6 +51,7 @@ Everything the plugin owns (rules, wrapper, locator, launcher, templates) is com
 11. Check 21, seeded checker settings present: the `[html.hcf]` table of `project.toml` carries every key the install seeds. Only presence is checked; the values are yours.
 12. Check 22, per-user command wrappers: the `~/.local/bin/chk-html` launcher is present, current and executable. It belongs to one user and the project's own `cli/` wrapper works without it, so this check never reports above `INFO`.
 13. Check 23, checker settings valid: the `[html.hcf]` table reads the way the checker reads it. A missing file, table or key is valid and means the default.
+14. Check 24, overlay links: every `<!-- overrides: <heading> -->` marker in your overlays under `docs/guidelines/html/` names exactly one heading of the canon file that the overlay refines. A job then receives your text together with the canon text it changes. The check asks the core plugin's `guidelines-overlay-check` verb. An overlay that does not exist is not a finding here.
 
 ## How they work together
 
@@ -70,6 +72,9 @@ When the audit reports something, the repair route is on the same line. The comm
 - Check 8 says `WARN` that the registry file, the `lazycortex-html` key, a template entry or a template file is missing: run `/lazy-html.install`.
 - Check 8 says `WARN` that the core plugin cannot answer the `scaffold list` verb: install or enable `lazycortex-core`, then run `/lazy-html.install`.
 - Check 8 says `FAIL` that the scaffold registry file cannot be read as a registry: the file holds your own entries, so fix it by hand. If the plugin's own list of templates cannot be read, run `/plugin update lazycortex-html@lazycortex`.
+- Check 24 says `WARN` that a marker does not name exactly one canon heading: the message names the overlay, its section, the named text and the canon. Fix the marker in the overlay by hand. When the canon repeats the heading, write it with its enclosing headings as `A > B`.
+- Check 24 says `WARN` that not every link could be checked: a file or the plugin's manifest could not be used. Fix the file by hand when it is your project's, otherwise run `/plugin update lazycortex-html@lazycortex`.
+- Check 24 says `WARN` that it cannot ask the core plugin: install or enable `lazycortex-core`, then run `/lazy-html.install`.
 
 A `FAIL` in the audit is a finding, not a crash. A check that cannot read a file reports a finding naming that file and its route. If an audit command itself exits with an error, that means a wrong command line or the check crashing, so look at its error output and run that check again before judging the setup.
 
@@ -137,35 +142,32 @@ flowchart LR
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart LR
-  runAudit["/lazy-html.audit (read-only)"]
-  runChecks["Run thirteen checks"]
-  allChecksPass{"All thirteen checks pass?"}
-  auditDone["Done"]
-  failingCheck["Failing check names its repair route"]
-  repairRoute{"Repair route?"}
+  runAudit["Run read-only /lazy-html.audit"]
+  runChecks["Run fourteen checks"]
+  checkFails{"Check needs repair?"}
+  reportClean["Report severity, no repair"]
+  repairRoute{"Which repair route?"}
   rerunInstall["Re-run /lazy-html.install"]
-  pluginUpdate["Plugin update"]
+  updatePlugin["Update or reinstall lazycortex-html plugin"]
+  enableCore["Install or enable lazycortex-core"]
+  fixByHand["Fix a file by hand"]
 
   runAudit -->|start| runChecks
-  runChecks -->|evaluate| allChecksPass
-  allChecksPass -->|all pass| auditDone
-  allChecksPass -->|a check fails| failingCheck
-  failingCheck -->|point to repair| repairRoute
-  repairRoute -->|re-run install| rerunInstall
-  repairRoute -->|plugin update| pluginUpdate
+  runChecks -->|judge each check| checkFails
+  checkFails -->|no| reportClean
+  checkFails -->|yes| repairRoute
+  repairRoute -->|consumer setup missing or stale| rerunInstall
+  repairRoute -->|plugin tree broken| updatePlugin
+  repairRoute -->|core plugin cannot answer| enableCore
+  repairRoute -->|operator file invalid| fixByHand
+  enableCore -->|then| rerunInstall
 
   classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
-  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
-
   class runAudit entry
-  class runChecks action
-  class allChecksPass guard
-  class auditDone success
-  class failingCheck error
-  class repairRoute guard
-  class rerunInstall action
-  class pluginUpdate action
+  class checkFails,repairRoute guard
+  class runChecks,rerunInstall,updatePlugin,enableCore,fixByHand action
+  class reportClean success
 ```

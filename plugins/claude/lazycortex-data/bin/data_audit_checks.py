@@ -192,6 +192,11 @@ _ROUTE_YAMLLINT_PATH = (f"{_ROUTE_REINSTALL}, which installs it, and put the dir
 _ROUTE_YAMLLINT_MISSING = f"install `uv`, then {_ROUTE_REINSTALL}"
 _ROUTE_CORE = f"install or enable the lazycortex-core plugin, then {_ROUTE_INSTALL}"
 
+# Repair routes of the overlay links: a marker that leads nowhere, and a file whose links could not be judged.
+_ROUTE_MARKER = ("fix the marker in the overlay by hand: name one heading of the canon, with its enclosing headings "
+                 "as `A > B` when the canon repeats it")
+_ROUTE_UNREAD = f"{_ROUTE_BY_HAND} when it is the project's, else {_ROUTE_PLUGIN}"
+
 # The consumer settings files: the tracked one and its local overlay.
 _SETTINGS_LOCAL_REL = Path(".claude") / "lazy.settings.local.json"
 
@@ -199,7 +204,7 @@ _SETTINGS_LOCAL_REL = Path(".claude") / "lazy.settings.local.json"
 _PLUGIN = "lazycortex-data"
 _CORE_PLUGIN = "lazycortex-core"
 _CORE_CLI_REL = Path("bin") / "lazycortex-core"
-_DISCOVER_ARGV = ( "agent-discover", "--cwd" )
+_DISCOVER_VERB = "agent-discover"
 
 # Seconds a started core verb may run before the check reads it as failed to answer
 SUBPROCESS_TIMEOUT = 30
@@ -218,6 +223,17 @@ _KEY_MISSING = "missing"
 _KEY_AGENT_PLUGIN = "plugin"
 _KEY_DISPATCH = "dispatch"
 
+# The core verb that finds the stale links of a plugin's overlays, its option naming the plugin, the keys of its
+# answer and of one stale link in it.
+_LINKS_VERB = "guidelines-overlay-check"
+_LINKS_PLUGIN_OPTION = "--plugin"
+_KEY_STALE = "stale"
+_KEY_WARNINGS = "warnings"
+_KEY_OVERLAY = "overlay"
+_KEY_HEADING = "heading"
+_KEY_NAMES = "names"
+_KEY_CANON = "canon"
+
 # Severities of a finding.
 _PASS = "PASS"
 _INFO = "INFO"
@@ -226,6 +242,9 @@ _FAIL = "FAIL"
 
 # The message of a rule mirror with nothing wrong.
 _MSG_RULES_MIRRORED = "every shipped rule is mirrored byte for byte"
+
+# The message of overlays whose every link leads to one canon heading.
+_MSG_LINKS_CLEAN = "no `overrides` link of the project's overlays is stale"
 
 # Keys of a finding.
 _KEY_SEVERITY = "severity"
@@ -246,6 +265,7 @@ _CHECK_AGENT_MODELS = "check17"
 _CHECK_SEEDED = "check21"
 _CHECK_HOME_WRAPPERS = "check22"
 _CHECK_SETTINGS = "check23"
+_CHECK_LINKS = "check24"
 
 # The usage line of a command line that names no check or no repository root.
 _MSG_USAGE = "usage: data_audit_checks.py check<N> <consumer_repo_dir>\n"
@@ -1002,6 +1022,50 @@ class CoreVerbError(Exception):
   """
 
 
+def _ask_core_verb(consumer_dir: Path, *verb: str) -> dict:
+  """
+  Ask a verb of the core plugin about the consumer repository.
+
+  Notes:
+    - Starts the core plugin's command line.
+
+  Args:
+    consumer_dir: Root of the consumer repository.
+    verb: Name of the verb and its options, without the repository.
+
+  Returns:
+    The verb's answer.
+
+  Raises:
+    CoreVerbError: If the core plugin cannot be located, its verb cannot be started, does not answer in time or
+      refuses, or its answer is not a JSON object.
+  """
+
+  # guard: without the core plugin nobody can answer
+  try:
+    core, _stage = data_locator.plugin_root(_CORE_PLUGIN, consumer_dir, sibling_base = PLUGIN_ROOT.parent)
+    argv = [ sys.executable, str(core / _CORE_CLI_REL), *verb, "--cwd", str(consumer_dir) ]
+    done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = _ENCODING,
+                          timeout = SUBPROCESS_TIMEOUT)
+  except (data_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
+    raise CoreVerbError(str(error)) from error
+
+  # guard: a verb that refused says why on its stderr; a core without the verb prints its whole usage after that
+  if done.returncode != 0:
+    raise CoreVerbError(done.stderr.partition("\nusage:")[0].strip() or f"{verb[0]} exited {done.returncode}")
+
+  # the answer is one JSON object
+  try:
+    answer = json.loads(done.stdout)
+  except ValueError as error:
+    raise CoreVerbError(f"{verb[0]} printed no JSON answer ({error})") from error
+
+  # guard: an answer of another shape says nothing
+  if not isinstance(answer, dict):
+    raise CoreVerbError(f"{verb[0]} printed no JSON object")
+  return answer
+
+
 # ----------------------------------------------------------------------------------------
 class AgentModelsCheck:
   """
@@ -1037,29 +1101,8 @@ class AgentModelsCheck:
         refuses, or its answer is not a JSON object.
     """
 
-    # guard: without the core plugin nobody can tell which agents are dispatchable
-    try:
-      core, _stage = data_locator.plugin_root(_CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
-      done = subprocess.run([ sys.executable, str(core / _CORE_CLI_REL), *_DISCOVER_ARGV, str(self.consumer_dir) ],
-                            capture_output = True, text = True, check = False, encoding = _ENCODING,
-                            timeout = SUBPROCESS_TIMEOUT)
-    except (data_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
-      raise CoreVerbError(str(error)) from error
-
-    # guard: a verb that refused says why on its stderr
-    if done.returncode != 0:
-      raise CoreVerbError(done.stderr.strip() or f"agent-discover exited {done.returncode}")
-
-    # the answer is one JSON object
-    try:
-      answer = json.loads(done.stdout)
-    except ValueError as error:
-      raise CoreVerbError(f"agent-discover printed no JSON answer ({error})") from error
-
-    # guard: an answer of another shape names no agents
-    if not isinstance(answer, dict):
-      raise CoreVerbError("agent-discover printed no JSON object")
-    return answer
+    # the verb takes no option besides the repository
+    return _ask_core_verb(self.consumer_dir, _DISCOVER_VERB)
 
   def run(self) -> _Finding:
     """
@@ -1251,6 +1294,84 @@ class HomeWrappersCheck:
                                f"`bash ./cli/chk-data` to `chk-data`, and /lazy-data.install deploys it")
 
 
+# ----------------------------------------------------------------------------------------
+class OverlayLinksCheck:
+  """
+  Check that every `overrides` link of the project's overlays names exactly one heading of the canon it refines.
+
+  Attributes:
+    consumer_dir: Root of the consumer repository.
+  """
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Prepare the check for a consumer repository.
+
+    Args:
+      consumer_dir: Root of the consumer repository.
+    """
+
+    # the repository whose overlays are asked about
+    self.consumer_dir: Path = consumer_dir
+
+  def _find_stale(self) -> tuple[list[dict], list]:
+    """
+    Ask the core plugin which overlay links do not name exactly one canon heading.
+
+    Notes:
+      - Starts the core plugin's command line.
+
+    Returns:
+      The stale links, and the problems that kept the verb from judging a link.
+
+    Raises:
+      CoreVerbError: If the core plugin gives no answer, or one without the two lists.
+    """
+
+    # both lists of the verb's answer
+    answer = _ask_core_verb(self.consumer_dir, _LINKS_VERB, _LINKS_PLUGIN_OPTION, _PLUGIN)
+    stale, warnings = answer.get(_KEY_STALE), answer.get(_KEY_WARNINGS)
+
+    # guard: an answer of another shape must not read as an answer without a stale link
+    if not isinstance(warnings, list) or not isinstance(stale, list) or \
+       not all(isinstance(link, dict) for link in stale):
+      raise CoreVerbError(f"{_LINKS_VERB} printed no list of stale links")
+    return stale, warnings
+
+  def run(self) -> _Finding:
+    """
+    Report the overlay links that lead to no canon section, or to several.
+
+    Notes:
+      - Starts the core plugin's command line.
+
+    Returns:
+      `WARN` when a link is stale, a link could not be judged, or the core verb cannot answer; `PASS` otherwise. The
+      `WARN` finding ends with its repair route.
+    """
+
+    # guard: a core verb that cannot answer leaves the question open, and its reason is told
+    try:
+      stale, warnings = self._find_stale()
+    except CoreVerbError as error:
+      return make_finding(_WARN, f"cannot ask {_CORE_PLUGIN} which overlay links are stale: {error} — {_ROUTE_CORE}")
+
+    # a stale link leaves the project's section unpaired with the canon section it changes
+    if stale:
+      links = "; ".join(
+        f"{link.get(_KEY_OVERLAY)}, section `{link.get(_KEY_HEADING)}`, names `{link.get(_KEY_NAMES)}` of "
+        f"{link.get(_KEY_CANON)}" for link in stale
+      )
+      return make_finding(_WARN, f"`overrides` markers that do not name exactly one canon heading: {links} — "
+                                 f"{_ROUTE_MARKER}")
+
+    # a file or a plugin the verb could not use leaves its links unjudged
+    if warnings:
+      return make_finding(_WARN, f"not every overlay link could be checked: "
+                                 f"{'; '.join(str(warning) for warning in warnings)} — {_ROUTE_UNREAD}")
+    return make_finding(_PASS, _MSG_LINKS_CLEAN)
+
+
 def main(argv: list[str]) -> int:
   """
   Run one named audit check against a consumer repository.
@@ -1283,6 +1404,7 @@ def main(argv: list[str]) -> int:
     _CHECK_SEEDED: SeededSettingsCheck,
     _CHECK_HOME_WRAPPERS: HomeWrappersCheck,
     _CHECK_SETTINGS: SettingsCheck,
+    _CHECK_LINKS: OverlayLinksCheck,
   }
 
   # guard: the command line names a check and a repository root

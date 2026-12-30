@@ -9,10 +9,10 @@ Extracted from `lazy-review.coordination-playbook.md` Chapter 1 ("The coordinato
 
 ## 1. The coordinator's own commits must be recognisable (from Chapter 1)
 
-- A precondition, not an afterthought: unless its commits are recognisable on purpose, every `# History` line the coordinator writes reads back as an operator edit and wakes a fresh coordinator job on itself, forever.
+- A precondition, not an afterthought: unless its commits are recognisable on purpose, every `# Review log` line the coordinator writes reads back as an operator edit and wakes a fresh coordinator job on itself, forever.
 - What makes them recognisable: `review.coordinator@bot.invalid` registered as an identity the recogniser knows — an `experts` entry whose `git_author.email` is that address, seeded at install time. The registration is the installer's obligation; a checkout where it is missing loops on the coordinator's first write.
 - Every commit also carries the `Doc-Review-Phase` trailer as an audit trail (the `commit-doc` verb appends it — one more reason raw `git commit` is forbidden); no reader decides anything by it.
-- A foreign bot whose identity is registered nowhere also reads as an operator. For specs' request-opener that is harmless (the review-entry trigger it needs fires regardless of author); for a bot that touches documents already under review it means spurious operator-edit wakes.
+- A foreign bot whose identity is registered nowhere also reads as an operator. For the request-opener of `lazycortex-pilot` that is harmless (the review-entry trigger it needs fires regardless of author); for a bot that touches documents already under review it means spurious operator-edit wakes.
 - So the recogniser reads both registries `lazy.settings.json` keeps an identity in, `experts` and `routines` alike: a deterministic routine that commits under its own `git_author` (the obsidian repaint bot `lazy-obsidian.repaint@bot.invalid` is one) is known from its routine entry, and needs no duplicate parked in the experts table — where, naming no agent, it would fail the runtime's expert preflight.
 
 ## 4. `dispatch-writer` internals (from Chapter 4)
@@ -86,9 +86,8 @@ On every main or barrier (`validation` / `terminal`) writer dispatch — never o
 - The list is what core's `guidelines-resolve` answers for the expert's role (the expert key's part after the first dot) — see `lazy-core.guidelines-contract.md`: first the canon every plugin enabled in the repository declares for that role in its manifest's `provides_guidelines`, then the guideline files the owning product declares for the role, for the asset's type, and for every role, in that order, catalog-wide first and enclosing products before the owning one.
 - The plugin canon depends on the role alone, so it reaches the writer on any document; the product part is empty outside a registered product.
 - A canon entry is an absolute path into a plugin tree, every other entry a repo-relative path.
-- The verb names every repo-relative path in the bundle's `context` list as a `{"path": "<repo-relative path>"}` object, which the pump checks at claim, and adds the matching `{"path": "<repo-relative path>", "root": "repo"}` entry to the payload's `context` field; two guidelines of one basename in different folders, such as a JavaScript and a Python `coding_guidelines.md`, travel side by side.
-- An absolute path cannot travel that way — the pump checks `context` against the work tree and the verb refuses a context path outside the repository — so the verb lists every absolute path, in order, in the payload's `guidelines` field, and the expert reads each file in place; the field is absent when there is none.
-- A warning names a declared path or key with no file behind it, an enabled plugin that cannot be located or whose manifest is unreadable, a refused `spec.vault_root` that left the product guidelines uncollected, or a core verb that could not run — then the product's existing repo-relative guidelines still go out and only the plugin canon is missing. The verb returns it in `warnings`, and the coordinator reports it in the decision trace, never in `# History`, and never drops it silently.
+- The verb puts every path, in order, into the payload's `guidelines`. Core cuts the files into pieces when it queues the job, joins a project overlay to the canon section it changes, and embeds the list of the pieces into the expert's first message (`lazy-core.guidelines-contract.md` § 4). The queued request keeps in `guidelines` only a file that could not be cut.
+- A warning names a declared path or key with no file behind it, an enabled plugin that cannot be located or whose manifest is unreadable, a refused `spec.vault_root` that left the product guidelines uncollected, a guideline file core could not cut into pieces, which the expert then reads whole, or a core verb that could not run — then the product's existing repo-relative guidelines still go out and only the plugin canon is missing. The verb returns it in `warnings`, and the coordinator reports it in the decision trace, never in `# Review log`, and never drops it silently.
 - This is the same fold-in a launch-checkbox job gets from the spec coordinator, so a design's author reads the guidelines its product declares exactly as an implementer does.
 
 ### Decisions-registry context
@@ -97,12 +96,14 @@ On every main or barrier (`validation` / `terminal`) writer dispatch — never o
 
 - The reviewed document sits inside a spec asset folder: the list holds whichever of the two exists. A missing `decisions.md` is normal — it is created lazily by the first decision recorded into it — and is omitted silently, never a warning.
 - Outside a spec asset folder and outside a product root: the field is absent.
-- A refused `spec.vault_root` leaves the owning product's root unknown, so the product registry is located without it; the verb returns that warning in `warnings`, and the coordinator reports it in the decision trace, never in `# History`, and never drops it silently.
+- A refused `spec.vault_root` leaves the owning product's root unknown, so the product registry is located without it; the verb returns that warning in `warnings`, and the coordinator reports it in the decision trace, never in `# Review log`, and never drops it silently.
+
+On the same dispatches the verb names the document's separate history file in the payload's `history` field when the document is split into parts and `history.md` exists beside it. A document of one file carries its `# History` in its own text, and the field is absent.
 - The registries are not in the `context` list: a registry is a living file other jobs keep writing to, and the payload's own field carries the order that tells the two apart. The expert opens each path in the working tree when it runs.
 
 ### Extra context
 
-Each `--context <repo-relative path>` the coordinator passes is named in the bundle's `context` list the same way a guideline is, with its `{"path": "<repo-relative path>", "root": "repo"}` entry in the payload. On a repair dispatch the verb also computes the document's structural defect report — the JSON `repair-structure --check` prints — and attaches it as `context/structure-defects.json` through `context_inline`.
+Each `--context <repo-relative path>` the coordinator passes is named in the bundle's `context` list as a `{"path": "<repo-relative path>"}` object, which the pump checks at claim, with its `{"path": "<repo-relative path>", "root": "repo"}` entry in the payload. On a repair dispatch the verb also computes the document's structural defect report — the JSON `repair-structure --check` prints — and attaches it as `context/structure-defects.json` through `context_inline`.
 
 ### Frontmatter context
 
@@ -119,6 +120,7 @@ On every main or barrier (`validation` / `terminal`) writer dispatch — never o
 - `command[0]` is a bare `lazycortex-<x>` CLI name, found through `$LAZYCORTEX_PLUGIN_DIRS`, then the dev-vault sibling tree, then the install the registry records for this repository or the user — never another project's. The repository's own `plugins/claude/<x>/` tree is never a stage of its own.
 - The CLI runs under the verb's own interpreter, from the repository root, with `{doc}` in an argument replaced by the document's repo-relative path, and gets 60 seconds.
 - Its stdout is a computed answer that exists in no file, so it travels through `context_inline` and reaches the writer as `context/<name>`, with its payload entry like any context file.
+- An answer that is a JSON object may name repository files under `embed`, a list of repo-relative paths. The job gets each of them like a `--context` file: a split document's note as text, its parts by path. A path that names no file of the repository is left out.
 - Any failure refuses the dispatch before the job marker is written: a malformed entry, a CLI no stage finds, a non-zero exit, a timeout, an empty answer, or a name shared with another inline context file.
 - A non-zero exit's refusal names the entry's file name and command, the exit code and the verb's own `error` — read from its stdout answer when that is a JSON object carrying a non-empty one, else from its stderr, else from a stdout that is no JSON object, and stated as no reason given when none of these holds one — and the coordinator escalates it ("A refused dispatch", Chapter 4).
 - On a successful run every non-empty line the verb printed on stderr — the specialists verb names a declared guideline path with no file this way — becomes one entry of the dispatch's `warnings`, naming the verb's file name, and is journaled like every other warning.
@@ -141,7 +143,7 @@ Both `collect-job` and the `collect-tick` sweep find a job by reading `request.j
 
 ### `source[0]` for a main writer is the committed body; for a validation / terminal writer it is the markup-resolved body; neither carries the frontmatter
 
-- A main writer reads whatever the reviewed file's body holds — banner, `# History`, foreign owned sections, gesture checkboxes, unresolved edit markup — because the markup is its own working material, so the verb gives it the body `strip-frontmatter <file>` prints.
+- A main writer reads whatever the reviewed file's body holds — banner, the review's journals, foreign owned sections, gesture checkboxes, unresolved edit markup — because the markup is its own working material, so the verb gives it the body `strip-frontmatter <file>` prints.
 - A validation or terminal writer judges the document's **final state**, so the verb gives it the body `strip-markup <file>` prints — the same body with every edit annotation folded to the text it proposes (the view degrades to the raw body on an unknown configured style).
 - The frontmatter stays out of every writer's view because it is machine state: review keys, wiki summaries and spec keys each have their own owner, no writer's reply can change them, and a writer that sees them judges values no round can close — a validator flagging a wiki summary the wiki plugin refreshes only after finalize keeps the review circling.
 - Only `doc_doctor`'s repair dispatch reads the whole file, because the fence it repairs is part of it.

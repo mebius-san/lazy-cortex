@@ -1,13 +1,16 @@
 ---
 chapter_type: walkthrough
 summary: "From a clean checkout to your first dashboard panel — install the runtime daemon with metrics enabled, produce traffic, install the shipper, verify the pipeline."
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 diagram_spec:
-  - anchor: "Install and enable metrics"
-    request: "Sequence diagram: operator → lazy-core.install installs the runtime layer (.experts/, expert registry, routines), auto-registers any expert candidates found and seeds daemon.enabled=false silently, asking nothing about the daemon; operator then runs lazy-core.daemon-setup, which asks whether to enable the daemon (yes, writes daemon.enabled=true), asks whether this checkout drives it (yes, maps this host to this checkout in run_here), checks the inbox ownership guard, installs the launchd or systemd supervisor, then asks whether to enable the Prometheus metrics endpoint for this checkout, operator says yes, the skill allocates a free port sequentially from 9464, writes enabled+repo_label into the tracked lazy.settings.json and the allocated port into this checkout's gitignored local overlay, and regenerates the scrape-targets file."
+  - anchor: "Install the runtime and set up the daemon"
+    request: "Sequence diagram: operator → lazy-core.install installs the runtime layer (.experts/, expert registry, routines), auto-registers any expert candidates found and seeds daemon.enabled=false silently, asking nothing about the daemon; operator then runs lazy-core.daemon-setup, which asks whether to enable the daemon (yes, writes daemon.enabled=true), asks whether this checkout drives it (yes, maps this host to this checkout in run_here), checks the inbox ownership guard, on macOS asks whether the daemon starts at login or at boot (the choice is written as daemon.supervisor.start_at_boot into the gitignored local overlay), then installs the launchd or systemd supervisor (for a start at boot nothing is installed until the operator runs the printed sudo command)."
+    kind_hint: sequence
+  - anchor: "Enable the metrics endpoint"
+    request: "Sequence diagram: with the supervisor step done, lazy-core.daemon-setup asks the operator whether to enable the Prometheus metrics endpoint for this checkout; operator says yes; the skill allocates a free port sequentially from 9464, writes enabled+repo_label into the tracked lazy.settings.json, writes the allocated port into this checkout's gitignored local overlay, and regenerates the scrape-targets file."
     kind_hint: sequence
   - anchor: "Produce a metrics tick"
-    request: "Sequence diagram: operator restarts the daemon supervisor so the one-shot metrics.init() picks up the new setting and the daemon now exposes /metrics on the allocated loopback port; operator dispatches an expert job via /lazy-expert.dispatch-job; daemon picks up the job, runs the expert, records a tick → metrics counter increments."
+    request: "Sequence diagram: operator restarts the daemon with the core daemon-unit restart verb so the one-shot metrics.init() picks up the new setting and the daemon now exposes /metrics on the allocated loopback port; scheduled routine ticks already move the tick counters with no job queued; operator dispatches an expert job via /lazy-expert.dispatch-job; the lazy-expert.pump routine picks up the job, runs the expert, and the runs counter lazycortex_runtime_routine_runs_total for lazy-expert.pump increments."
     kind_hint: sequence
   - anchor: "Ship and verify metrics"
     request: "Sequence diagram: operator runs /lazy-observe.install which pre-flight-checks for an already-covered host, finds none, walks the agent-kind/URL/auth wizard, renders agent config + service unit covering every metrics-enabled daemon on the host, loads the supervised service; agent scrapes /metrics and remote_writes to operator's Prometheus; operator runs /lazy-observe.audit; the audit verifies service active + local /metrics reachable for every daemon + agent self-metrics show successful remote_write + observer URL reachable + WAL bounded; final state: charts populated in operator's Grafana."
@@ -18,8 +21,9 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-observe.install
   - lazy-observe.audit
-source_sha: 015d8403f1e31751008539a30ba74ba01e4cac43
-surface_sha: 57171d4ca7676b91f170d6bb5faa53bea430489d6d25a0d6edbf330c4f7836fc
+source_sha: f20de49f0dbc27a2ad1ab8c23ac1963199dcf037
+surface_sha: c69cd23a7d79db233840dbeae0c2f371a7eea1e0836f9e1fed06ea66815308b8
+code_sha: 67d2c0fdcd4ed6f5e86de29e6a4df1401e04a8cbbf5db8a636b328c3eadcca02
 ---
 # Ship your first runtime metric to a self-hosted Prometheus stack
 
@@ -45,27 +49,33 @@ A background daemon — and the metrics endpoint it serves in-process — only c
 2. **Daemon enabled gate.** With `daemon.enabled` at `false` it asks *"Enable a background daemon for this repo?"* Answer yes — the skill flips the flag itself.
 3. **Run-here gate.** It asks *"Drive the daemon from THIS checkout on this machine?"* Answer yes — that records `daemon.run_here` as a hostname-to-checkout map pointing at this machine and this path. The named checkout must be a git-only clone outside Dropbox (for example `~/lazy-runtime/<repo>`); the daemon refuses to start under a Dropbox folder.
 4. **Inbox ownership guard.** A read-only check that no other project on this host drives the same inbox directory. A collision stops the skill before any supervisor is installed; resolve it by pointing the other project's `daemon.run_here` elsewhere, then re-run.
-5. **Supervisor install.** It installs the platform supervisor unit (launchd on macOS, systemd on Linux) for this checkout and starts it. Once the unit is in place, the same step silently turns off plugin auto-update in this checkout: a daemon job is a Claude Code session, and sessions update plugins on their own at start, so the lock keeps the daemon checkout on the plugin version you rolled out. It asks nothing and writes only the gitignored `.claude/settings.local.json`, so there is nothing to commit for it. The report names it as `autoupdate-locked` (or `autoupdate-already-locked` on a re-run). If the tracked `.claude/settings.json` forces auto-update back on, the report says so and you remove that setting there.
+5. **Supervisor install.** On macOS, while no choice is on record, it first asks *"When should the daemon start: once you log in, or at boot without a login?"* **At login** needs no password, and after a reboot the daemon waits until you log in. **At boot** runs without a login, but the skill installs nothing itself: it prints one command with `sudo`, which you run in a terminal of your own before re-running `/lazy-core.daemon-setup`. Before a login, a daemon started at boot cannot reach the login keychain or login apps, so give it the Claude token through `daemon.supervisor.env_files` or `login_shell`. The step then installs the platform supervisor unit (launchd on macOS, systemd on Linux) for this checkout and starts it, unless it is waiting for your `sudo` command. Once the unit is in place, the same step silently turns off plugin auto-update in this checkout: a daemon job is a Claude Code session, and sessions update plugins on their own at start, so the lock keeps the daemon checkout on the plugin version you rolled out. It asks nothing and writes only the gitignored `.claude/settings.local.json`, so there is nothing to commit for it. The report names it as `autoupdate-locked` (or `autoupdate-already-locked` on a re-run). If the tracked `.claude/settings.json` forces auto-update back on, the report says so and you remove that setting there.
 6. **Provision metrics.** Because a supervisor now runs here, the skill asks one more question: *"Enable the Prometheus `/metrics` endpoint for this checkout's daemon?"* Answer yes. It allocates a free port sequentially from `9464` (reusing this checkout's already-recorded port on any later re-run), writes `enabled` and a human-readable `repo_label` (default: the folder name) into the tracked `lazy.settings.json`, and stores the actual allocated port only in this checkout's gitignored local overlay — a port free on one machine can be taken on another, so it never travels through git. It also regenerates the host scrape-targets file. The report line for this step reads `metrics-enabled port=<port> label=<label> scrape-targets=<count>` — note the port, you need it next.
 7. **Checks inside the daemon sandbox.** The skill runs your installed check and test commands exactly as a daemon job would, confined by this checkout's sandbox, so a missing permission shows up now instead of as a failed job later. It starts a real Claude session, spends model tokens and runs every check and test suite, so it takes minutes. It reports `checks-pass`, `checks-denied` or `checks-failed`; a denied project path is something you grant in this checkout's local settings, and the skill never writes the grant for you. With no language plugin wrappers installed it reports `no-checks`, which is fine for this walkthrough.
 
-Every answer is remembered in the tracked `lazy.settings.json`, so re-running the skill never re-asks a recorded question. When any step wrote that tracked file, the report ends with a reminder to commit it — it carries the daemon gates and the metrics design to every clone.
+Every answer is remembered, so re-running the skill never re-asks a recorded question. The daemon gates and the metrics choice go into the tracked `lazy.settings.json`. The login-or-boot choice (`daemon.supervisor.start_at_boot`) belongs to this machine and goes into the gitignored `.claude/lazy.settings.local.json`. When any step wrote the tracked file, the report ends with a reminder to commit it — it carries the daemon gates and the metrics design to every clone.
 
-The supervisor was loaded in step 5, before the metrics question was answered, and `metrics.init()` only runs once at process start — so restart the supervisor once the skill has finished (or while the step 7 checks run) to pick up the setting: `launchctl kickstart -k gui/$UID <label from the plist path the report named>` on macOS, or `systemctl --user restart <unit name from the report>` on Linux.
+The supervisor was loaded in step 5, before the metrics question was answered, and `metrics.init()` only runs once at process start. So restart the daemon once the skill has finished to pick up the setting:
+
+```
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> daemon-unit restart --repo-root <checkout>
+```
+
+`<core-cli>` is the core plugin's `bin/lazycortex-core` file, and `<checkout>` is the checkout that drives the daemon. The command needs no password and works for a daemon started at login or at boot. It cuts off a job the daemon is running, so restart while no job is in progress. If you chose a start at boot and have not yet run the printed `sudo` command, run it first.
 
 Verify locally: `curl -fsS http://127.0.0.1:<port>/metrics | head` should show lines starting with `lazycortex_runtime_`. If you see nothing, re-check the daemon-setup report for the metrics step's outcome and the supervisor logs.
 
 ### Step 2 — Produce some traffic
 
-The metrics endpoint is up but every counter is zero — nothing has ticked yet. Dispatch a single job to the expert you registered before Step 1 to produce one tick:
+The metrics endpoint is up, and tick counters already grow as the daemon runs its scheduled routines. An idle tick is not real work, though: that is what `lazycortex_runtime_routine_runs_total` counts. Dispatch a single job to the expert you registered before Step 1 to give the daemon some work:
 
 ```
 /lazy-expert.dispatch-job <expert-name>
 ```
 
-Where `<expert-name>` is the name of the custom expert agent that Step 1's automatic scan registered for you. The skill refuses an unregistered name, and the payload it submits must carry `kind`, `role` and `request` fields. The pump routine picks up the READY job within `polling_interval_sec` (default 5), runs the expert, records a `lazycortex_runtime_routine_ticks_total{routine="expert-pump",status="ok"}` increment, and writes a tokens record under `.logs/lazy-core/runtime/tokens.jsonl`.
+Where `<expert-name>` is the registry key of the custom expert that Step 1's automatic scan registered for you: the agent name without a leading `lazy-`. The skill refuses an unregistered name, and the payload it submits must carry `kind`, `role` and `request` fields. The pump routine picks up the READY job within `polling_interval_sec` (default 5), runs the expert, records a `lazycortex_runtime_routine_runs_total{routine="lazy-expert.pump"}` increment, and writes a tokens record under `.logs/lazy-core/runtime/tokens.jsonl`.
 
-Re-run `curl http://127.0.0.1:<port>/metrics | grep ticks_total` — the counter should now read `1` (or higher).
+Once the job has finished, run `curl -fsS http://127.0.0.1:<port>/metrics | grep runs_total`. The `lazy-expert.pump` series should read `1` or higher.
 
 ### Step 3 — Install the shipper
 
@@ -100,7 +110,7 @@ Expected output: all `PASS`, with `Step 5 — Agent self-metrics show successful
 
 ## After you're done
 
-If Step 3 auto-provisioned the dashboard (a local Grafana provisioning directory was found), it's already showing up in your Grafana — nothing else to do. Otherwise, open your observer's UI (Grafana, Mimir Explore, etc.) and query `lazycortex_runtime_routine_ticks_total` — at least one series should show data — then import `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json` into Grafana by hand for the shipped list-centric dashboard: a Daemons table up top (one row per repo — a single Status column reading `OK` / `WORK` / `HALTED` / `PAUSED`, where `WORK` flags a dirty tree blocking dispatch over an uncommitted working tree and `PAUSED` reflects the daemon-pause semaphore, a Queue column carrying the whole repo's expert queue standing on disk right now — queued plus active jobs summed across every expert, a live snapshot rather than a period total — plus failed/dead jobs and errors with red backgrounds), a full-width Open jobs timeseries right under it broken out by expert × repo (queued and active over the selected period, sized so the legend table under it stays readable), an Open incidents by group table showing each entry's severity and age, a Routine health table with per-routine Ticks / Runs / Errors / Busy time / Cost columns (Runs counts only ticks that actually dispatched something, separate from the scheduler's raw tick cadence; gradient bars sit on Errors, Busy time, and Cost), an Expert health table right below it (one row per expert × repo — Jobs / Done / Failed / Dead / Deferred / Errors / Busy time / Cost over the selected period, drawn from the same attempt log the pump writes to `jobs.jsonl`, so you can see which expert is chewing through retries before it shows up as an open or problem job), and a token section closing the page with a per-expert breakdown table — one row per expert × repo, Input / Output / Cache read / Cache write / Total — plus expert/model/repo/kind donuts (model names drop the `claude-` prefix) — all driven by a single `period` selector instead of the time picker. Every Cost column is an estimate: tokens priced at Anthropic list rates per model family (fable/mythos $10, opus $5, sonnet-5 $2, sonnet-4 $3, haiku $1 per 1M input tokens; output 5x, cache read 0.1x, cache write 1.25x that rate); models outside those families count as $0. If Step 3 installed the alert rules into your local Grafana, they are already active after a Grafana restart. For a Prometheus-based alerting setup, add `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml` to your Prometheus `rule_files` glob instead. Either way you get the same two shipped alerts: `LazyCortexCriticalIncident` (critical, one alert per open critical incident; for a stopped daemon it names the cause and points you at `/lazy-runtime.recover`) and `LazyCortexNoMetricsScraped` (warning, Prometheus has not been able to read a daemon's metrics for 10 minutes; it points you at `/lazy-observe.audit`).
+If Step 3 auto-provisioned the dashboard (a local Grafana provisioning directory was found), it's already showing up in your Grafana — nothing else to do. Otherwise, open your observer's UI (Grafana, Mimir Explore, etc.) and query `lazycortex_runtime_routine_ticks_total` — at least one series should show data — then import `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json` into Grafana by hand for the shipped list-centric dashboard: a Daemons table up top (one row per repo — a single Status column reading `OK` / `WORK` / `HALTED` / `PAUSED` / `LIMIT` / `OFFLINE`, where `WORK` flags a dirty tree blocking dispatch over an uncommitted working tree, `PAUSED` reflects the daemon-pause semaphore, `LIMIT` marks a daemon stopped by a rate limit or holding its queue because every waiting job's provider is stopped, and `OFFLINE` marks a daemon halted because the git remote is unavailable or a local git command failed, a Queue column carrying the whole repo's expert queue standing on disk right now — queued plus active jobs summed across every expert, a live snapshot rather than a period total — plus failed/dead jobs and errors with red backgrounds), a full-width Open jobs timeseries right under it broken out by expert × repo (queued and active over the selected period, sized so the legend table under it stays readable), an Open incidents by group table showing one row per group of like incidents, with its severity, a Count, and the age of its newest event, a Routines table with per-routine Ticks / Runs / Errors / Busy time / Cost columns (Runs counts only ticks that actually dispatched something, separate from the scheduler's raw tick cadence; gradient bars sit on Errors, Busy time, and Cost), a Providers table showing how much of each provider's limits is spent and whether its jobs wait now, an Experts table below that (one row per expert × repo — Jobs / Done / Failed / Dead / Deferred / Errors / Busy time / Cost over the selected period, drawn from the same attempt log the pump writes to `jobs.jsonl`, so you can see which expert is chewing through retries before it shows up as an open or problem job), and a token section closing the page with a per-expert breakdown table — one row per expert × repo, Input / Output / Cache read / Cache write / Total — plus expert/model/repo/kind donuts (model names drop the `claude-` prefix) — all driven by a single `period` selector instead of the time picker. Every Cost column is an estimate. Claude tokens are priced at Anthropic list rates per model family (fable/mythos $10, opus $5, sonnet-5 $2, sonnet-4 $3, haiku $1 per 1M input tokens; output 5x, cache read 0.1x, cache write 1.25x that rate). The shipped GPT and Kimi provider models are priced at their own rates. A row with tokens from any other model shows `unpriced` instead of a cost. If Step 3 installed the alert rules into your local Grafana, they are already active after a Grafana restart. For a Prometheus-based alerting setup, add `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml` to your Prometheus `rule_files` glob instead. Either way you get the same two shipped alerts: `LazyCortexCriticalIncident` (critical, one alert per open critical incident; for a stopped daemon it names the cause and points you at `/lazy-runtime.recover`) and `LazyCortexNoMetricsScraped` (warning, Prometheus has not been able to read a daemon's metrics for 10 minutes; it points you at `/lazy-observe.audit`).
 
 Re-run `/lazy-observe.audit` periodically (e.g. weekly) to catch slow drift — token rotation gone wrong, WAL accumulation past the configured `max_age`, observer endpoint changes. The skill is read-only, so it's safe to run as often as you want.
 
@@ -110,39 +120,62 @@ To tear down: `/lazy-observe.uninstall` unloads the service and removes the rend
 
 ### Install and enable metrics
 
+This phase shows how the two core skills install the runtime layer, enable the daemon, and turn on its metrics endpoint on an allocated port.
+
+#### Install the runtime and set up the daemon
+
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant operator as Operator
   participant coreInstall as lazy-core.install
   participant daemonSetup as lazy-core.daemon-setup
-  participant settings as lazy.settings.json (tracked)
-  participant overlay as Local overlay (gitignored)
-  participant scrapeTargets as Scrape-targets file
+  participant checkout as This checkout
+  participant supervisor as launchd or systemd supervisor
 
-  operator->>coreInstall: run install
-  coreInstall->>settings: install runtime layer (.experts/, expert registry, routines)
-  Note over coreInstall,settings: Auto-registers any expert candidates found and seeds daemon.enabled=false silently
-  coreInstall-->>operator: installed, no daemon question asked
-
-  operator->>daemonSetup: run daemon-setup
-  daemonSetup->>operator: enable the daemon?
-  operator-->>daemonSetup: yes
-  daemonSetup->>settings: write daemon.enabled=true
-  daemonSetup->>operator: does this checkout drive the daemon?
-  operator-->>daemonSetup: yes
-  daemonSetup->>settings: map this host to this checkout in run_here
-  Note over daemonSetup: Checks the inbox ownership guard
-  Note over daemonSetup: Installs the launchd or systemd supervisor
-  daemonSetup->>operator: enable the Prometheus metrics endpoint for this checkout?
-  operator-->>daemonSetup: yes
-  Note over daemonSetup: Allocates a free port sequentially from 9464
-  daemonSetup->>settings: write enabled and repo_label
-  daemonSetup->>overlay: write the allocated port
-  daemonSetup->>scrapeTargets: regenerate scrape-targets file
+  operator->>coreInstall: run lazy-core.install
+  coreInstall->>checkout: install runtime layer (.experts/, expert registry, routines), auto-register expert candidates found, seed daemon.enabled=false silently
+  Note over operator,coreInstall: asks nothing about the daemon
+  operator->>daemonSetup: run lazy-core.daemon-setup
+  daemonSetup-->>operator: ask whether to enable the daemon
+  operator->>daemonSetup: yes, enable the daemon
+  daemonSetup->>checkout: write daemon.enabled=true
+  daemonSetup-->>operator: ask whether this checkout drives it
+  operator->>daemonSetup: yes, this checkout drives it
+  daemonSetup->>checkout: map this host to this checkout in run_here
+  daemonSetup->>checkout: check the inbox ownership guard
+  opt on macOS
+    daemonSetup-->>operator: ask whether the daemon starts at login or at boot
+    operator->>daemonSetup: choose login or boot
+    daemonSetup->>checkout: write daemon.supervisor.start_at_boot into the gitignored local overlay
+  end
+  alt start at boot
+    daemonSetup-->>operator: print the sudo command
+    Note over operator,supervisor: nothing is installed until the operator runs the printed sudo command
+  else start at login or not macOS
+    daemonSetup->>supervisor: install the launchd or systemd supervisor
+  end
 ```
 
-This phase shows how the two core skills install the runtime layer, enable the daemon, and turn on its metrics endpoint on an allocated port.
+#### Enable the metrics endpoint
+
+```mermaid
+%%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
+sequenceDiagram
+  participant operator as Operator
+  participant daemonSetup as lazy-core.daemon-setup
+  participant trackedSettings as lazy.settings.json (tracked)
+  participant localOverlay as Local overlay (gitignored)
+  participant scrapeTargets as Scrape-targets file
+
+  Note over operator,daemonSetup: Supervisor step done
+  daemonSetup->>operator: Enable the Prometheus metrics endpoint for this checkout?
+  operator-->>daemonSetup: yes
+  daemonSetup->>daemonSetup: Allocate a free port sequentially from 9464
+  daemonSetup->>trackedSettings: Write enabled + repo_label
+  daemonSetup->>localOverlay: Write the allocated port
+  daemonSetup->>scrapeTargets: Regenerate the scrape-targets file
+```
 
 ### Produce a metrics tick
 
@@ -150,22 +183,23 @@ This phase shows how the two core skills install the runtime layer, enable the d
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant operator as Operator
-  participant supervisor as Daemon supervisor
   participant daemon as Daemon
+  participant expertPump as lazy-expert.pump routine
   participant expert as Expert
-  participant metrics as Metrics
 
-  operator->>supervisor: restart
-  supervisor->>daemon: start new process
-  daemon->>metrics: metrics.init() with new setting
-  Note over daemon,metrics: init is one-shot, so a restart is required
-  metrics-->>daemon: /metrics exposed on allocated loopback port
-  operator->>daemon: /lazy-expert.dispatch-job
-  daemon->>daemon: pick up the job
-  daemon->>expert: run the expert
-  expert-->>daemon: job result
-  daemon->>metrics: record a tick
-  metrics-->>metrics: counter increments
+  operator->>daemon: restart with the core daemon-unit restart verb
+  daemon->>daemon: one-shot metrics.init() picks up the new setting
+  Note over daemon: exposes /metrics on the allocated loopback port
+  loop scheduled routine ticks, no job queued
+    daemon->>daemon: move the tick counters
+  end
+  operator->>daemon: dispatch expert job via /lazy-expert.dispatch-job
+  daemon->>expertPump: run scheduled routine tick
+  expertPump->>expertPump: pick up the job
+  expertPump->>expert: run the expert
+  expert-->>expertPump: expert run finished
+  expertPump-->>daemon: routine run finished
+  daemon->>daemon: increment lazycortex_runtime_routine_runs_total for lazy-expert.pump
 ```
 
 This phase shows how restarting the supervisor exposes `/metrics` and how one dispatched expert job increments the metrics counter.

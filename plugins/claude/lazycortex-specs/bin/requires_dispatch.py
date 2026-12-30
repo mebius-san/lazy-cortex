@@ -22,6 +22,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -175,7 +178,7 @@ def dispatch(repo: Path, note: Path) -> str | None:
 
   # guard: only a feature with an approved start document is searched for
   start_name = asset_types.start_doc(str(fm_values.get(AssetTypeKey.TYPE, "")).strip(), record)[0]
-  doc = note.parent / start_name
+  doc = doc_paths.locate(note.parent, start_name)
   if base_type != _FEATURE or not start_name or not doc.is_file() or \
       spec_frontmatter.parse(spec_paths.read_text(doc))[0].get(StageKey.STAGE) != Stage.APPROVED:
     return None

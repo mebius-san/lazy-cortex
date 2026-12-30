@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import UTC, datetime
 import os
 import re
@@ -39,6 +40,8 @@ import daemon_registry  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import metrics  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import provider_usage  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import expert_runtime  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import incident_closers  # pylint: disable=import-error
@@ -51,8 +54,14 @@ import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_dirs import is_cache_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from rights_commits import RightsFileCommitError, refuse_rights_files  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from routine_commands import RoutineCommandGate  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 # pylint: disable-next=import-error
-from routine_types import RoutineConfigError, dispatch_routine, is_schedule_due, validate_routine_entry
+from routine_types import (
+  RoutineConfigError, RoutineProviderError, dispatch_routine, is_schedule_due, validate_routine_entry,
+)
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from inbox_guard import check_inbox_collision  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -61,8 +70,6 @@ import index_guard  # pylint: disable=import-error
 from worktree_tasks import WorktreeTaskManager  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from code_fingerprint import CodeFingerprint  # pylint: disable=import-error
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-import rate_limit_flag  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from rate_limit_flag import is_date  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -118,6 +125,9 @@ _GIT_TRANSPORT_MARKERS = (
 DEFAULT_POST_PUSH_TIMEOUT_SEC = 30
 # Hourly throttle for runtime-log + worktree cleanup (seconds).
 _CLEANUP_INTERVAL_SEC = 3600
+# How often the provider gauges are taken anew (seconds), and when each checkout's were last taken
+_PROVIDER_GAUGES_SEC = 30.0
+_provider_gauges_at: dict[Path, float] = {}
 # Filename shape every dated journal in this ecosystem writes, wherever under `.logs/` it lives.
 _DATED_LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl\Z")
 # Supervisor stdout/stderr captures — no date in the name, and the supervisor holds their fd open.
@@ -151,6 +161,14 @@ _CAUSE_METRICS_PORT_CONFLICT = "metrics_port_conflict"
 _CAUSE_DROPBOX_DENIED = "dropbox_denied"
 # A machine or checkout `daemon.run_here` does not authorise
 _CAUSE_RUN_HERE_DENIED = "run_here_denied"
+# A requested unit sync that could not be started or did not succeed
+_CAUSE_PENDING_RELOAD_FAILED = "pending_reload_failed"
+# A commit in the way of the checkout that tracks a file rights are read from
+_CAUSE_RIGHTS_FILE = "rights_file_in_commit"
+# Cause of the incident of a routine whose command the shared settings may not name
+_CAUSE_COMMAND_REFUSED = "routine_command_refused"
+# Seconds between two checks of a running unit sync; a stop request ends the wait at once
+_RELOAD_POLL_SEC = 0.2
 # Incident-key prefix of a worktree-sweep failure
 _SWEEP_INCIDENT_PREFIX = "worktree:sweep/"
 # Incident-key prefix of a routine failure
@@ -188,6 +206,9 @@ _STOP_EVENT = threading.Event()
 # by every record and close this process makes.
 # waiver: module-level mutable state, one per process by design — every daemon guard records through one entry point
 _OPEN_DAEMON_CAUSES: dict[Path, set[str]] = {}
+# The refused routine commands this process last settled with the journal, by repository, then by routine name.
+# waiver: module-level mutable state, one per process by design — the pass that reads the registry is its one writer
+_REFUSED_ROUTINES: dict[Path, dict[str, str]] = {}
 # The daemon-error causes recorded during the current pass of each repository, which a later step of that pass never
 # closes.
 # waiver: module-level mutable state, one per process by design — the loop clears it at the start of every pass
@@ -1351,6 +1372,41 @@ def _classify_routine_error(err: str) -> str:
   return "error"
 
 
+def list_runnable_routines(repo_root: Path, registry: dict) -> dict:
+  """
+  List the routines that are left out neither over their provider nor over their command.
+
+  An entry broken in any other way stays in the list.
+
+  Args:
+    repo_root: Repository root whose providers the entries are checked against.
+    registry: Routine entries keyed by routine name.
+
+  Returns:
+    The entries of `registry` that neither a provider problem nor a refused command leaves out.
+
+  Raises:
+    ValueError: If a settings file read for the check is not valid JSON or not a JSON object.
+    OSError: If a settings file read for the check exists and cannot be read.
+  """
+  runnable = {}
+  gate = RoutineCommandGate(repo = repo_root)
+  for name, cfg in registry.items():
+    # an entry broken in any other way halts the daemon where it is scheduled, so it is not hidden here
+    try:
+      validate_routine_entry(name, cfg, repo = repo_root)
+    except RoutineProviderError:
+      continue
+    except RoutineConfigError:
+      runnable[name] = cfg
+      continue
+
+    # a command nobody may run from the shared settings never comes due
+    if gate.find_refusal(name, cfg) is None:
+      runnable[name] = cfg
+  return runnable
+
+
 def _filter_valid_routines(repo_root: Path, state: dict, registry: dict) -> dict:
   """
   Keep only the registry entries whose config conforms to their type schema, and halt on the rest.
@@ -1364,10 +1420,15 @@ def _filter_valid_routines(repo_root: Path, state: dict, registry: dict) -> dict
   daemon halts rather than skipping it quietly every tick. Routines flagged `ignore_halt` still run
   under the halt, which is what lets the autonomous doctor triage.
 
+  A routine whose provider cannot be used, or whose command may not run, is the exception: it is left out with one
+  incident and the daemon is not halted.
+
   Notes:
     - Each rejected entry opens an incident on its own `routine:<name>` axis and appends a routine
       result to the daemon journal, which is also what carries its metric label; the halt block and
       the halt metric are written once, keeping the first rejected entry's attribution.
+    - A routine left out for its provider opens only its incident, once for as long as it stays open.
+    - A routine left out for its command holds one incident, closed by the first pass that no longer refuses it.
     - Recording the halt mutates both the passed state mapping and the persisted `state.json`.
 
   Args:
@@ -1376,16 +1437,33 @@ def _filter_valid_routines(repo_root: Path, state: dict, registry: dict) -> dict
     registry: Routine registry as loaded from `lazy.settings.json[routines]`, keyed by routine name.
 
   Returns:
-    The subset of `registry` that passed validation; the same mapping when every entry conforms.
+    The subset of `registry` that passed validation and may run; the same mapping when every entry does.
   """
-  # the surviving entries the caller schedules against
+  # the surviving entries the caller schedules against, and why each refused command does not run
   valid = {}
+  gate = RoutineCommandGate(repo = repo_root)
+  refused: dict[str, str] = {}
 
   # every entry is judged on its own — one malformed neighbour never disqualifies the rest
   for name, cfg in registry.items():
     try:
-      validate_routine_entry(name, cfg)
-      valid[name] = cfg
+      validate_routine_entry(name, cfg, repo = repo_root)
+
+      # a command the shared settings may not name leaves out that routine alone
+      if (refusal := gate.find_refusal(name, cfg)) is None:
+        valid[name] = cfg
+      else:
+        refused[name] = refusal
+
+    # a provider the routine cannot use leaves out that routine alone
+    except RoutineProviderError as error:
+
+      # Decision: this routine is skipped, not the daemon halted — the providers live in an untracked file of each
+      # machine, so a routine pulled ahead of it would otherwise stop everybody's work
+
+      # one incident stands until the routine runs again, however many passes meet the entry
+      if f"routine:{name}" not in _open_incident_keys(repo_root):
+        _record_routine_config_invalid(repo_root, name, str(error)[:200])
     except RoutineConfigError as error:
       # the schema message names the offending field, and is what the operator ultimately reads
       message = str(error)[:200]
@@ -1398,8 +1476,74 @@ def _filter_valid_routines(repo_root: Path, state: dict, registry: dict) -> dict
       # every broken entry increments the error counter, only the first writes the halt block
       _halt_daemon(repo_root, state, HaltReason.ROUTINE_CONFIG_INVALID, name, message)
 
+  # each refusal stands as one incident, closed on the first pass that no longer refuses the routine
+  _report_refused_commands(repo_root, refused)
+
   # the caller schedules against the survivors alone
   return valid
+
+
+def _report_refused_commands(repo_root: Path, refused: dict[str, str]) -> None:
+  """
+  Bring the incidents of refused routine commands in line with what this pass refused.
+
+  A refusal that is new or worded differently opens its routine's incident. The incident of a routine that is refused
+  no more is closed, one escalated to the operator included.
+
+  Args:
+    repo_root: Repository root.
+    refused: Refusal text of every refused routine of the whole registry, keyed by routine name.
+  """
+
+  # opt: the journal is read when the refusals of this process change, and once at its first pass; a refusal another
+  # process recorded or closed meanwhile is met again at the next change
+  if _REFUSED_ROUTINES.get(repo_root) == refused:
+    return
+
+  # the refusals the journal still holds; the newest report of an incident tells what it stands for, so a triage of
+  # it hides nothing
+  standing = {
+    str(row[IncidentKey.INCIDENT]): str(row[IncidentKey.REPORTED_DETAIL])
+    for row in _read_waiting_incidents(repo_root) if row[IncidentKey.REPORTED_CAUSE] == _CAUSE_COMMAND_REFUSED
+  }
+
+  # a refusal already standing with the same text is not reported again; the journal keeps the end of a long text
+  for name, refusal in refused.items():
+    recorded = standing.pop(f"{_ROUTINE_INCIDENT_PREFIX}{name}", None)
+    if recorded and refusal.endswith(recorded):
+      continue
+    error_ledger.record(repo_root, {
+      IncidentKey.INCIDENT: f"{_ROUTINE_INCIDENT_PREFIX}{name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+      IncidentKey.KIND: IncidentKind.ROUTINE_ERROR, IncidentKey.SEVERITY: IncidentSeverity.ERROR,
+      IncidentKey.CAUSE: _CAUSE_COMMAND_REFUSED, IncidentKey.ACTOR: IncidentActor.DAEMON,
+      IncidentKey.ROUTINE: name, IncidentKey.DETAIL: refusal,
+    })
+
+  # what is left stands for a routine that is refused no more, whoever was asked to look at it
+  for key in standing:
+    error_ledger.resolve_if_open(
+      repo_root, key, resolution = IncidentResolution.AUTO_RECOVERED, needs_operator = True,
+      kind = IncidentKind.ROUTINE_ERROR, actor = IncidentActor.DAEMON, routine = key[len(_ROUTINE_INCIDENT_PREFIX):],
+    )
+  _REFUSED_ROUTINES[repo_root] = dict(refused)
+
+
+# waiver: event dicts carry mixed-type values; Any is banned; bare dict is the lesser evil
+def _read_waiting_incidents(repo_root: Path) -> list[dict]:  # type: ignore[type-arg]
+  """
+  Read the incidents that are not settled yet: the open ones and those waiting for the operator.
+
+  Args:
+    repo_root: Repository root.
+
+  Returns:
+    The open incidents, then the ones that need the operator.
+  """
+
+  return [
+    *error_ledger.read_incidents(repo_root, state = IncidentState.OPEN),
+    *error_ledger.read_incidents(repo_root, state = IncidentState.NEEDS_OPERATOR),
+  ]
 
 
 def _record_routine_config_invalid(repo_root: Path, name: str, message: str) -> None:
@@ -1518,7 +1662,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   on `state.json`.
 
   Guarantees:
-    - A halt a routine wrote in its own process (the expert pump's dirty-tree and rate-limit halts)
+    - A halt a routine wrote in its own process (the expert pump's dirty-tree and forbidden-commit halts)
       keeps its writer's incident and moves the halt metric exactly once: only a block its writer
       marked pending is counted, the first time the daemon observes it; an unmarked block is never
       counted on observation.
@@ -1536,13 +1680,21 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
       through and the `cleanup_failed` incident after a cleanup that came through. It also closes, as
       `unregistered`, every waiting `routine:<name>` incident whose routine is no longer in the registry, an
       operator-escalated one included; a routine still registered, even with a broken entry, keeps its incident.
-    - When unpublished commits conflict with origin, all of them are discarded, whoever authored them. Before
-      that the day's runtime journal gets a record with the hash of the discarded tip, every discarded commit
+    - When unpublished commits conflict with origin, all of them are discarded, whoever authored them, unless
+      origin's tip or one of them tracks a file rights are read from; then none is discarded. Before a discard
+      the day's runtime journal gets a record with the hash of the discarded tip, every discarded commit
       with its author and subject, and the `git branch` command that restores them; when the record cannot be
       written, nothing is discarded and the daemon halts.
+    - A commit that tracks a file rights are read from is neither taken from origin nor pushed to it: the daemon
+      NEVER moves the checkout onto it, the untracked local file keeps its bytes, the routines still run and nothing
+      halts.
+    - Such a refusal stands as one `daemon_error` incident with cause `rights_file_in_commit`, naming the commit and
+      the path; repeated passes add nothing, and a pass whose sync meets no such commit closes it.
 
   Notes:
     - A `routine_error` incident's `detail` keeps the end of the routine's failure text.
+    - Before the routines are dispatched, every subscription provider the checkout declares is asked for its usage;
+      an unanswered question opens an incident and never stops the pass.
     - When the daemon is halted, the halt is auto-cleared at the start of the iteration in either of
       two cases: an `uncommitted_changes` halt once the tree has become clean, or a `rate_limit` halt
       once `now >= resets_at`. A block whose `resets_at` is missing counts as already expired, and so
@@ -1575,6 +1727,10 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
     - A publish is also held while the spawn of such a judged job may still be running, as it may still commit.
     - At the start of an iteration with no standing halt, remaining forbidden-commit records raise the
       `forbidden_commit` halt again.
+    - A routine whose command may not run is left out without a halt and holds a `routine_error` incident with cause
+      `routine_command_refused`.
+    - A commit that tracks a file rights are read from, met by the sync or a publish, halts nothing: it opens one
+      `daemon_error` incident with cause `rights_file_in_commit` and is not published, and the routines still run.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
@@ -1673,6 +1829,9 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   registry = _filter_valid_routines(repo_root, state, registry)
   halt = state.get(StateKey.DAEMON_HALTED, halt)
 
+  # the spent percent of every asked subscription is brought up to date before anything is judged by it
+  provider_usage.refresh(repo_root)
+
   # the manual tick's named-routine mode: the iteration sees only the routine the operator named
   if only is not None:
     registry = { only: registry[only] } if only in registry else {}
@@ -1761,10 +1920,19 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   # conversion, so a job branch being checked out here is no longer a case that exists.)
 
   # Contract:
-  # When unpublished commits conflict with origin, all of them are discarded, whoever authored them.
-  # Before that the day's runtime journal gets a record with the hash of the discarded tip, every
-  # discarded commit with its author and subject, and the `git branch` command that restores them;
-  # when the record cannot be written, nothing is discarded and the daemon halts.
+  # When unpublished commits conflict with origin, all of them are discarded, whoever authored them, unless origin's
+  # tip or one of them tracks a file rights are read from: then NONE is discarded. Before a discard the day's runtime
+  # journal gets a record with the hash of the discarded tip, every discarded commit with its author and subject, and
+  # the `git branch` command that restores them; when the record cannot be written, nothing is discarded and the
+  # daemon halts.
+
+  # Contract:
+  # A commit that tracks a file rights are read from is neither taken from origin nor pushed to it: the daemon NEVER
+  # moves the checkout onto it, the untracked local file keeps its bytes, the routines still run and nothing halts.
+
+  # Contract:
+  # Such a refusal stands as one `daemon_error` incident with cause `rights_file_in_commit`, naming the commit and
+  # the path; repeated passes add nothing, and a pass whose sync meets no such commit closes it.
 
   # a pass publishes unless its caller defers the push or its unpublished commits have to stay where they are
   publishing = push
@@ -1777,6 +1945,11 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
       ):
         publishing = False
         halt = _adopt_raised_halt(repo_root, state)
+      _settle_daemon_cause(repo_root, _CAUSE_RIGHTS_FILE)
+    # the checkout stays where it is and the pass works on it, because the operator's own files are at stake
+    except RightsFileCommitError as e:
+      _report_rights_commit(repo_root, e)
+      publishing = False
     except GitPullDivergedError as e:
       # waiver: daemon error/trigger token, not an internal key
       _halt_daemon(repo_root, state, HaltReason.GIT_PULL_DIVERGED, "_git_pre", str(e))
@@ -1814,18 +1987,17 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   # when a cycle begins simply defers every routine that has not deliberately opted into running
   # through trouble, except the queue-driving pump, which still runs because the recovery routines'
   # work is dispatched as queued jobs; the pump in turn serves only jobs marked as triage of the
-  # stuck condition. No halt is recorded, so the cycle resumes cleanly the moment the tree is
-  # known clean again. A tree left dirty by a routine that started with a clean one is judged
-  # differently: that dirt is the routine's own unfinished output, and the runtime halts
-  # immediately rather than letting later work build on a half-committed, unreviewed state —
-  # unless the routine is itself one of the few trusted to triage trouble. A copy that turns
-  # unknown after such a routine ran is treated exactly like leftover changes, since nothing
-  # proves the routine left it clean. Only the routines wait: the runtime's own git
-  # synchronization at the start of a cycle — repairing the index, switching to the base branch,
-  # fetching and fast-forwarding — runs before the tree is looked at and does not depend on it,
-  # except while the runtime is already halted over uncommitted changes. One step of it does look:
-  # the runtime's own unpublished commits are replayed onto the remote's tip only while no tracked
-  # file carries an uncommitted change, and otherwise wait for a later cycle.
+  # stuck condition. No halt is recorded, so the cycle resumes cleanly the moment the tree is known clean again.
+  # The wait is still not silent: queued jobs held back this way are reported to the operator. A tree left dirty by
+  # a routine that started with a clean one is judged differently: that dirt is the routine's own unfinished
+  # output, and the runtime halts immediately rather than letting later work build on a half-committed, unreviewed
+  # state — unless the routine is itself one of the few trusted to triage trouble. A copy that turns unknown after
+  # such a routine ran is treated exactly like leftover changes, since nothing proves the routine left it clean.
+  # Only the routines wait: the runtime's own git synchronization at the start of a cycle — repairing the index,
+  # switching to the base branch, fetching and fast-forwarding — runs before the tree is looked at and does not
+  # depend on it, except while the runtime is already halted over uncommitted changes. One step of it does look:
+  # the runtime's own unpublished commits are replayed onto the remote's tip only while no tracked file carries an
+  # uncommitted change, and otherwise wait for a later cycle.
 
   # pre-iteration tree check — daemon does NOT run routines while the working tree has uncommitted
   # changes; the operator may be mid-edit, or another process (a manual git op, a hand-run consumer
@@ -2068,6 +2240,8 @@ def _publish_tick(repo_root: Path, state: dict, git_cfg: dict | None) -> bool:
     - A `GitPushFailedError` becomes a `git_push_failed` halt and a `GitRebaseNotStartedError` becomes a
       `git_rebase_not_started` halt; any other exception is classified via `_git_halt_reason` and recorded as
       the halt reason.
+    - A commit that tracks a file rights are read from halts nothing: it is reported as an incident and stays
+      unpublished.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
@@ -2076,10 +2250,14 @@ def _publish_tick(repo_root: Path, state: dict, git_cfg: dict | None) -> bool:
 
   Returns:
     `True` when the daemon was halted and the caller must stop dispatching further routines this
-    iteration; `False` when the publish step completed without needing to halt.
+    iteration; `False` when no halt was needed.
   """
   try:
     _git_post(repo_root, git_cfg)
+  # nothing is published and nothing discarded; the routines go on, and the next pass judges the commits again
+  except RightsFileCommitError as e:
+    _report_rights_commit(repo_root, e)
+    return False
   except GitPushFailedError as e:
     # waiver: daemon error/trigger token, not an internal key
     _halt_daemon(repo_root, state, HaltReason.GIT_PUSH_FAILED, "_git_post", str(e))
@@ -2242,6 +2420,86 @@ def _restart_in_place(new_runner: Path | None = None) -> None:
   os.execv(sys.executable, [ sys.executable, *argv ])
 
 
+def apply_pending_reload(repo_root: Path) -> bool:
+  """
+  Start the supervisor-unit sync a `daemon-unit sync` put off while a job was running.
+
+  Guarantees:
+    - The call does not return while the sync it started is running, unless the daemon has been asked to stop.
+    - A request whose sync could not be started stays for a later call.
+    - A request left anew while the sync runs is never deleted by this call.
+
+  Notes:
+    - Consumes the reload request and starts the sync in a process session of its own; the sync may stop this
+      daemon and start a new one.
+    - Blocks until the sync exits or this daemon is asked to stop.
+    - Records a `daemon_error` incident when the sync cannot be started, which also keeps the request, or when it
+      exits non-zero; a later sync that succeeds closes the incident.
+
+  Args:
+    repo_root: Repository root the daemon is driving.
+
+  Returns:
+    True when a sync was started, False when none was requested or it could not be started.
+  """
+
+  # Contract:
+  # The call MUST NOT return while the sync it started is running, unless the daemon has been asked to stop,
+  # so a caller that goes on drives no work beside that sync.
+
+  # Contract:
+  # A request whose sync could not be started MUST stay for a later call.
+
+  # Contract:
+  # A request left anew while the sync runs is NEVER deleted by this call.
+
+  request = repo_root / RuntimeFile.RELOAD_PENDING
+
+  # guard: no sync was put off
+  if not request.exists():
+    return False
+
+  # a systemd service takes every process of its control group down with it, whatever their session, so there the
+  # sync gets a scope of its own; it needs no such step where the launcher is absent
+  # waiver: systemd's own command line, not domain keys
+  launcher = shutil.which("systemd-run")
+  scope = [ launcher, "--user", "--scope", "--collect", "--quiet" ] if launcher else []
+
+  # the request goes first, so one the sync leaves anew is never deleted; the sync gets a session of its own,
+  # because the supervisor takes this daemon's process group down with it
+  try:
+    request.unlink()
+    # waiver: the sync may outlive this call, because the reload it runs ends this very daemon
+    process = subprocess.Popen(  # pylint: disable=consider-using-with
+      # waiver: the core CLI's file name and its own command line, not domain keys
+      [ *scope, sys.executable, str(Path(__file__).resolve().parent / "lazycortex-core"), "daemon-unit", "sync",
+        "--repo-root", str(repo_root) ],
+      stdin = subprocess.DEVNULL, start_new_session = True,
+    )
+  except OSError as e:
+    _record_daemon_error(repo_root, _CAUSE_PENDING_RELOAD_FAILED, e)
+
+    # the request is put back for the next pass; one that cannot be is named by the incident just recorded
+    try:
+      request.touch()
+    except OSError:
+      pass
+    return False
+
+  # no routine may start beside the sync, which either stops this daemon or finishes within its own bounds
+  while not _STOP_EVENT.is_set() and process.poll() is None:
+    _STOP_EVENT.wait(_RELOAD_POLL_SEC)
+
+  # a finished sync settles or opens the incident; a sync that led to the stop is not judged, because a supervisor
+  # may take it down together with this daemon after the restart was already ordered
+  if process.returncode == 0:
+    _settle_daemon_cause(repo_root, _CAUSE_PENDING_RELOAD_FAILED)
+  elif process.returncode is not None and not _STOP_EVENT.is_set():
+    _record_daemon_error(repo_root, _CAUSE_PENDING_RELOAD_FAILED,
+                         RuntimeError(f"daemon-unit sync exited {process.returncode}"))
+  return True
+
+
 def _record_metrics_port_conflict(repo_root: Path, port: int, e: OSError) -> None:
   """
   Record a loud, named incident for a metrics port that is already bound.
@@ -2381,34 +2639,6 @@ def resolve_daemon_token(settings_path: Path, *, env_file: Path | None = None) -
   return var
 
 
-def record_rate_limit_account(repo_root: Path) -> None:
-  """
-  Record in the runtime state the account identity the daemon's pump spends under.
-
-  Guarantees:
-    - The recorded identity is the one the rate-limit flag reader resolves under the token the daemon has exported,
-      which is the identity the pump reads its records under.
-
-  Notes:
-    - Writes `state.json` only when the identity differs from the one already recorded.
-    - Call it after the daemon's token is exported.
-
-  Args:
-    repo_root: Repository root whose `state.json` receives the identity.
-  """
-
-  # Contract:
-  # The recorded `rate_limit_account` equals the identity `rate_limit_flag.read_account_identity()` resolves
-  # under the token the daemon has exported at the time of the call, so it is the identity the daemon's pump
-  # reads its flag records under. The call MUST follow the token export.
-
-  # the pump inherits the token exported a moment ago, so this process resolves the same identity it does;
-  # the state is written only when the identity changed, never on every pass
-  account = rate_limit_flag.read_account_identity()
-  if runtime_state.load(repo_root).get(StateKey.RATE_LIMIT_ACCOUNT) != account:
-    runtime_state.update(repo_root, lambda state: state.__setitem__(StateKey.RATE_LIMIT_ACCOUNT, account))
-
-
 def wait_out_halt(repo_root: Path, total_sec: float, polling_sec: float, halted_since: float | None) -> None:
   """
   Wait while a halt stands, ending early once it is lifted or replaced on disk or the daemon is told to stop.
@@ -2476,7 +2706,6 @@ def _refresh_daemon_token(repo_root: Path, settings_path: Path) -> None:
   # the journal names the reason, which carries the variable name only, never its value
   try:
     resolve_daemon_token(settings_path)
-    record_rate_limit_account(repo_root)
   # waiver: broad except — a failed refresh of any kind must keep the loop and the previous token alive
   except (SystemExit, Exception) as e:  # pylint: disable=broad-except
     _log_routine_result(repo_root, {
@@ -3024,8 +3253,7 @@ def _close_unregistered_routines(repo_root: Path, registered: set[str]) -> None:
   # A routine still registered keeps its incident, even when its entry is broken, since fixing the entry is what
   # closes it.
 
-  for row in ( error_ledger.read_incidents(repo_root, state = IncidentState.OPEN)
-               + error_ledger.read_incidents(repo_root, state = IncidentState.NEEDS_OPERATOR) ):
+  for row in _read_waiting_incidents(repo_root):
     key = str(row.get(IncidentKey.INCIDENT) or "")
 
     # guard: only a routine incident whose routine left the registry
@@ -3048,7 +3276,8 @@ def _record_daemon_error(repo_root: Path, cause: str, e: Exception) -> None:
   Args:
     repo_root: Repository root the daemon is driving.
     cause: Closed-set cause naming the incident; one of `internal_exception` / `startup_exception` /
-      `loop_tail_exception` / `cleanup_failed` / `hook_filter_exception` / `polling_interval_invalid`.
+      `loop_tail_exception` / `cleanup_failed` / `hook_filter_exception` / `polling_interval_invalid` /
+      `pending_reload_failed`.
     e: The caught exception whose type and message land in `detail`.
   """
   _note_daemon_cause(repo_root, cause)
@@ -3140,6 +3369,8 @@ def run(repo_root: Path) -> None:
       sleeps `min(max(resets_at - now, polling_interval_sec), 3600)` so it wakes close to its own
       window reopening; any halted pass ends its sleep within one polling interval once the halt is lifted.
     - The signal handlers set a stop flag that ends the loop after the current iteration completes.
+    - A unit sync put off while a job was running is started near the top of a loop pass; one that stops this
+      daemon ends the loop before any routine of that pass runs.
     - When the daemon's own loaded source changes (detected by a stable two-read fingerprint), or a
       newer version of the plugin appears in the plugin cache, the process restarts at the iteration
       boundary so it picks up the new code — skipped while any other halt is active, but not for a
@@ -3206,7 +3437,6 @@ def run(repo_root: Path) -> None:
     # under the machine's ambient login, so the token resolves (and exports) before any
     # spawn-capable machinery comes up
     resolve_daemon_token(settings_path)
-    record_rate_limit_account(repo_root)
 
     # the hook filter is pinned before anything else touches git: from here on every git call this
     # process makes — and every one its routines make — reads hooks from the vetted directory only
@@ -3255,6 +3485,10 @@ def run(repo_root: Path) -> None:
     # authorisation is re-checked every pass: a daemon whose host or checkout was dropped from
     # `daemon.run_here` stops here, before driving the repository once more
     _regate_run_here(repo_root)
+
+    # no job of this daemon runs between two passes, so a unit change put off for one is made here
+    if apply_pending_reload(repo_root) and _STOP_EVENT.is_set():
+      break
 
     # Contract:
     # The daemon's filtered git-hook directory MUST be rebuilt whenever the configured allow-list
@@ -3401,8 +3635,10 @@ def run(repo_root: Path) -> None:
         registry = load_section(settings_path, SettingsKey.ROUTINES)
         registry.pop(SettingsKey.VERSION, None)
         last_run = state.get(StateKey.LAST_RUN, {})
+
+        # a routine left out for its provider never advances its last run, so it would look overdue forever
         sleep_s = compute_sleep(
-          time_until_next_due(time.time(), registry, last_run),
+          time_until_next_due(time.time(), list_runnable_routines(repo_root, registry), last_run),
           polling,
         )
 
@@ -3656,7 +3892,8 @@ def _git_pre(repo_root: Path, git_cfg: dict | None) -> bool:
   Checks out the operator's base branch without resetting it, then optionally fast-forwards from the
   remote when settings request pull or pull/push. Divergent histories are reported to the caller when the
   daemon publishes, and are an error when it does not. The remote-touching commands absorb a transient
-  unreachable remote; only a remote down for the whole backoff window reaches the caller as a failure.
+  unreachable remote; only a remote down for the whole backoff window reaches the caller as a failure. A commit that
+  tracks a file rights are read from is neither checked out nor pulled.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
@@ -3669,6 +3906,8 @@ def _git_pre(repo_root: Path, git_cfg: dict | None) -> bool:
   Raises:
     GitPullDivergedError: When local `HEAD` and `origin/<base_branch>` have diverged and the settings let the
       daemon pull but not push.
+    RightsFileCommitError: When `HEAD`, the commit a checkout of the base branch would take, or, with remote sync on
+      and the two sides apart, origin's tip or an unpublished commit tracks a file rights are read from.
     subprocess.CalledProcessError: When an underlying git invocation fails for any other reason.
   """
   # heal a sync-displaced index first — a resurrected pre-commit index would otherwise read
@@ -3687,12 +3926,17 @@ def _git_pre(repo_root: Path, git_cfg: dict | None) -> bool:
     return False
   base_branch = git_cfg[GitConfigKey.BASE_BRANCH]
 
+  # guard: leaving a commit that tracks a file rights are read from would delete the operator's own
+  # waiver: git CLI vocabulary, not a domain constant
+  refuse_rights_files(repo_root, "HEAD")
+
   # move to the operator's base branch — plain checkout, never `-B`: the daemon rides the branch and
   # must not reset it to HEAD; operator commits arrive via the ff-pull below. A no-op checkout still
   # appends a reflog line to .git/logs/HEAD on every tick, and under a file-sync service that growth
   # costs gigabytes per day.
   # opt: checkout skipped when already on the branch — valid while rev-parse --abbrev-ref HEAD names the target
   if _run_git_capture(repo_root, [ "rev-parse", "--abbrev-ref", "HEAD" ]) != base_branch:
+    refuse_rights_files(repo_root, _find_checkout_source(repo_root, base_branch))
     _run_git(repo_root, [ "checkout", base_branch ])
 
   # guard: remote sync not requested
@@ -3705,11 +3949,15 @@ def _git_pre(repo_root: Path, git_cfg: dict | None) -> bool:
   # local and remote already in sync leave nothing to do
   if local == remote:
     return False
-  base = _run_git_capture(repo_root, [ "merge-base", "HEAD", f"origin/{base_branch}" ])
 
-  # local is an ancestor of remote → fast-forward pull is safe (operator pushed ahead)
+  # guard: neither origin's tip nor a commit waiting to be published may bring in a file rights are read from
+  refuse_rights_files(repo_root, remote, *_query_unpublished(repo_root, remote))
+  base = _run_git_capture(repo_root, [ "merge-base", "HEAD", remote ])
+
+  # local is an ancestor of remote → a fast-forward is safe (operator pushed ahead); it goes to the very commit
+  # judged above, never to one that reached origin since
   if base == local:
-    _run_git_remote(repo_root, [ "pull", "--ff-only", "origin", base_branch ])
+    _run_git(repo_root, [ "merge", "--ff-only", remote ])
     _repair_lagging_index(repo_root)
     return False
 
@@ -3728,6 +3976,84 @@ def _git_pre(repo_root: Path, git_cfg: dict | None) -> bool:
   # an earlier pass committed without publishing (the daemon restarted in between) and origin moved on;
   # whether the commits may be moved now is the caller's to decide
   return True
+
+
+def _find_checkout_source(repo_root: Path, branch: str) -> str:
+  """
+  Name the ref a checkout of the branch takes its commit from.
+
+  Args:
+    repo_root: Repository root.
+    branch: Branch name.
+
+  Returns:
+    The local branch ref when the branch exists, else the remote tracking ref of origin.
+  """
+
+  # git makes a branch it does not have yet from the remote's
+  local = f"refs/heads/{branch}"
+  try:
+    # waiver: git CLI vocabulary, not a domain constant
+    _run_git_capture(repo_root, [ "rev-parse", "--verify", "--quiet", local ])
+  except subprocess.CalledProcessError:
+    return f"refs/remotes/origin/{branch}"
+  return local
+
+
+def _query_unpublished(repo_root: Path, remote: str) -> list[str]:
+  """
+  List the commits of the checkout that the remote's commit does not reach.
+
+  Args:
+    repo_root: Repository root.
+    remote: Commit of the remote branch.
+
+  Returns:
+    The commit hashes, newest first.
+
+  Raises:
+    subprocess.CalledProcessError: If git cannot read either side.
+  """
+
+  # waiver: git CLI vocabulary, not a domain constant
+  return _run_git_capture(repo_root, [ "rev-list", f"{remote}..HEAD" ]).split()
+
+
+def _report_rights_commit(repo_root: Path, error: RightsFileCommitError) -> None:
+  """
+  Open the incident of a commit the checkout must not take or publish.
+
+  The same commit and path are reported once while the incident waits. The cause is kept from being closed later in
+  the same pass.
+
+  Args:
+    repo_root: Repository root.
+    error: Refusal naming the commit and the path.
+  """
+
+  # Domain(runtime.git-safety):
+  # # The daemon works on beside a refused commit
+  # A commit refused for tracking a file rights are read from halts nothing. The checkout stays where it is, routines
+  # keep running on it, and nothing is taken from the remote or published, a commit a routine makes meanwhile
+  # included. One incident names the commit and the path and stands for as long as the refusal does.
+  # The refusal ends on the first pass that finds no such file tracked by the commits it judges. A removal pushed on
+  # top clears a bad tip of the remote. A bad commit of the checkout that was never published stays refused even with
+  # a removal on top of it, until the operator rewrites it or publishes it himself.
+
+  key = _daemon_incident_key(repo_root, _CAUSE_RIGHTS_FILE)
+  _note_daemon_cause(repo_root, _CAUSE_RIGHTS_FILE)
+
+  # guard: this commit is reported already, and one report stands until the checkout may move again
+  if any(row[IncidentKey.INCIDENT] == key and str(error) in str(row[IncidentKey.REPORTED_DETAIL])
+         for row in _read_waiting_incidents(repo_root)):
+    return
+  error_ledger.record(repo_root, {
+    IncidentKey.INCIDENT: key, IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.DAEMON_ERROR, IncidentKey.SEVERITY: IncidentSeverity.CRIT,
+    IncidentKey.CAUSE: _CAUSE_RIGHTS_FILE, IncidentKey.ACTOR: IncidentActor.DAEMON,
+    IncidentKey.DETAIL: (f"{error}. The daemon takes and publishes no commits until git no longer tracks it: "
+                         f"`git rm --cached {error.path}`, commit, push"),
+  })
 
 
 def _replay_unpublished(repo_root: Path, git_cfg: dict, *, allowed: bool) -> bool:
@@ -3749,6 +4075,7 @@ def _replay_unpublished(repo_root: Path, git_cfg: dict, *, allowed: bool) -> boo
 
   Raises:
     GitRebaseNotStartedError: When the commits can be neither replayed nor discarded; they stay local.
+    RightsFileCommitError: When origin's tip tracks a file rights are read from; the commits stay local.
     subprocess.CalledProcessError: When an underlying git invocation fails for any other reason.
   """
 
@@ -3807,13 +4134,13 @@ def _run_post_push_hook(repo_root: Path, git_cfg: dict, branch: str, old_sha: st
   """
   Run the operator's post-push hook after a push that advanced the remote, isolated from daemon health.
 
-  Executes the `daemon.git.post_push_hook` shell command with the push context exposed through
-  `LAZY_PUSH_*` environment variables. Every failure mode — non-zero exit, timeout, spawn error — is
-  caught and logged as a journal record; nothing propagates to the caller.
+  The `daemon.git.post_push_hook` shell command, which counts from `.claude/lazy.settings.local.json` alone,
+  receives the push context through `LAZY_PUSH_*` environment variables. Every failure mode — non-zero exit,
+  timeout, spawn error — is caught and logged as a journal record; nothing propagates to the caller.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
-    git_cfg: Sub-section of `daemon.git` from `lazy.settings.json`.
+    git_cfg: The merged `daemon.git` block; the hook command in it comes from the local overlay alone.
     branch: The branch that was just pushed.
     old_sha: The `origin/<branch>` tip observed before the push.
   """
@@ -3875,6 +4202,8 @@ def _git_post(repo_root: Path, git_cfg: dict | None) -> None:
       `origin/<branch>`.
     GitRebaseNotStartedError: When the unpublished commits can be neither replayed onto origin nor discarded;
       they stay local.
+    RightsFileCommitError: When origin's tip or an unpublished commit tracks a file rights are read from; nothing is
+      published, and the consumes are neither settled nor rolled back.
     subprocess.CalledProcessError: When an underlying git invocation fails outside the rebase /
       push retry paths.
   """
@@ -3932,6 +4261,8 @@ def _publish_branch(repo_root: Path, git_cfg: dict, branch: str) -> bool:
     GitPushFailedError: When every attempt is exhausted without publishing.
     GitRebaseNotStartedError: When the unpublished commits can be neither replayed onto origin nor discarded;
       its message names the cause.
+    RightsFileCommitError: When the branches differ and origin's tip or an unpublished commit tracks a file rights
+      are read from; nothing is rebased, discarded or pushed.
     subprocess.CalledProcessError: When an underlying git invocation fails outside the retry paths
       (for example an unreachable remote, which is not retried here since re-fetching over a dead
       transport cannot help).
@@ -3945,6 +4276,9 @@ def _publish_branch(repo_root: Path, git_cfg: dict, branch: str) -> bool:
     # nothing to push while local and remote agree
     if local == remote:
       return True
+
+    # guard: a commit that tracks a file rights are read from is neither taken from origin nor sent there
+    refuse_rights_files(repo_root, remote, *_query_unpublished(repo_root, remote))
 
     # the merge-base tells which of the three history shapes this attempt is dealing with
     base = _run_git_capture(repo_root, [ "merge-base", "HEAD", f"origin/{branch}" ])
@@ -4021,6 +4355,7 @@ def _replay_onto_origin(repo_root: Path, branch: str, *, triggered_by: str) -> b
     GitRebaseNotStartedError: When the rebase onto origin does not start, stops without a content conflict, or
       stops on a conflict whose discard cannot be journalled, or when another rebase is already underway in the
       checkout. The message carries the cause; the local commits are back where they were.
+    RightsFileCommitError: When origin's tip tracks a file rights are read from; nothing is rebased or discarded.
     subprocess.CalledProcessError: When git cannot answer about the histories or fails to undo a stopped rebase.
   """
 
@@ -4055,12 +4390,16 @@ def _replay_onto_origin(repo_root: Path, branch: str, *, triggered_by: str) -> b
   # guard: a rebase already underway is the operator's; taken for this one it would be aborted and reset away
   if _query_rebase_in_progress(repo_root):
     raise GitRebaseNotStartedError(f"rebase onto origin/{branch} could not start: another rebase is in progress")
-  base = _run_git_capture(repo_root, [ "merge-base", "HEAD", f"origin/{branch}" ])
+  tip = _run_git_capture(repo_root, [ "rev-parse", f"origin/{branch}" ])
+  base = _run_git_capture(repo_root, [ "merge-base", "HEAD", tip ])
+
+  # guard: a fetch by another process may have moved origin since the caller judged it
+  refuse_rights_files(repo_root, tip)
 
   # try to rebase our local commits onto the new origin tip; autostash stays off whatever the operator's git
   # config says, because a stashed edit put back by the abort would be erased by the reset below
   try:
-    _run_git(repo_root, [ "rebase", "--no-autostash", f"origin/{branch}" ])
+    _run_git(repo_root, [ "rebase", "--no-autostash", tip ])
   except subprocess.CalledProcessError as e:
     # waiver: stdlib decode-error mode, not a domain constant
     stderr = (e.stderr or b"").decode(errors = "replace").strip()
@@ -4093,7 +4432,7 @@ def _replay_onto_origin(repo_root: Path, branch: str, *, triggered_by: str) -> b
       raise GitRebaseNotStartedError(
         f"rebase onto origin/{branch} hit a conflict, and the discard could not be journalled: {error}"
       ) from error
-    _run_git(repo_root, [ "reset", "--hard", f"origin/{branch}" ])
+    _run_git(repo_root, [ "reset", "--hard", tip ])
 
     # the discarded commits carried consumed job results and moved git-watch cursors past what
     # origin knows; both are wound back so the discarded work is landed again rather than lost
@@ -4400,9 +4739,8 @@ def _is_no_op_log(result: dict) -> bool:
 
   Returns:
     True when the record represents a no-op that should be elided from the journal. False when the
-    record has a non-zero exit, an error field, a duration above 1.5 seconds, or content signalling
-    real activity (pump that processed at least one job, dispatched count above zero,
-    review tick whose actions include anything other than skips).
+    record has a non-zero exit, an error field, a duration above 1.5 seconds, or content that
+    signals real activity, such as work processed, dispatched or announced.
   """
   # a non-zero exit is always logged
   if result.get(TickResultKey.EXIT) != 0:
@@ -4430,6 +4768,9 @@ def _is_no_op_log(result: dict) -> bool:
     result.get(TickResultKey.NAME) == PUMP_ROUTINE and "processed=0" in stdout
     # waiver: external stdout-scan token, not an internal key
     and "deferred=" not in stdout
+    # a queue held over a dirty tree is announced once and must reach the journal
+    # waiver: external stdout-scan token, not an internal key
+    and "blocked=" not in stdout
   ):
     return True
   # waiver: external stdout-scan token, not an internal key
@@ -4522,13 +4863,39 @@ def _emit_tick_metrics_if_enabled(repo_root: Path, result: dict) -> None:
   _refresh_disk_gauges(repo_root)
 
 
+def _refresh_provider_gauges(repo_root: Path) -> None:
+  """
+  Republish the provider gauges of a checkout, at most once per refresh period.
+
+  Notes:
+    - Reads the settings, the runtime state, the usage readings and the spend ledgers; settings that cannot be read
+      are named on stderr and leave the gauges as they were.
+
+  Args:
+    repo_root: Absolute path to the repository the daemon is driving.
+  """
+  # opt: the verdicts are taken anew only every `_PROVIDER_GAUGES_SEC`; a stop or a spent percent
+  # changes over minutes, so a scrape in between loses nothing by reading the last one
+  if time.monotonic() - _provider_gauges_at.get(repo_root, -math.inf) < _PROVIDER_GAUGES_SEC:
+    return
+  _provider_gauges_at[repo_root] = time.monotonic()
+
+  # settings nobody can read are reported by the pass that uses them; the gauges only keep their last values
+  try:
+    rows = provider_usage.read_rows(repo_root)
+  except (OSError, ValueError, TypeError) as error:
+    sys.stderr.write(f"provider gauges not refreshed: {error}\n")
+    return
+  metrics.set_provider_usage(rows)
+
+
 def _refresh_disk_gauges(repo_root: Path) -> None:
   """
   Republish the gauges derived from disk state, the runtime logs, and the error ledger.
 
   Notes:
-    - Read-only over the job queue, the runtime logs, and the error ledger, so a paused daemon
-      calls it as freely as a working one.
+    - Read-only over the job queue and the runtime logs, so a paused daemon calls it as freely as a working one;
+      the error ledger gains only the incidents a read of the usage records opens or closes.
     - Metrics are opt-in; when they are not enabled, the call returns without observable cost.
 
   Args:
@@ -4539,6 +4906,7 @@ def _refresh_disk_gauges(repo_root: Path) -> None:
     return
   metrics.set_queue_depth_from_filesystem(repo_root)
   metrics.set_rate_limit_deferred_from_marker(repo_root)
+  _refresh_provider_gauges(repo_root)
   metrics.aggregate_tokens_from_log(repo_root)
   metrics.aggregate_jobs_from_log(repo_root)
   metrics.aggregate_incidents_from_ledger(repo_root)

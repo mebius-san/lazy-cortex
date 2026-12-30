@@ -12,9 +12,10 @@ source_skills:
   - lazy-html.guidelines-index
   - lazy-html.markup-guidelines
   - lazy-html.style
-last_regen: 2026-12-25
-source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
-surface_sha: 4dc342bdb6d7345a81b3f77c0461128dc71210100c0e69df66b5f3905d4b386a
+last_regen: 2026-12-30
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: c4d1e357daa6dbb8b337df550855557dfda79292410d72a0635935cbb5258af4
+code_sha: 2d73c3813cd7167add33bce4c7f8051c6e38fbe9275c1c5e6c0a5d47bddfc09e
 ---
 # Markup discipline: one canon for pages, templates and CSS
 
@@ -77,7 +78,7 @@ Each rule is marked with the check that enforces it, or flagged as judged in rev
 
 ## How they work together
 
-The rules are the always-on layer. Because they are path-scoped, they cost nothing in sessions that never touch markup. When Claude is about to make a non-trivial change, the rules point it to the reference guidelines. When a project has its own conventions, they live in two overlay files, `docs/guidelines/html/markup_guidelines.md` and `css_guidelines.md`, which the plugin's install step creates as stubs. An overlay is read after the canon file it refines and wins on conflict. An overlay never switches a check off.
+The rules are the always-on layer. Because they are path-scoped, they cost nothing in sessions that never touch markup. When Claude is about to make a non-trivial change, the rules point it to the reference guidelines. When a project has its own conventions, they live in two overlay files, `docs/guidelines/html/markup_guidelines.md` and `css_guidelines.md`, which the plugin's install step creates as stubs. An overlay is read after the canon file it refines and wins on conflict. An overlay never switches a check off. An overlay section may open with `<!-- when: … -->`, which names the case it is needed in. It may also open with `<!-- overrides: … -->`, which names the canon heading it changes when its own heading differs.
 
 Which file to reach for:
 
@@ -99,16 +100,18 @@ The `spec-link` check is opt-in. It runs only when `spec_link_paths` lists your 
 
 A project that ships its own check aggregator can declare it through the `html.check_cmd` setting. That command then replaces `chk-html` at every step above, the review included; the order stays the same.
 
-Some files are never checked: files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css`. The install step also seeds `exclude = ["specs/**"]`, so the spec catalog in the project root, interface mockups included, stays out of the check, while a `specs` directory deeper in the tree is still checked. A project installed before the catalog entry existed gets it when you run `/lazy-core.setup`, which adds the directory `spec.vault_root` names, else `specs`; if it cannot extend your list in place, it names the entry for you to add by hand.
+Some files are never checked: files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css`. The install step also seeds `exclude = ["specs/**"]`, so the spec catalog in the project root, interface mockups included, stays out of the check, while a `specs` directory deeper in the tree is still checked. A file you name explicitly in a `chk-html` command is checked even when an `exclude` entry matches it. A project installed before the catalog entry existed gets it when you run `/lazy-core.setup`, which adds the directory `spec.vault_root` names, else `specs`; if it cannot extend your list in place, it names the entry for you to add by hand.
 
 ### The guideline review
 
 The checkers prove form. They cannot tell whether a purpose comment states a purpose, whether a name says what the element is, whether repeated markup should be one macro, whether a waiver's reason holds, or whether the change moved a marker comment. The review phase covers those.
 
-- `chk-html review` collects the files in scope, every guideline layer that applies and the project overlays, then names the `lazy-html.code-reviewer` agent to dispatch. It never calls a model itself, and it exits with status 2 while the review is pending.
-- Claude dispatches that agent, which only reports findings and never edits. The findings are rendered with `chk-html review --render <findings.json>`, with severity `FAIL`, `WARN` or `INFO`. A `FAIL` blocks the commit exactly as a checker finding does.
+- `chk-html review` collects the files in scope, every guideline layer that applies and the project overlays, then names the `lazy-html.code-reviewer` agent to dispatch. Without `CHK_REVIEW=headless` in the environment, the command calls no model and exits with status 2 while the review is pending.
+- With `CHK_REVIEW=headless` set, the command starts the reviewer itself through the `claude` CLI and prints the findings in one pass. The run fails with status 1 when `claude` is not on `PATH`, the call fails, or no findings file is written.
+- Claude dispatches that agent, which only reports findings and never edits. The findings are rendered with `chk-html review --render <findings.json>`. Each line carries a severity, printed as `fail`, `warn` or `info`. The command exits 1 when a `FAIL` is among them, and a `FAIL` blocks the commit exactly as a checker finding does.
 - One review carries the whole canon, so it runs per unit of work, not per edit. It is recommended at the end of a logical piece of work and after a subagent cycle that produced substantial markup. It is mandatory at the end of a full cycle of planned work: a plan whose last step skipped the review is not finished.
-- By default the review looks at the working tree against `HEAD`. For work with intermediate commits Claude passes `--base <ref>` naming the commit the work started from, so the whole unit is reviewed together.
+- By default the review looks at the working tree against `HEAD`. For work with intermediate commits Claude passes `--base <ref>` naming the commit the work started from, so the whole unit is reviewed together. Paths given to the command replace that default scope.
+- When the reviewed files, the guidelines and the base commit are unchanged since an earlier review with findings on file, the command prints those findings again instead of asking for a new review.
 - A pending review is never left undecided. Either the agent is dispatched, or, when it cannot be dispatched in the current context, Claude asks you what to do with that scope. Mentioning the pending review in a summary does not count.
 - The review runs as many rounds as the rule of the session or the job calls for. Claude does not stop after one round on its own judgment, and it does not declare findings pre-existing or acceptable to get out of one.
 

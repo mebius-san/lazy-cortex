@@ -9,13 +9,13 @@ Mermaid and ASCII diagrams in long-running docs drift from house style as palett
 
 ## Blocks
 
-- **install-and-audit** — Bootstrap lazycortex-diagram in your project. Covers what `/lazy-diagram.install` drops (the authoring rule, templates under `templates/diagram.<format>/`, style schemes, agent-model tier seeds for the per-format writer agents). lazycortex-diagram has no user-facing audit — for health verification use `/lazy-core.doctor`. Members: lazy-diagram.install.
+- **install-and-audit** — Bootstrap lazycortex-diagram in your project. Covers what `/lazy-diagram.install` drops (the authoring rule and agent-model tier seeds for the per-format writer agents; templates under `templates/diagram.<format>/` and style schemes are read from the plugin in place). `/lazy-diagram.audit` checks the plugin's own templates and style schemes — for health verification use `/lazy-core.doctor`. Members: lazy-diagram.install.
 - **drawing** — Insert and refresh diagrams in Markdown documentation against shipped templates and named style schemes. Members: lazy-diagram.draw, lazy-diagram.fix, lazy-diagram.draw-mermaid, lazy-diagram.draw-ascii.
 
 ## Requirements
 
 - **Claude Code** with plugin support.
-- `lazycortex-core` plugin (declared dependency) — supplies the install skill, doctor checks, and parallel-scan reference used by `lazy-diagram.audit`.
+- `lazycortex-core` plugin (declared dependency) — supplies the CLI the install skill runs, doctor checks, and parallel-scan reference used by `lazy-diagram.audit`.
 
 ## Quick start
 

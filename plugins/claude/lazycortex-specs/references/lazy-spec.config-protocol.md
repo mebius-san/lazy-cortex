@@ -1,6 +1,6 @@
 ---
 name: lazy-spec.config-protocol
-version: 1
+version: 3
 description: Canonical contract for spec product / language config in lazy.settings.json — what the products and spec sections hold and how spec.* skills resolve product and language at runtime.
 ---
 # Config protocol — products, language resolution
@@ -13,8 +13,7 @@ The `spec` section of `.claude/lazy.settings.json` carries plugin-owned settings
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `spec.vault_root` | `specs` | Path of the spec content-root relative to the settings-dir (the directory holding `.claude/lazy.settings.json`, i.e. the repo root). All spec content — the operator's product trees and the `requests/` inbox — lives under `<settings-dir>/<spec.vault_root>`. The value must name a sub-directory of the settings-dir: `.` (the settings-dir itself), an absolute path, and a path climbing out through `..` are not allowed — every verb that resolves the content-root refuses such a value with exit 2 and a message telling the operator to move the catalog into a sub-directory and set `spec.vault_root` to it, and `/lazy-spec.install` stops on it. An absent or empty value is the default `specs`. Vault-relative paths (`spec_path`, tags) are relative to this content-root; a wikilink's short form is too, while its vault form carries this segment — see [file-roles](./lazy-spec.file-roles-protocol.md) § Wikilinks. See [layout](./lazy-spec.layout-protocol.md) Part 1 § Spec content-root. |
-| `spec.request_incoming_dir` | `<content-root>/requests/.incoming` | The incoming folder where other repositories leave requests (`lazy-spec.request-protocol.md` § The incoming folder): a path relative to the settings-dir, an absolute path, or one starting with `~`; a symlink and a place outside the repository are allowed. The requests folder itself, a folder around it, and a place in its archive are refused with exit 2. The `lazy-spec.request-incoming` routine carries the resolved path in its `inbox_dir`, so re-run `/lazy-spec.install` after changing the value |
+| `spec.vault_root` | `specs` | Path of the spec content-root relative to the settings-dir (the directory holding `.claude/lazy.settings.json`, i.e. the repo root). All spec content — the operator's product trees — lives under `<settings-dir>/<spec.vault_root>`. The value must name a sub-directory of the settings-dir: `.` (the settings-dir itself), an absolute path, and a path climbing out through `..` are not allowed — every verb that resolves the content-root refuses such a value with exit 2 and a message telling the operator to move the catalog into a sub-directory and set `spec.vault_root` to it, and `/lazy-spec.install` stops on it. An absent or empty value is the default `specs`. Vault-relative paths (`spec_path`, tags) are relative to this content-root; a wikilink's short form is too, while its vault form carries this segment — see [file-roles](./lazy-spec.file-roles-protocol.md) § Wikilinks. See [layout](./lazy-spec.layout-protocol.md) Part 1 § Spec content-root. |
 | `spec.language` | none (optional) | ISO 639-1 language code for spec prose across the vault. When absent the top-level `language` key applies, then the floor `en` — see Part 3 |
 | `spec.guidelines` | none (optional) | Catalog-wide guidelines every product inherits, in the same role-keyed shape as `products[<key>].guidelines` (below). They form the outermost layer of each product's per-role union, ahead of its enclosing products and its own, and the catalog-root coordinator reads the `coordinator` and `"*"` roles from here alone. Products standing side by side at the top of the catalog share no ancestor, so this is the one place a guideline reaches them all. |
 | `spec.release.implementer_chain` | none (optional) | Ordered list of expert keys — the repository-wide default for which expert leads a release build. The first entry registered in `experts` is the implementer of every release-owning product that sets neither `release.implementer` nor `release.implementer_chain` of its own; a product chain replaces this one entirely, never merging with it. Resolved by `resolve-product release-implementer` (Part 1, product record `release`); a chain with no registered entry yields no implementer. |
@@ -47,7 +46,7 @@ There is no `spec.cfg-<product>.md` rule file any more — that form is removed.
 | `dependencies` | no | List of upstream deps (other products or external tools) — see [sources](./lazy-spec.sources-protocol.md) Part 3 |
 | `asset_types` | no | Per-type declarations, merged **key-by-key** over the plugin's shipped spawnable set (`feature`, `change`, `bug`, `content`, `research`, plus `release`, which the product coordinator creates under `releases/` rather than routing spawning it; `references/lazy-spec.asset-types.json` also carries the `catalog` and `product` level entries, which have no `default_path` and spawn nothing), so a product may replace one field of a shipped type without restating the rest, or declare a type of its own. Along a nested product's ancestor chain the same merge runs over each ancestor's declarations in turn, outermost first. Written by `/lazy-spec.add-asset-type`. See below and [layout](./lazy-spec.layout-protocol.md) § Asset types |
 | `guidelines` | no | Extra context files folded into launch-checkbox job dispatch, keyed by dispatched role token plus the wildcard `"*"` — the union along the ancestor chain, outermost first. See below |
-| `release` | no | The product's release section, read where the product owns releases (the outermost product in its chain with a `source`): `release.implementer` names the expert key that leads every build explicitly and wins over any chain; `release.implementer_chain` is an ordered list of expert keys whose first entry registered in `experts` leads the build when no explicit `release.implementer` is set, and replaces the repository's `spec.release.implementer_chain` for this product entirely; with neither key the repository chain applies, and nothing registered means no implementer — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product release-implementer <key>` prints `{"key", "implementer"}` with the result or `null`; `release.specialists` overrides, per role, the product's specialist list over `spec.release.specialists` (§ Specialists, below); `release.manifest` names the repo-relative file whose version field a published release reads and writes (`plugin.json`, `package.json`, `pyproject.toml`, `manifest.json`). The tester always works on a local instance it brings up inside its job; deployment is outside this plugin, and the section declares no deploy target. |
+| `release` | no | The product's release section, read where the product owns releases (the outermost product in its chain with a `source`): `release.implementer` names the expert key that leads every build explicitly and wins over any chain; `release.implementer_chain` is an ordered list of expert keys whose first entry registered in `experts` leads the build when no explicit `release.implementer` is set, and replaces the repository's `spec.release.implementer_chain` for this product entirely; with neither key the repository chain applies, and nothing registered means no implementer — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product release-implementer <key>` prints `{"key", "implementer"}` with the result or `null`; `release.specialists` overrides, per role, the product's specialist list over `spec.release.specialists` (§ Specialists, below); `release.version_files` lists the repo-relative files that carry the product's version (§ Version files and numbering, below); `release.version_scheme` is `numbers`, the default, or `delta`, which takes the product off the numbering by release and build. The tester always works on a local instance it brings up inside its job; deployment is outside this plugin, and the section declares no deploy target. |
 | `mode` | no (default full) | `"spec-only"` marks a product that owns no releases: every asset's ladder is design-only as everywhere, `Start release` never hangs, and `spec_released` flips only on the operator's word. Absence means the ordinary ladder. Written by `/lazy-spec.product-config`'s wizard. `_build_bundle` folds the owning product's whole record — `mode` included — into every coordinator job's `payload["product"]` unconditionally, so no separate settings read is needed to detect the profile. (inherited from the nearest ancestor when absent) |
 
 Example product record:
@@ -74,21 +73,18 @@ Example product record:
 
 ### Icon and colour — what each axis carries
 
-The **icon** is the type. It says what a note IS — its asset type, its document type, its role — and it comes from that type's own declaration: the `icon` field of `references/lazy-spec.doc-types.json`, of the asset-type registry, or of a product's settings record. **No state ever repaints it.** Every state this catalog tracks — `spec_stage`, `spec_state`, `spec_halted`, `spec_cancelled`, an upstream status, a level gate, a request status — moves the **colour** and nothing else. Accordingly every state matcher in `references/lazy-spec.iconize-registry.json` resolves its icon as `"{{frontmatter.iconize_icon}}"`; the three `spec_role: request` matchers are the sole literal, and they all carry the same `LiMail` because that IS the request type's icon — one icon, three status colours.
+The **icon** is the type. It says what a note IS — its asset type, its document type, its role — and it comes from that type's own declaration: the `icon` field of `references/lazy-spec.doc-types.json`, of the asset-type registry, or of a product's settings record. **No state ever repaints it.** Every state this catalog tracks — `spec_stage`, `spec_state`, `spec_halted`, `spec_cancelled`, a level gate — moves the **colour** and nothing else. Accordingly every state matcher in `references/lazy-spec.iconize-registry.json` resolves its icon as `"{{frontmatter.iconize_icon}}"`; the three `spec_role: request` matchers are the sole literal, and they all carry the same `LiMail` because that IS the request type's icon — one icon, three status colours.
 
 **The declaration stays authoritative after scaffolding.** The scaffolding writer puts the icon on the note first, but it is not frozen there: the borrow token names no icon, so the walk always reaches the registry's base band (priorities 146–150), which resolves the pair afresh through the `spec-type-icon` callback. A note whose `iconize_icon` disagrees with what its type declares — because the declaration changed after the note was written — is therefore **corrected on the next reconcile**, keeping the colour its current state deserves. Change a type's `icon` and every existing note of that type follows on the next `iconize-sync reconcile`; a note the callback declines to claim keeps whatever it carries. The full rule is `lazycortex-obsidian:lazy-obsidian.iconize-registry-contract.md` § 3a.
 
 ### Container colour
 
-Colour is the state axis: an asset's folder takes its colour from its own `spec_state`, and a document from its stage. A container has no state of its own, so the catalog paints containers on a three-tier rule rather than giving every shelf a colour it cannot mean; an ordinary group folder shows instead the signal of the assets it holds.
+Colour is the state axis: an asset's folder takes its colour from its own `spec_state`, and a document from its stage. A container has no state of its own, so the catalog paints containers on a two-tier rule rather than giving every shelf a colour it cannot mean; an ordinary group folder shows instead the signal of the assets it holds.
 
 | Container | Colour |
 |---|---|
 | Product root (`<spec_path>/<leaf>.md`) | Neutral `#64748b` — `products[<key>].color` overrides it; `#fdba74` while anything in the product waits on the operator (below) |
 | Ordinary group folder (`changes/`, `bugs/`, `releases/`, any declared type's `default_path`, any ad-hoc folder) | The signal of what it holds (below). Seeded with `iconize_icon` and no `iconize_color`; an empty collection, or one whose assets signal nothing, stays colourless |
-| Intake shelf — the vault-root request inbox (`requests/requests.md`) and every upstream note (`upstream/upstream.md`, `upstream/<repo-key>/<repo-key>.md`) | Accent `#f0abfc` |
-
-The accent is deliberate and is the one place a colourless-shelf rule is broken: intake is where unprocessed material lands, so those folders have to be findable at a glance in a file explorer full of grey. `#f0abfc` is chosen to sit outside the state palette entirely, so an intake shelf can never be misread as an asset in some state.
 
 A group folder's own type may still declare a `color` — it reaches that type's asset status notes as their seed, never the group folder-note.
 
@@ -98,7 +94,7 @@ A group folder's own type may still declare a `color` — it reaches that type's
 |---|---|---|
 | `stopped` | `#fca5a5` | a child is halted (`spec_halted: true`) |
 | `waits-operator` | `#fdba74` | a child's `spec_state` is `waits-operator` |
-| `in-progress` | `#93c5fd` | a child is `draft`, `in-review`, `implementation`, `testing` or `in-release`, or is a release not yet published |
+| `in-progress` | `#93c5fd` | a child is `draft`, `in-review`, `implementation`, `testing` or `in-release`, or is a release not yet closed |
 | `ready` | `#86efac` | every child is `awaiting-release` or `done` (or released) |
 
 A `deferred` child, or one not started, raises nothing but keeps the folder from reading `ready`. With no signal the key is removed.
@@ -138,6 +134,15 @@ A release-owning product builds with one release implementer (`release`, above) 
 
 Per-product doc-template overrides are NOT declared in the record. The override signal is **folder presence** under `.claude/templates/` — a per-product override folder `spec.<type>/<compound-key>/`, and the consumer's own type baseline `spec.<type>/`. Resolution is per-file across a six-layer chain plus one override layer per ancestor product, so a type needs no template folder of its own to be scaffoldable, and an override folder may contain only the files that differ. See [layout](./lazy-spec.layout-protocol.md) Part 1 § Template storage for the full layer order.
 
+### `products[<key>].release` — version files and numbering
+
+A release's version is `<first number>.<release number>.<build number>` (`lazy-spec.release-type.md`, "The version"). Two keys of the product that owns releases steer it; both may be absent.
+
+- **`release.version_files`** — the list of repo-relative files that state the version, one or several: `["plugin/.claude-plugin/plugin.json", "plugin/bin/tool-install"]`. Every build writes one version into all of them on its own branch. Absent or empty: the version stands in the release note alone.
+- **What a file may be.** In a `.json` file the version is the one top-level `version` string; in a `.toml` file the `version` of `[project]`, else of `[tool.poetry]`. In any other file it is a bare `X.Y.Z` given with `=` or `:` to the name `version` or `__version__`, in any case, or, when the file has no such name, to a name ending in `version`. Exactly one such place must exist. A file with none or with several stops the build, and the error names the file.
+- **`release.version_scheme`** — `numbers`, the default, or `delta`. Under `delta` the version follows the content of the release: the coordinator judges which number to raise, and all builds of a release carry one version. It is the setting of a product whose version already runs above what its release numbers give, `16.3.0` before release `00001` for example. Any other value is refused.
+- **Never lower.** Under `numbers` a release whose version would come out below the product's previous one is not created and its build is not queued; the reason names `release.version_scheme`.
+
 ### `products[<key>].guidelines` — expert-job context paths
 
 A product record MAY carry a `guidelines` dict supplying extra context to every expert job dispatched on the product's documents — the writer rounds a `Write <doc>` row opens (`Write design`, `Write test-plan`, `Write architecture` on a product note, `Write code-plan` on a release note, `Start research` on a research asset), the writer round the product note's `Revise architecture` row opens and the release's jobs (`Build`, `Test`), and the writer and validator rounds `lazycortex-review`'s coordinator dispatches on a document under review (every `Write <doc>` row ends in such a round, so a design's author reads the product's guidelines for its role the same way an implementer does):
@@ -164,7 +169,7 @@ A product record MAY carry a `guidelines` dict supplying extra context to every 
 | `designer`, `data-writer`, … | Guideline paths folded into every review round a `<domain>.<role>` expert of that role writes on the product's documents — the role token is the expert key's part after the first dot. Any role token a registered expert carries is valid here. |
 | `*` | Guideline paths folded into every expert job for this product, regardless of role. |
 
-Values are lists of entries, read literally — no glob expansion. An entry is a repo-relative file path or a reference key `<plugin>:<name>` (one `:`, no `/`), which names `<plugin root>/references/<name>.md` of that plugin and resolves to that absolute path (`lazycortex-core`'s `lazy-core.guidelines-contract.md`). Each entry that resolves to a file is named in the dispatched job's context so the expert reads it in place — in the working tree, or in the plugin tree for a key; an entry that does not resolve to a file, a key whose plugin or reference cannot be found included, is never silently skipped — it is recorded as a warning in the dispatch result and journaled in the asset's `# History` as a job that failed to start. The key is entirely optional: a product record with no `guidelines` key dispatches jobs with the catalog-wide `spec.guidelines` and its ancestors' guidelines alone, or with no extra context when neither is declared. The effective list for a role is the ordered union catalog first, then enclosing products outermost first, then the product's own, with a path already listed never repeated; the paths a job carries are the role's own first, then the dispatched asset's `asset_types[<type>].guidelines`, then the wildcard set. Ahead of all of these sits the outermost layer: the `provides_guidelines[<role>]` entries of every plugin the repository enables, plugins in name order — a language plugin's canon reaches every job of the role with no setting here, and an entry declared both by a plugin and here is carried once, at the plugin's position. A job's paths may therefore mix repo-relative paths with absolute paths into a plugin tree. A launch-checkbox job dispatched by the coordinator agent reads its list from `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> job-guidelines <note> --role <role>`, which answers `{"paths", "warnings"}` for the note's product and asset type, exit 0, and `{"paths": null, "warnings": [], "error"}`, exit 1, when the note is no file or the settings cannot be read.
+Values are lists of entries, read literally — no glob expansion. An entry is a repo-relative file path or a reference key `<plugin>:<name>` (one `:`, no `/`), which names `<plugin root>/references/<name>.md` of that plugin and resolves to that absolute path (`lazycortex-core`'s `lazy-core.guidelines-contract.md`). Each entry that resolves to a file is named in the dispatched job's `guidelines`; core cuts the files into pieces, one section per piece, and the expert gets the list of the pieces and opens the ones its work needs (`lazy-core.guidelines-contract.md` § 4). A line `<!-- when: <case> -->` under a heading of a guideline says in the list when that section is needed. An entry that does not resolve to a file, a key whose plugin or reference cannot be found included, is never silently skipped — it is recorded as a warning in the dispatch result and reported to the error ledger, until a later start of the same step finds everything. The key is entirely optional: a product record with no `guidelines` key dispatches jobs with the catalog-wide `spec.guidelines` and its ancestors' guidelines alone, or with no extra context when neither is declared. The effective list for a role is the ordered union catalog first, then enclosing products outermost first, then the product's own, with a path already listed never repeated; the paths a job carries are the role's own first, then the dispatched asset's `asset_types[<type>].guidelines`, then the wildcard set. Ahead of all of these sits the outermost layer: the `provides_guidelines[<role>]` entries of every plugin the repository enables, plugins in name order — a language plugin's canon reaches every job of the role with no setting here, and an entry declared both by a plugin and here is carried once, at the plugin's position. A job's paths may therefore mix repo-relative paths with absolute paths into a plugin tree. A launch-checkbox job dispatched by the coordinator agent reads its list from `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> job-guidelines <note> --role <role>`, which answers `{"paths", "warnings"}` for the note's product and asset type, exit 0, and `{"paths": null, "warnings": [], "error"}`, exit 1, when the note is no file or the settings cannot be read.
 
 ### `products[<key>].doc_types` — project-declared document types
 
@@ -184,6 +189,8 @@ Each key is a type name — the value a document's `spec_doc_type` carries. Each
 | `stages` | boolean | `false` | The document carries `spec_stage`, and is the only kind `lazy-spec.set-stage` accepts. |
 | `review` | boolean | `false` | The document goes through the review loop under a class of the same name; `lazy-spec.install` seeds that class for a shipped type, and the operator adds it through `/lazy-review.configure` for any other. |
 | `append_only` | boolean | `false` | The file is only ever appended to, never rewritten. |
+| `max_kb` | integer | `70` | The most kilobytes one file of the document may hold, 1 KB being 1024 bytes; the `# History` and `# Review log` sections are not counted. A value above 70 reads as 70. The `design` of a `change` asset is held to 40 whatever this says, or to less when this says less. A type with `review: false` has no limit. |
+| `split` | string | `parts` | What the document is split on when it outgrows its limit: `parts` — parts by meaning, chosen by its author; `builds` — one file per build; `none` — never split. The `design` of a `change` asset is never split. |
 | `icon` | string | absent | Iconize identifier a document of the type is seeded with at creation, written into its managed `iconize_icon`. |
 | `color` | string | absent | Iconize colour paired with the icon, written into the managed `iconize_color`. |
 
@@ -202,7 +209,7 @@ The key is entirely optional: a product with no `doc_types` sees exactly the shi
 Product resolution goes through the `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product` primitive, which reads the `products` settings section directly. Four record modes — two raw, two inherited — and the two `specialists` modes:
 
 - **by-key** — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product by-key <key>` returns `{"key": <key>, "record": <record-or-null>}`. A direct record fetch by the exact compound-key.
-- **by-path** — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product by-path <path>` returns `{"key": <owning-key-or-null>, "record": <record-or-null>}`. The `<path>` argument is resolved relative to the content-root (`<settings-dir>/<spec.vault_root>`); a repo-relative path that begins with the vault-root segment (e.g. `specs/Server/Tester/chapter/foo`) is accepted too. When that leading segment could also be a product's own first segment (a product at `specs/assets` under the `specs/` root), the reading that exists on disk wins; when neither or both exist, the reading a product claims more deeply wins, and a tie drops the segment. Finds the product whose `spec_path` equals the normalised path or is a segment-wise prefix of it; when several products nest, the longest matching `spec_path` wins. Segment-wise matching means `A/B` owns `A/B/x` but not `A/Bx/...`, so it transparently covers the product's standard subtree (`<spec_path>/<feat>/...` for a feature at the product root, `<spec_path>/changes/<change-name>/...`, `<spec_path>/bugs/<bug-name>/...`) and the product-root files (`<spec_path>/<product>.md` folder-note, `<spec_path>/design.md`, `<spec_path>/tech.md`). Request files are NOT under a product — they live in `<content-root>/requests/` — so `resolve-product by-path` never attributes them to a product.
+- **by-path** — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product by-path <path>` returns `{"key": <owning-key-or-null>, "record": <record-or-null>}`. The `<path>` argument is resolved relative to the content-root (`<settings-dir>/<spec.vault_root>`); a repo-relative path that begins with the vault-root segment (e.g. `specs/Server/Tester/chapter/foo`) is accepted too. When that leading segment could also be a product's own first segment (a product at `specs/assets` under the `specs/` root), the reading that exists on disk wins; when neither or both exist, the reading a product claims more deeply wins, and a tie drops the segment. Finds the product whose `spec_path` equals the normalised path or is a segment-wise prefix of it; when several products nest, the longest matching `spec_path` wins. Segment-wise matching means `A/B` owns `A/B/x` but not `A/Bx/...`, so it transparently covers the product's standard subtree (`<spec_path>/<feat>/...` for a feature at the product root, `<spec_path>/changes/<change-name>/...`, `<spec_path>/bugs/<bug-name>/...`) and the product-root files (`<spec_path>/<product>.md` folder-note, `<spec_path>/design.md`, `<spec_path>/tech.md`).
 - **effective** — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product effective <key>` returns the same `{"key", "record"}` shape as `by-key`, the record replaced by `resolve_product.effective_record` — every key the product does not declare taken from its nearest declaring ancestor (see § Effective record). An unregistered key still yields `{"key": <key>, "record": null}` and exit 0.
 - **effective-by-path** — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product effective-by-path <path>` attributes `<path>` exactly as `by-path` does and returns that product's effective record.
 - **specialists** — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product specialists <key>` returns one JSON line `{"key": <key>, "specialists": [{"role", "expert", "agent", "aspects", "material", "guidelines", "origin"}, ...]}`, the product's specialist list (Part 1 § Specialists) computed from the registered experts and the `release.specialists` overrides at the moment of the call; `agent` is the expert's agent from its `experts` entry, `aspects` the reference keys that entry's `aspects` lists (`[]` when it lists none; keys, never file contents), `guidelines` the guideline paths for that role (§ `products[<key>].guidelines`) — the enabled plugins' canon first, then the product's, each repo-relative or an absolute path into a plugin tree —, and `origin` is `derived`, `spec` or `product` — the layer the entry came from. A guideline entry that does not resolve to a file — a path or a reference key — is left out of `guidelines` and named on stderr, one line per entry, never inside the answer. Entries follow the shipped map's order, then the added roles alphabetically. The key's `release` section is read as given, the way `release-implementer` reads it. An empty list is valid, exit 0; an unregistered key, a malformed or incomplete override, an unregistered `expert`, an ambiguous role, a listed expert with no `agent` or with `aspects` that is not a list of keys, or a settings file that cannot be read yields `{"key": <key>, "specialists": null, "error": "<why>"}` and exit 1. The release coordinator runs it on every `Build` dispatch and continuation.
@@ -266,91 +273,6 @@ Skills that write or edit spec content MUST honour the resolved language (ISO 63
 - When generating new prose, write in that language.
 - When editing existing prose, keep the existing language — do not retranslate.
 - No linguistic validation is attempted.
-
-## Part 4 — Upstream sources (`spec.upstream`)
-
-`upstream/` mirrors one or more foreign git repos' design content into this repository at the
-**repository root** — a sibling of the content-root, never a subtree of it, and so outside the
-product hierarchy entirely (see [file-roles](./lazy-spec.file-roles-protocol.md) § Upstream unit notes: a
-mirrored source is not vault content until Phase C's request accepts it in). Every `upstream/…`
-path in this Part is therefore repo-root-relative, unlike the vault-relative paths the rest of
-this protocol uses. Configuration lives in the plugin-owned `spec` settings section, under
-`spec.upstream`:
-
-```json
-"spec": {
-  "upstream": {
-    "max_units_per_tick": 7,
-    "max_text_file_bytes": 1048576,
-    "fetch_failure_threshold": 5,
-    "product-docs": {
-      "url": "git@github.com:example-org/product-docs.git",
-      "branch": "main",
-      "mounts": {
-        "specs": {
-          "source_path": "specs",
-          "units": [ "features/*", "services/*" ],
-          "exclude": [ "features/_shared" ]
-        }
-      }
-    }
-  }
-}
-```
-
-| Key | Scope | Required | Description |
-|-----|-------|----------|-------------|
-| `max_units_per_tick` | whole `upstream` section | no (default `7`) | Ceiling on units the `lazy-spec.upstream-tick` routine does actual work on in one tick, shared across every configured source — not per-mount. A unit that needed no work (already `processed`, unchanged) is free and does not spend the budget. |
-| `max_text_file_bytes` | whole `upstream` section | no (default `1048576`) | Per-file size ceiling above which a source file mirrors as skipped (`too-large`), passed straight through to the `remote-mirror` core primitive's `max_bytes`. |
-| `fetch_failure_threshold` | whole `upstream` section | no (default `5`) | Consecutive tick failures a source may accumulate before its fetch state reads as failing (source-note bookkeeping; not consumed by the Task 4 fetch/detect phase — see `upstream_tick.py`'s module docstring). |
-| `<repo-key>` | one entry per source | — | Any key not in the reserved set above (`max_units_per_tick`, `max_text_file_bytes`, `fetch_failure_threshold`) names one upstream source. Renaming a `<repo-key>` or a mount is a manual operation — the key is encoded into the mirror path at the repository root (`<repo-root>/upstream/<repo-key>/<mount>/...`). |
-| `<repo-key>.url` | per source | yes | Git URL (or local path) `remote-mirror` clones/fetches. |
-| `<repo-key>.branch` | per source | no | Branch to track; absent follows the remote default. |
-| `<repo-key>.mounts.<mount>.source_path` | per mount | yes | Path inside the source repo this mount roots at. |
-| `<repo-key>.mounts.<mount>.units` | per mount | yes | Glob patterns (relative to `source_path`) whose each match is one whole unit directory — `*` matches within one path segment, `**` matches zero or more whole segments, mirroring the `remote-mirror` primitive's own glob semantics. Directories above a match contribute only path segments; their own content is never mirrored. Two `units` patterns matching an overlapping (nested or identical) directory is a per-mount refusal — that mount is skipped for the tick, every other configured mount and source still runs. |
-| `<repo-key>.mounts.<mount>.exclude` | per mount | no | Same-shaped globs excluding matches out of `units`, checked before the fetch/detect phase's own orphaned-vs-excluded distinction. |
-
-The working clone lives at `.runtime/lazy-specs/upstreams/<repo-key>/` (gitignored runtime scratch,
-never a tracked path) — one clone per `<repo-key>`, shared across every mount that source
-declares. If a clone already exists there, the fetch phase compares `git remote get-url origin`
-against the configured `url`; a mismatch is reported as a fetch error for that source (the clone
-is never re-pointed or deleted automatically) rather than silently fetching the wrong repo.
-
-**Registration** happens by hand-editing this section (or a future `/spec.upstream-config`
-wizard, not yet built) — `lazy-spec.install` only registers the `lazy-spec.upstream-tick` schedule routine
-once at least one `<repo-key>` entry is present, and re-checks on every re-run so a source added
-later still gets the routine wired without re-invoking install from scratch.
-
-**Manual run** — `/lazy-spec.upstream-run` drives the same fetch/detect primitive the routine calls,
-for an operator who wants to see the result immediately instead of waiting for the next tick.
-
-**Ignore handling** honors only git's own mechanism, on both sides: `remote-mirror`'s
-`git ls-files` over the source clone means anything the source's own `.gitignore` excludes is
-never fetched, and a freshly-synced file the vault's own `.gitignore` would also ignore is pulled
-back out into the skip list. The core plugin's `.lazyignore` convention (`repo_walk.RepoWalk`) is
-never consulted for either side — it hides a path from the runtime's tree walks, not from git, so
-the vault's commit still carries a file it lists.
-
-## Part 5 — Upstream unit enumeration
-
-Each tick's unit list is the union of two trees, not the source tree alone: every directory the
-configured `<mount>.units` globs currently match in the freshly-fetched source, plus every unit
-directory that already exists under the repository root's `upstream/<repo-key>/<mount>/` path from
-a prior tick. Deduplicated by unit identity `(repo-key, mount, unit-path)` and sorted for tick-to-tick
-stability.
-
-The union is what lets the fetch/detect phase tell `excluded` and `orphaned` apart, both of which
-would otherwise be invisible from one side alone:
-
-- A unit present in the vault but no longer matched by the source-side glob (dropped from
-  `units`, or newly caught by `exclude`) is `excluded` — enumerating from the source tree only
-  would never surface it, since it no longer matches there.
-- A unit present in the vault whose directory has vanished from the source repo entirely is
-  `orphaned` — enumerating from the vault tree only would still catch it, but conflating the two
-  trees without tracking provenance would misreport it as freshly matched.
-
-A unit that exists on the source side but has never landed in the vault is simply `new` — the
-source tree is where it is discovered.
 
 ## Part 6 — Wizard-question explanation standard
 

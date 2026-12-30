@@ -21,6 +21,7 @@ Report shape (see `build_report`):
       "multi_ticked_questions": [{"callout_line": int}],
       "both_ticked_candidates": [{"callout_line": int}],
       "send_back_items": [{"line": int, "text": str, "ticked": bool}],
+      "unsorted_journal": [{"number": int, "section": "log" | "history", "date": str, "text": str}],
       "job_markers": {"coordinator_job": str | None, "active_job": str | None,
                       "pending_wake": str | None, "verdict": str | None,
                       "source_sections": str | None, ...},
@@ -67,25 +68,20 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-import argparse
-import json
 import re
-import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Sequence
+  from collections.abc import Collection, Sequence
 
 
 _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-import review_locator as _review_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import atomic_io as _atomic_io  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -109,14 +105,23 @@ import finalize as _finalize  # noqa: E402  # pylint: disable=import-error,wrong
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
 import parser as _parser  # noqa: E402  # pylint: disable=import-error,wrong-import-position,deprecated-module
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_journal as _journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_language as _language  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+from review_lockit import Lockit  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import send_back as _send_back  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -127,13 +132,14 @@ from errors import ParseError, SettingsReadError  # noqa: E402  # pylint: disabl
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from keys import (  # noqa: E402
-    AutorunState, Bucket, CoreCommand, JobKey, JobMarker, LangId, Phase, ReportVerdictKind, ReviewKey, Tag,
+    AutorunState, Bucket, JobKey, JobMarker, LangId, LockitKey, Phase, ReportVerdictKind, ReviewKey, Tag,
 )
 
 
 # The closed `review_*` frontmatter schema (spec § Frontmatter schema) — any `review_`-prefixed
 # key outside this set surfaces in the report as `unknown_review_keys` instead of `frontmatter`.
 _KNOWN_REVIEW_KEYS = frozenset({
+    ReviewKey.PART,
     ReviewKey.ACTIVE, ReviewKey.ROUND, ReviewKey.APPROVED, ReviewKey.PHASE, ReviewKey.RESULT,
     ReviewKey.MARKER_STYLE, ReviewKey.MAIN_DONE, ReviewKey.EXPERT, ReviewKey.VALIDATION_ROUND,
     ReviewKey.SKIP_VALIDATION, ReviewKey.AUTORUN, ReviewKey.AUTORUN_CYCLES,
@@ -160,6 +166,8 @@ _WAITING_CONTEXT_BY_PHASE = {
     Bucket.TERMINALS: Bucket.TERMINALS,
     _banner.State.FINALIZING.value: Phase.FINALIZE,
 }
+
+_MD_SUFFIX = ".md"
 
 # A `- [ ]` / `- [x]` checkbox line inside the banner region, e.g. `> - [x] approve the whole
 # document`. Scoped to the region before the first H1 (the banner's own territory).
@@ -219,16 +227,15 @@ _QUESTION_MARKER = "question"
 # The `[!todo]` type of the operator's command callout; the type alone makes a callout the command.
 _COMMAND_MARKER = "todo"
 
-# The vault settings file `resolve_language` walks up to; the shipped floor it returns when
-# none is found is `keys.LangId.EN`.
-_SETTINGS_REL = Path(".claude") / "lazy.settings.json"
-# Core CLI flag naming the repository root the language verb reads.
-_ARG_CWD = "--cwd"
 
 # The exit code of a banner repaint when the job markers cannot be read, so the job state is unknown.
 _EXIT_JOB_STATE_UNKNOWN = 1
 # The exit code of a banner repaint when the document's review class cannot be resolved.
 _EXIT_CLASS_UNKNOWN = 1
+
+# The frontmatter key the spec catalog keeps an accepted excess of size in, and the field with its reason.
+_WAIVER_KEY = "size-waiver"
+_WAIVER_REASON = "reason"
 
 
 # ----------------------------------------------------------------------------------------
@@ -655,7 +662,7 @@ def _build_candidate_report(text: str, body: str) -> list[dict]:
   return entries
 
 
-def _build_send_back_report(text: str, body: str) -> list[dict]:
+def build_send_back_report(text: str, body: str) -> list[dict]:
   """
   Build the report entries of the document's send-back items.
 
@@ -705,6 +712,7 @@ def build_report(
   Returns:
     Dict with `parse_failed`, `frontmatter`, `unknown_review_keys`, `banner`, `sections`,
     `callouts`, `ticked_question_options`, `multi_ticked_questions`, `both_ticked_candidates`, `send_back_items`,
+    `unsorted_journal`,
     `job_markers`, `review_class`, and `coordination_rules` — see module docstring for the exact shape.
     `parse_failed` is `True` when the document
     carries no frontmatter block (or a malformed one), in which case every field read from the document is empty
@@ -746,6 +754,7 @@ def build_report(
         "multi_ticked_questions": [],
         "both_ticked_candidates": [],
         "send_back_items": [],
+        "unsorted_journal": [],
         "job_markers": markers,
         "review_class": review_class,
         "coordination_rules": coordination_rules,
@@ -782,7 +791,8 @@ def build_report(
       "ticked_question_options": ticked_question_options,
       "multi_ticked_questions": multi_ticked_questions,
       "both_ticked_candidates": _build_candidate_report(text, body),
-      "send_back_items": _build_send_back_report(text, body),
+      "send_back_items": build_send_back_report(text, body),
+      "unsorted_journal": [ entry._asdict() for entry in _journal.find_all_unsorted(text) ],
       "job_markers": markers,
       "review_class": review_class,
       "coordination_rules": coordination_rules,
@@ -1175,61 +1185,73 @@ def waiting_context_for_phase(review_phase: str | None) -> str:
   return _WAITING_CONTEXT_BY_PHASE.get(review_phase, Bucket.WRITER)
 
 
-def resolve_language(file_path: Path) -> str:
+class PartStateRecord(NamedTuple):
   """
-  Resolve the language the review system's own fixed strings are written in.
+  What one part of a document under review asks of the operator and of the review.
 
-  Answers with the repo-wide language of the vault that holds the document, as resolved by the
-  `lazycortex-core` language chain, or the shipped `en` floor. Review has no language key of its
-  own — the prose it writes follows the document under review, and only its fixed operator-facing
-  strings follow this value.
+  Attributes:
+    place: The part's path relative to the document's folder.
+    is_changed: Whether the open review changed it.
+    is_waiting: Whether a question or a decision candidate in it waits for the operator's answer.
+    has_command: Whether it holds an open operator command.
+  """
 
-  Guarantees:
-    - A document outside any vault resolves to `en` without raising.
-    - A document inside a vault resolves only to the language the `lazycortex-core` language chain answers; when core
-      cannot be reached or answers nothing, `RuntimeError` is raised and no language is substituted.
+  # The part's path relative to the document's folder.
+  place: str
+  # Whether the open review changed it.
+  is_changed: bool
+  # Whether a question or a decision candidate in it waits for the operator's answer.
+  is_waiting: bool
+  # Whether it holds an open operator command.
+  has_command: bool
+
+
+def list_part_states(note: Path) -> list[PartStateRecord]:
+  """
+  Read the state of every part of a document.
 
   Args:
-    file_path: The document the language is resolved for.
+    note: The document under review.
 
   Returns:
-    The repo-wide language tag; `en` when the document sits outside any vault.
+    One record per part, sorted by the parts' paths; empty for a document without parts.
 
   Raises:
-    RuntimeError: If the `lazycortex-core` CLI cannot be resolved, exits non-zero, or answers nothing.
+    OSError: When a part cannot be read.
   """
+  states = []
+  for part in _parts.list_parts(note):
+    text = _atomic_io.to_lf(_atomic_io.read_text(part))[0]
+    meta, body = _fm.parse(text)
+    states.append(PartStateRecord(
+        part.relative_to(note.parent).as_posix(), meta.get(ReviewKey.PART) == _parts.CHANGED,
+        _banner.is_waiting(body), has_open_command(text),
+    ))
+  return states
 
-  # Contract:
-  # A document with no vault settings file above it MUST resolve to `en`, the shipped floor, without raising.
 
-  # Contract:
-  # A document inside a vault MUST resolve only to the language the `lazycortex-core` language chain answers.
-  # When core cannot be reached or answers nothing, resolution raises `RuntimeError` and NEVER substitutes a
-  # language.
+def _render_part_list(parts: Collection[PartStateRecord], lang: str) -> str:
+  """
+  Render the banner's list of the parts the operator has something to see in.
 
-  # the nearest settings root within the document's checkout; a doc outside any vault keeps the floor
-  root = _review_locator.find_nearest_dir(file_path.resolve().parent, _SETTINGS_REL)
+  Args:
+    parts: The state of the document's parts.
+    lang: The document's language.
 
-  # guard: no settings file above the document — English is the shipped floor
-  if root is None:
-    return LangId.EN
+  Returns:
+    The callout lines, a numbered list under its title; empty when no part is changed or waits.
+  """
+  shown = [ part for part in parts if part.is_changed or part.is_waiting ]
 
-  # core owns the chain, and a missing core is a failure rather than a language; review names no section of its
-  # own, so only the repo-wide key is read
-  proc = subprocess.run(
-      [ sys.executable, str(_git_ops.require_core_cli(root)), CoreCommand.RESOLVE_LANGUAGE, _ARG_CWD, str(root) ],
-      capture_output = True, text = True, check = False, encoding = "utf-8",
-      # waiver: stdlib decode-error mode, not a domain constant
-      errors = "replace",
-  )
+  # guard: nothing to list leaves the banner as it is for a document without parts
+  if not shown:
+    return ""
+  waiting = Lockit.text(LockitKey.BANNER_PARTS_WAITING, lang)
 
-  # guard: a non-zero exit or an empty answer — surface stdout+stderr instead of inventing a language
-  if proc.returncode != 0 or not proc.stdout.strip():
-    raise RuntimeError(
-        f"lazycortex-core {CoreCommand.RESOLVE_LANGUAGE} exit={proc.returncode} "
-        f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
-    )
-  return proc.stdout.removesuffix("\n")
+  # a numbered list, because a dash before a link could read as a box to tick
+  lines = [ f"> {number}. [{part.place.removesuffix(_MD_SUFFIX)}]({quote(part.place)})"
+            f"{f': {waiting}' if part.is_waiting else ''}\n" for number, part in enumerate(shown, 1) ]
+  return f">\n> {Lockit.text(LockitKey.BANNER_PARTS_TITLE, lang)}\n{''.join(lines)}"
 
 
 def repaint_banner(
@@ -1239,6 +1261,7 @@ def repaint_banner(
     lang: str = LangId.EN,
     report: bool = False,
     verdict: str | None = None,
+    parts: Collection[PartStateRecord] = (),
 ) -> str:
   """
   Recompute and repaint the top banner from the document's current frontmatter state, or take it down when the
@@ -1271,6 +1294,8 @@ def repaint_banner(
       two-checkbox ready banner.
     verdict: The report writer's verdict (`sufficient` / `new-plan`) choosing the line under the report banner's
       fix box; with `report` set, any other value, including `None`, keeps the ready banner away.
+    parts: The state of the document's parts. One that waits for an answer keeps the ready banner away, one with
+      an open command keeps the document in process, and the banner lists those changed or waiting.
 
   Returns:
     `text` with its banner replaced (or inserted, if absent) to match the current frontmatter, or with no banner
@@ -1318,6 +1343,12 @@ def repaint_banner(
       else _banner.DispatchState.CHAIN_EXHAUSTED
   )
 
+  # Domain(review.markup):
+  # # One banner speaks for the document and its parts
+  # A document split into parts has one banner, on the document itself. A question left unanswered in any part
+  # keeps the document from being approved, exactly as one in the document does. The banner lists the parts
+  # the open review changed and the parts that wait for the operator, each with a link.
+
   # feed the frontmatter snapshot into banner.py's own state ladder
   # limit: no `domain_ready_when` class-config gate here (dispatcher._eval_domain_ready) — the caller resolves
   # the class only for its `report` flag; wire the gate in if a future review class needs the ACTION_NEEDED
@@ -1327,7 +1358,8 @@ def repaint_banner(
       dispatch_state = dispatch_state,
       approved = approved,
       review_phase = review_phase,
-      command_pending = has_open_command(text),
+      command_pending = has_open_command(text) or any(part.has_command for part in parts),
+      domain_ready = not any(part.is_waiting for part in parts),
       verdict_owed = report and verdict not in set(ReportVerdictKind),
   )
 
@@ -1343,6 +1375,8 @@ def repaint_banner(
       lang = lang,
       report = report,
       verdict = verdict,
+      tail = _render_part_list(parts, lang),
+      waiver = _fm.read_nested_field(text, _WAIVER_KEY, _WAIVER_REASON),
   )
   return text[: len(text) - len(body)] + new_body
 
@@ -1416,8 +1450,8 @@ def paint_file(repo: Path, file_path: Path) -> int:
   # back with no commit
   updated_text = repaint_banner(
       lf_text, job_in_flight = bool(markers[JobMarker.ACTIVE_JOB]),
-      lang = resolve_language(file_path),
-      report = report, verdict = verdict)
+      lang = _language.resolve_language(file_path),
+      report = report, verdict = verdict, parts = list_part_states(file_path))
   _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(updated_text, ending))
   return 0
 
@@ -1460,75 +1494,3 @@ def serialize_main_done(names: list[str]) -> str:
     Serialized string ready to write verbatim into frontmatter.
   """
   return "[" + ", ".join(names) + "]"
-
-
-def main(argv: list[str]) -> int:
-  """
-  Print the structural report for a review document as JSON to stdout.
-
-  The banner's boxes are read by the document's review class, resolved from the merged settings nearest to the
-  document. The report also carries that class entry and the `coordination_rules` path from the same settings. When
-  the settings cannot be read, the class is unknown and every banner box reports `kind: null`, and both
-  `review_class` and `coordination_rules` are reported as `null`. The
-  reported job markers come from the checkout the command works in, except the verdict, which is the one recorded for
-  the document's own repository root.
-
-  Args:
-    argv: Command-line arguments, excluding the program name; `--repo` names a directory inside the repository
-      (default: `$LAZY_REPO_ROOT`, then the working directory), and the checkout it sits in is the one worked in.
-
-  Returns:
-    Exit code: always `0` — a structurally broken document is reported as `parse_failed: true`
-    data, never an exception; only a missing file (an operator/caller mistake, not a document
-    defect) exits non-zero.
-  """
-  # waiver: argparse CLI signature, not a domain key
-  parser = argparse.ArgumentParser(prog = "lazycortex-review parse-note")
-  # waiver: argparse CLI signature, not a domain key
-  parser.add_argument("file")
-  # waiver: argparse CLI signature, not a domain key
-  parser.add_argument("--repo", default = None)
-  args = parser.parse_args(argv)
-
-  # `file` resolves against the root of the checkout `--repo`, `$LAZY_REPO_ROOT` or the cwd sits in, unless it is
-  # already absolute (pathlib drops the left operand of `/` when the right one is absolute)
-  repo = _review_locator.query_repo_root(args.repo)
-  file_path = (repo / args.file).resolve()
-
-  # guard: a missing document cannot be reported on
-  if not file_path.is_file():
-    sys.stderr.write(f"file not found: {file_path}\n")
-    return 2
-
-  # the banner's boxes are read by the document's class; settings or a core that cannot be read leave it unknown
-  report: bool | None
-  review_class: dict | None = None
-  coordination_rules: str | None = None
-  try:
-    settings_root = _core_settings.query_settings_root_for(file_path)
-    settings = _core_settings.read_merged_sections(settings_root, JobKey.REVIEW)
-    review_class = _doc_class.class_for_file(settings, settings_root, file_path)
-    report = (review_class or {}).get(JobKey.REPORT) is True
-    coordination_rules = settings.get(JobKey.REVIEW, {}).get(JobKey.COORDINATION_RULES) or None
-  except (SettingsReadError, RuntimeError):
-    report = None
-
-  # the cycle's verdicts are keyed by the document's repository root, whatever `--repo` names
-  markers = _job_markers.read(repo, file_path)
-  verdicts = _job_markers.read(_finalize.query_repo_root_for(file_path), file_path)
-  markers[JobMarker.VERDICT] = verdicts[JobMarker.VERDICT]
-  markers[JobMarker.SOURCE_SECTIONS] = verdicts[JobMarker.SOURCE_SECTIONS]
-
-  # build the structural report and print it as JSON
-  print(json.dumps(
-      build_report(
-          file_path.read_text(encoding = "utf-8"), markers, report = report,
-          review_class = review_class, coordination_rules = coordination_rules,
-      ),
-      indent = 2,
-  ))
-  return 0
-
-
-if __name__ == "__main__":
-  sys.exit(main(sys.argv[1:]))

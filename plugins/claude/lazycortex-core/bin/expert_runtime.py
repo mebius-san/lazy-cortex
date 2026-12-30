@@ -25,6 +25,8 @@ from pathlib import Path
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import job_parallel  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from job_response import (  # pylint: disable=import-error
   classify_response, is_job_bundle, outcome_tokens, read_response,
 )
@@ -33,9 +35,11 @@ from lazy_settings import load_section, resolve_agent_model_tier  # pylint: disa
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_install_phases import ensure_self_ignoring_dir  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from provider_env import resolve_expert_provider  # pylint: disable=import-error
+from provider_env import bind_routine, resolve_expert_provider  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from model_limits import validate as validate_model_limits  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import guideline_pieces  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -46,7 +50,7 @@ from seeded_value import check_seeded  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, JOBS_BASE, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP,
-  HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentSeverity,
+  EnvVar, HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentSeverity,
   JobCollectKey, JobConfigKey,
   JobErrorCategory, JobFile, JobInputKey, JobInputKind,
   JobIODir, JobMarker, JobRequestKey, JobResponseKey, JobStatus,
@@ -675,15 +679,17 @@ def dispatch_job(repo: Path,
                  can_commit_in_repo: bool | None = None,
                  halt_exempt: bool = False,
                  allow_no_commit: bool = False,
+                 parallel: dict | None = None,
                  inherit_protocols: bool = True,
-                 routine: str | None = None) -> dict:
+                 routine: str | None = None,
+                 dispatched_by: str | None = None) -> dict:
   """
   Create one job bundle atomically and queue it for the pump.
 
   Writes `request.json`, which always carries one link per protocol, `source` entry and `context` entry of the job
   and per inline entry marked for embedding, and `config.json`, plus any inline `source/`, `context/`, and
-  `result/` content, in pump-safe order, and touches the `READY` marker last so the pump never observes a partial
-  bundle.
+  `result/` content and the pieces the payload's guidelines are cut into, in pump-safe order, and touches the
+  `READY` marker last so the pump never observes a partial bundle.
 
   A job holds its `dedup_key` when that is a string, or every key of it when it is a list. When every key the
   dispatch names is already held by an active job for the same expert, no new bundle is written and
@@ -697,12 +703,19 @@ def dispatch_job(repo: Path,
     - `source`, `context` and `result` are accepted only as lists of `{"path": "<string>"}` objects, and a
       `result` path only as `result/<filename>`; anything else is refused before any job bundle is written.
     - The declared `source` and `context` paths are recorded as links and never copied into the bundle; the expert
-      reads them in its working directory as they stand when it runs. Only `source_inline` and `context_inline`
-      are written at dispatch, for content that exists in no file.
+      reads them in its working directory as they stand when it runs. Of the job's inputs, only `source_inline` and
+      `context_inline` are written from caller content, for content that exists in no file, and the guidelines as
+      the pieces they are cut into.
     - The request always carries the list of the job's input links, empty for a job that declares nothing: one
       protocol link per protocol of the job, then one source link per `source` entry followed by one per marked
       `source_inline` entry, then one context link per `context` entry followed by one per marked `context_inline`
-      entry, each group in the order given.
+      entry, then the link of the guidelines' table of contents when there is one, each group in the order given.
+    - A guideline file that cannot be read as UTF-8 text, or pieces that cannot be written, never fail the dispatch;
+      the answer names every file left whole in its `warnings`.
+    - Of a `guidelines` list of strings, the queued request keeps only the files that stay whole, and no such key
+      when there are none.
+    - The link of the guidelines' table of contents is always marked `embed`, so the pump puts the table's text into
+      the expert's first message.
     - An inline entry given as bare text is written and not listed among the input links; one given with `embed`
       true is written the same way and also listed, as a link naming its file in the job directory.
     - A `source` or `context` entry whose `embed` or `optional` mark is not a boolean, whose `command` is not a
@@ -713,10 +726,10 @@ def dispatch_job(repo: Path,
       with `ValueError`; nothing is written.
     - A `payload` that already carries the reserved key of that list is refused with `ValueError`; nothing is
       written.
-    - The expert's configured `provider` entry, and the explicit `model` of a provider-bound
-      expert, are resolved and validated before any job bundle is written, so a misconfigured
-      provider or a non-tier `model` fails the dispatch loudly rather than surfacing later
-      inside the pump.
+    - The `provider` entry the job would run on, the dispatching routine's or else the expert's, and the explicit
+      `model` of a provider-bound job, are resolved and validated before any job bundle is written, so a
+      misconfigured provider or a non-tier `model` fails the dispatch loudly rather than surfacing later inside the
+      pump.
     - The `models` settings block and the expert's own `max_budget_usd` are validated before any job bundle is
       written, so a malformed spend limit fails the dispatch with `ModelLimitsConfigError`.
     - The expert's own `timeout_sec` is validated before any job bundle is written, so a value that is not a
@@ -748,6 +761,22 @@ def dispatch_job(repo: Path,
       it, that link stands at the routine's position and carries the caller's `embed` mark.
     - `config.json` carries `routine` for a job dispatched with a scheduled routine's name, and no such key
       otherwise.
+    - `config.json` of a queued job carries `parallel` exactly as passed, an empty object included, and no such key
+      for a job dispatched without one.
+    - The recorded `parallel` object stays unchanged until the job ends, retries included.
+    - A `parallel` other than None that is not an object, carries a key other than `paths` and `keys`, holds a
+      value that is not a list of non-empty strings, or names a path that is absolute or leaves the repository root
+      is refused with `ValueError` before any job bundle is written and before a held dedup key answers.
+    - A `parallel` object allows the job to start at once, waiting neither for the running job nor for the queue;
+      `paths` name the files it will change, from the repository root with `/`, `keys` name whatever else it
+      changes and are only compared, and an empty object or empty lists declare that it changes nothing.
+    - Two marked jobs conflict when their `paths` intersect, that is, some path of the repository is covered by an
+      element of each, or when they share a key, equal letter case included. An element without a wildcard covers
+      that file or directory with everything under it; in a mask `*` is any run of characters inside one segment,
+      `?` one character, a `**` segment any number of segments, zero included, and every other character literal;
+      `.` and `..` are resolved before the comparison, and the element `.` is the whole repository.
+    - The mark does not affect the launch yet: a marked job is served in the ordinary queue order and priority, one
+      job at a time, and no conflict is looked for.
 
   Notes:
     - Records a best-effort `unpinned_model` incident on the error ledger when the model
@@ -768,7 +797,8 @@ def dispatch_job(repo: Path,
     repo: Absolute path to the repository that hosts the job queue.
     expert: Expert name as registered in `lazy.settings.json[experts]`.
     payload: JSON-serializable request body written as `request.json`; it must not carry the reserved `_inputs`
-      key, which the dispatch adds.
+      key, which the dispatch adds. The files its `guidelines` list of strings names are cut into pieces; the
+      queued request keeps under that key only the files that stay whole, and no such key when there are none.
     protocols: References the job works by, each recorded as a protocol link, on top of the dispatching
       routine's own; empty for a caller that adds nothing of its own. An entry is a reference string, delivered by
       name, or a `{"ref": "<reference>", "embed": <bool>}` object, where `embed: true` has the pump put the
@@ -809,19 +839,23 @@ def dispatch_job(repo: Path,
       leaves its branch unmoved only when the branch existed before the job's first attempt (a continuation) and
       the run reports success; a first run on a fresh branch keeps its commit obligation. Only a dispatcher whose
       continuation may legitimately have nothing to commit passes it; the key is absent otherwise.
+    parallel: Object with optional `paths` and `keys` lists naming what the job changes, which allows the job to
+      run beside another one; recorded in `config.json`. None for an ordinary job.
     inherit_protocols: When false, the job carries exactly the `protocols` the caller passed and the
       dispatching routine's own protocols are left out; only a dispatcher whose job names its complete protocol
       list passes it. When true, the routine's own protocols come first, as described in the Notes.
     routine: Name of the scheduled routine the job is a run of, recorded in `config.json`; None for any other job.
+    dispatched_by: Name of the routine of any type that queues the job, whose `provider` and `model` go before the
+      expert's own; when omitted, the routine whose command this process runs, if any.
 
   Returns:
-    `{job_id, queue_path}` on a fresh dispatch, or
+    `{job_id, queue_path}` on a fresh dispatch, with a `warnings` list when a guideline could not be cut, or
     `{job_id, status: "already-queued"}` on a dedup hit, where `job_id` is the job holding the first dedup key.
 
   Raises:
-    ProviderConfigError: If the expert's configured `provider` entry is missing, incomplete,
-      or violates a naming constraint, or if a provider-bound expert pins an explicit `model`
-      that is not a tier alias.
+    ProviderConfigError: If the `provider` entry the job would run on is missing, incomplete,
+      or violates a naming constraint, or if a provider-bound job's explicit `model`
+      is not a tier alias.
     ModelLimitsConfigError: If the `models` settings block or the expert's `max_budget_usd` is malformed.
     SessionTimeoutConfigError: If the expert's `timeout_sec` is not a positive integer.
     ValueError: If the expert's configured git author email lies outside the bot email domain, or if `source`,
@@ -830,7 +864,9 @@ def dispatch_job(repo: Path,
       `command` mark or an invalid computed path, or if an inline value is neither a string nor an object with a
       string `text` and an optional boolean `embed`, or if `payload` carries `_inputs`, or if `dedup_key` is neither
       a string nor a non-empty list of strings, or if `protocols` is not a list or holds an entry that is neither a
-      reference string nor an object with a string `ref` and a boolean `embed`.
+      reference string nor an object with a string `ref` and a boolean `embed`, or if `parallel` is neither None
+      nor an object holding only `paths` and `keys` lists of non-empty strings, or one of its paths is absolute or
+      leaves the repository root.
     json.JSONDecodeError: If the repository's tracked or local settings file is not valid JSON.
     OSError: If `dedup_key` is set and the expert's queue folder exists but cannot be listed, or a job in it
       cannot be looked at or read for any reason other than its absence.
@@ -850,7 +886,8 @@ def dispatch_job(repo: Path,
   # The request's `_inputs` list MUST always be written, empty for a job that declares nothing. It holds one protocol
   # link per protocol of the job, then one source link per `source` entry followed by one per `source_inline` entry
   # marked `embed`, then one context link per `context` entry followed by one per `context_inline` entry marked
-  # `embed`, each group in the order given, so the pump finds every input of the job in this one list.
+  # `embed`, then the link of the guidelines' table of contents when there is one, each group in the order given, so
+  # the pump finds every input of the job in this one list.
 
   # Contract:
   # An inline entry of `source_inline` or `context_inline` MUST always be written into the job directory. It is
@@ -936,6 +973,57 @@ def dispatch_job(repo: Path,
   _validate_dedup_key(dedup_key)
 
   # Domain(runtime.jobs):
+  # # A job may declare that it can run beside another one
+  # A queued job may carry a declaration that it is allowed to run beside another job. The declaration names what
+  # the job is going to change: files, as paths and masks counted from the repository root, and free names for
+  # anything else, such as a mailbox. A free name has no meaning of its own and is only compared with other names.
+  #
+  # The dispatcher makes the declaration, and the expert's settings never do, because only the dispatcher knows what
+  # this one job does: one expert both answers a chat and does long work.
+  #
+  # Two declaring jobs conflict when some file of the repository is covered by the paths of both, or when they share
+  # a free name, equal to the letter. An empty declaration says that the job changes nothing. A job without any
+  # declaration is an ordinary one.
+  #
+  # The declaration does not affect launching yet. A declaring job waits its turn by the ordinary queue order and
+  # priority, jobs run one at a time, and no conflict is looked for.
+
+  # Contract:
+  # `config.json` of a queued job MUST carry `parallel` exactly as the dispatch passed it, an empty object included,
+  # and a job dispatched without one carries no such key.
+
+  # Contract:
+  # The recorded `parallel` object MUST stay unchanged until the job ends, retries included, whatever else of the
+  # job's `config.json` is composed anew.
+
+  # Contract:
+  # A `parallel` other than None MUST be refused with `ValueError` before any job bundle is written and before a
+  # held dedup key answers, when it is not an object, carries a key other than `paths` and `keys`, holds a value
+  # that is not a list of non-empty strings, or names a path that is absolute or leaves the repository root.
+
+  # Contract:
+  # A `parallel` object is the dispatcher's leave to start the job at once, waiting neither for the running job nor
+  # for the queue; a job without one is an ordinary job. Its `paths` name the files the job will change, as paths
+  # and masks from the repository root written with `/`, and its `keys` name whatever else it changes, with no
+  # meaning beyond comparison. An empty object, or empty lists, declare that the job changes nothing.
+
+  # Contract:
+  # Two marked jobs conflict when their `paths` intersect or when they share a key, and two keys are the same only
+  # when their texts are equal, letter case included. Two `paths` intersect when some path of the repository is
+  # covered by an element of each. An element without a wildcard covers that file, or that directory with
+  # everything under it. In a mask `*` stands for any run of characters inside one path segment, `?` for one
+  # character, and a `**` segment for any number of segments, zero included; every other character is literal.
+  # `.` and `..` segments are resolved before the comparison, and the element `.` is the whole repository.
+
+  # Contract:
+  # The mark does not affect the launch yet: a marked job is served in the ordinary queue order, by the ordinary
+  # priority, one job at a time, and no conflict is looked for.
+
+  # what the job declares it changes is checked here too, while nothing is on disk and before a held key answers
+  if parallel is not None:
+    job_parallel.validate_mark(parallel)
+
+  # Domain(runtime.jobs):
   # # A dedup key may name a set of items
   # A job that works on several items at once holds the key of each of them, so a dispatch for any one of those
   # items finds the work already queued. A dispatch naming several items joins the queued work only when every one
@@ -979,9 +1067,9 @@ def dispatch_job(repo: Path,
   expert_entry = resolve_expert_entry(repo, expert)
 
   # Contract:
-  # The expert's configured `provider` entry, and the explicit `model` of an expert bound to a
-  # provider, MUST be resolved and validated before any job bundle filesystem mutation — a
-  # misconfigured provider, or a provider-bound expert whose explicit `model` is not a tier alias,
+  # The `provider` and the explicit `model` the job runs on, the dispatching routine's going before the
+  # expert's own, MUST be resolved and validated before any job bundle filesystem mutation — a
+  # misconfigured provider, or an explicit `model` that is not a tier alias on a provider,
   # raises `ProviderConfigError` here, and a malformed `models` settings block or a malformed expert
   # `max_budget_usd` raises `ModelLimitsConfigError` here, and an expert `timeout_sec` that is not a
   # positive integer raises `SessionTimeoutConfigError` here, each with no bundle directory created and
@@ -992,8 +1080,11 @@ def dispatch_job(repo: Path,
   # reads as `DEFAULT_TIMEOUT_SEC`, so only the expert's own `timeout_sec` can fail the dispatch with
   # `SessionTimeoutConfigError`.
 
+  # a dispatcher the daemon runs as a routine's command learns the routine from its environment
+  dispatched_by = dispatched_by or os.environ.get(EnvVar.DISPATCHING_ROUTINE) or None
+
   # everything the settings say about the expert is read and validated NOW, before any bundle exists
-  cfg_blob = compose_expert_config(repo, expert, expert_entry)
+  cfg_blob = compose_expert_config(repo, expert, expert_entry, dispatched_by = dispatched_by)
 
   # the bundle slot: a caller-supplied id keeps dispatches addressable, otherwise mint one
   job_id = job_id or uuid.uuid4().hex[:12]
@@ -1055,9 +1146,18 @@ def dispatch_job(repo: Path,
   if allow_no_commit:
     cfg_blob[JobConfigKey.ALLOW_NO_COMMIT] = True
 
+  # the leave to run beside another job is recorded as given; an empty object is a leave too, for a job that
+  # changes nothing
+  if parallel is not None:
+    cfg_blob[JobConfigKey.PARALLEL] = parallel
+
   # a job of a scheduled routine names it, so the routine's next success settles this job's failure
   if routine:
     cfg_blob[JobConfigKey.ROUTINE] = routine
+
+  # a job any routine queued names it, so the pump finds the provider and the model the routine sets
+  if dispatched_by:
+    cfg_blob[JobConfigKey.DISPATCHED_BY] = dispatched_by
 
   # the protocols of a job are named nowhere in the settings, so the cleanup of an expert's memory learns here which
   # plugins the expert works by; a reflect job also carries their versions, against which its success is recorded
@@ -1097,6 +1197,37 @@ def dispatch_job(repo: Path,
     *context_inline_links,
   ]
 
+  # Decision: the guidelines are cut here, at dispatch, not at claim — a file that cannot be cut has to be told in
+  # the answer the dispatcher reports its other guideline problems from, and at claim that answer is long gone.
+
+  # Contract:
+  # A guideline file that cannot be read as UTF-8 text, or pieces that cannot be written, MUST NEVER fail the
+  # dispatch: the job is queued, and the answer names every file left whole in its `warnings`.
+
+  # Contract:
+  # Of a `guidelines` list of strings, the queued request MUST keep only the files that stay whole, and no such key
+  # when there are none, so the expert never reads a guideline both whole and in pieces.
+
+  # Contract:
+  # The link of the guidelines' table of contents MUST always be marked `embed`: the pieces are found only through
+  # that table, so its text is part of the expert's first message.
+
+  # the guidelines the caller names are cut into pieces; what stays whole keeps its path in the request
+  warnings: list[str] = []
+  guidelines = payload.get(JobRequestKey.GUIDELINES)
+  if isinstance(guidelines, list) and all(isinstance(entry, str) for entry in guidelines):
+    uncut, warnings = guideline_pieces.cut_guidelines(Path(repo), bundle_dir, guidelines)
+    del out_payload[JobRequestKey.GUIDELINES]
+    if uncut:
+      out_payload[JobRequestKey.GUIDELINES] = uncut
+
+    # the table of contents is a link of its own, always given as text
+    if (bundle_dir / guideline_pieces.INDEX_PATH).is_file():
+      out_payload[JobRequestKey.INPUTS].append({
+        JobInputKey.KIND: JobInputKind.GUIDELINES, JobInputKey.PATH: guideline_pieces.INDEX_PATH,
+        JobInputKey.EMBED: True, JobInputKey.INLINE: True,
+      })
+
   # the payload is complete only once every reserved key has had its say
   (bundle_dir / JobFile.REQUEST).write_text(json.dumps(out_payload, indent = 2), encoding = "utf-8")
 
@@ -1104,11 +1235,14 @@ def dispatch_job(repo: Path,
   # as "every other file in this bundle is valid and you can spawn now"
   (bundle_dir / JobMarker.READY).touch()
 
-  # the caller gets the handle it needs to poll or consume this job later
-  return { "job_id": job_id, "queue_path": str(bundle_dir) }
+  # the caller gets the handle it needs to poll or consume this job later, and what could not be done for it
+  answer: dict[str, str | list[str]] = { JobCollectKey.JOB_ID: job_id, "queue_path": str(bundle_dir) }
+  if warnings:
+    answer[JobCollectKey.WARNINGS] = warnings
+  return answer
 
 
-def compose_expert_config(repo: Path, expert: str, entry: dict) -> dict:
+def compose_expert_config(repo: Path, expert: str, entry: dict, *, dispatched_by: str | None = None) -> dict:
   """
   Compose what a job's `config.json` records about its expert from the expert's settings.
 
@@ -1119,14 +1253,16 @@ def compose_expert_config(repo: Path, expert: str, entry: dict) -> dict:
     repo: Absolute path to the repository whose settings are read.
     expert: Expert name as registered in `lazy.settings.json[experts]`.
     entry: The expert's settings block, empty for an expert the settings do not list.
+    dispatched_by: Name of the routine that queues the job, whose `provider` and `model` go before the expert's own;
+      None for a job no routine queued.
 
   Returns:
     The configuration, validated. The model is None when nothing pins one. The commit permission is there only for a
     listed expert, so a job queued for an unlisted one takes it from the entry that appears later.
 
   Raises:
-    ProviderConfigError: If the entry's `provider` is missing from the settings, incomplete or invalid, or if a
-      provider-bound expert pins a `model` that is not a tier alias.
+    ProviderConfigError: If the `provider` of the routine or the entry is missing from the settings, incomplete or
+      invalid, or if a provider-bound job pins a `model` that is not a tier alias.
     ModelLimitsConfigError: If the `models` settings block or the expert's `max_budget_usd` is malformed.
     SessionTimeoutConfigError: If the expert's `timeout_sec` is not a positive integer.
     ValueError: If the entry's git author email lies outside the bot email domain, or its `commit_after_run` is
@@ -1163,7 +1299,8 @@ def compose_expert_config(repo: Path, expert: str, entry: dict) -> dict:
 
   # a misconfigured endpoint is refused here, before the caller writes anything
   # (a provider-bound expert's own model is validated as a tier alias inside the same call)
-  provider = resolve_expert_provider(repo, entry)
+  bound = bind_routine(load_section(Path(repo) / SettingsFile.REL, SettingsKey.ROUTINES), entry, dispatched_by)
+  provider = resolve_expert_provider(repo, bound)
 
   # so are the `models` block and the expert's own spend limit
   validate_model_limits(repo, expert = expert)
@@ -1185,7 +1322,7 @@ def compose_expert_config(repo: Path, expert: str, entry: dict) -> dict:
     JobConfigKey.ASPECTS:          list(entry.get(JobConfigKey.ASPECTS) or []),
     JobConfigKey.ARGUMENTS:         dict(entry.get(JobConfigKey.ARGUMENTS) or {}),
     JobConfigKey.GIT_AUTHOR:        entry.get(JobConfigKey.GIT_AUTHOR, {}),
-    JobConfigKey.MODEL:             entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, agent_ref),
+    JobConfigKey.MODEL:             bound.get(JobConfigKey.MODEL) or resolve_agent_model(repo, agent_ref),
     JobConfigKey.PROVIDER:          provider,
     # Per-expert MCP allow-list: path(s) to explicit --mcp-config files. Owner
     # reads its own settings (dev.plugin-boundaries § 3); the spawn always runs

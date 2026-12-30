@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: Answers to common questions about kind/format selection, scheme palettes, draw vs fix, ASCII vs mermaid, density bounds, split behaviour, direct agent invocation, and install.
-last_regen: 2026-12-09
+summary: "Answers to common questions about kind/format selection, scheme palettes, draw vs fix, ASCII vs mermaid, density bounds, split behaviour, direct agent invocation, and install."
+last_regen: 2026-12-30
 no_diagram: true
 source_skills:
   - lazy-diagram.draw
@@ -9,8 +9,9 @@ source_skills:
   - lazy-diagram.draw-mermaid
   - lazy-diagram.draw-ascii
   - lazy-diagram.install
-source_sha: aaffa6660f55cadc516568f5883196c660edad31
-surface_sha: f1a6c1aad7e33fd6e34696bafa450938929712e0a347e2230017968d8d927dac
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: c6aaf96dfb212422a14ad59797f64b37ab0699829e86288a7e409e79414375d2
+code_sha: b57b017922bfaf422a94b99ecbda4fba8146162094b3ffe72785aa2b68dd8995
 ---
 # Frequently asked questions
 
@@ -42,7 +43,7 @@ A scheme is a named JSON file that ships with the plugin and governs the colour 
 
 The drawer agent returns `split-into-N` when the request would produce a diagram that exceeds the kind's upper-bound density (for example, more than 12 distinct nodes in a flow diagram, or more than 6 participants in a sequence). Both `/lazy-diagram.draw` and `/lazy-diagram.fix` then split the section for you in the same run, without asking anything. The seam list the drawer returns becomes N part headings, inserted one level below your anchor heading, in seam order. The section's existing prose moves into the part it describes, word for word: a bullet that covers two parts is cut at a sentence boundary, and a sentence that covers two parts stays in the first. Nothing is reworded beyond spelling out a subject where a cut bullet needs it, nothing is dropped, and nothing is added. The old fence under the anchor, if there was one, is removed, and each part gets its own diagram.
 
-The report ends with one line per part (the part heading and its outcome), and the run log names every part heading. Text under subheadings your section already held is not touched.
+Both skills report one line per part (the part heading and its outcome). `/lazy-diagram.draw` also writes a run log that names every part heading. Text under subheadings your section already held is not touched.
 
 The same happens from `/lazy-diagram.fix` when the host-section prose has grown to span several logical diagrams since the fence was first created: fix replaces the single old fence with one fence per part.
 
@@ -76,7 +77,7 @@ Not every kind is available in both formats. Mermaid supports a wide set of kind
 
 The cause differs by format, because fix reads the fence's own body to guess `(kind, format)` and some shapes are genuinely ambiguous.
 
-For a **mermaid** fence, several syntax markers are ambiguous. A `flowchart` body could represent a `flow`, `nav`, `tree`, `decision-tree`, `controls-scheme`, or `screen-scheme` diagram — the syntax is the same; only the intent differs.
+For a **mermaid** fence, the `flowchart` marker is ambiguous. A `flowchart` body could represent a `flow`, `architecture`, `nav`, `tree`, or `decision-tree` diagram — the syntax is the same; only the intent differs. `controls-scheme` and `screen-scheme` diagrams are not among them: both are drawn as `block-beta`, which fix reads as `layout`, so pin `kind=` when you redraw one of those.
 
 For an **ASCII** (`` ```text ``) fence, fix tests six shape rules in a fixed order — the most specific shape first, since a decision tree is a flow with extra structure and a controls scheme is a layout with extra structure: `fs-tree` (tree characters plus a trailing `/` or a ` ← <note>` annotation), `tree` (tree characters, no trailing `/`, no annotation), `controls-scheme` (boxes with no connectors, one outer wrapper holding sub-boxes of chrome samples like `[ Primary button ]`), `layout` (boxes with no connectors that tile one surface), `decision-tree` (connectors where every multi-branch box is a diamond-style question with labelled answers), and `flow` (the general case — connectors present and at least one plain rectangle with more than one outgoing connector). A body that matches none of the six rules, or that mixes features of two families (tree characters alongside box connectors, or chrome samples alongside labelled connectors), fails the same way rather than guessing.
 
@@ -98,7 +99,7 @@ Mermaid reads the character right after a node's opening bracket as a shape modi
 
 ## Why did the mermaid drawer return "failed:wrong-kind:<...>" for a layout, screen-scheme, or controls-scheme diagram?
 
-These three kinds render as mermaid's `block-beta` syntax, which expresses relationships through grid position rather than arrows. The drawer enforces three structural bounds on them. First, no edges (`-->`, `---`, `-.->`, `==>`) may appear anywhere in the fence — an edge in one of these kinds means the request actually needed a relationship diagram, and the drawer returns `failed:wrong-kind:<flow|architecture>` so the dispatcher can re-pick a kind that supports edges. Second, every declared ID — including a `block:<id>` container — must carry a `class <id> <role>` line; an unstyled ID renders on the host's default plate while its styled neighbours carry plate-coloured label text, so it comes out unreadable. Third, `kind=layout` specifically forbids a composite container — a `block:<id>` that opens its own `columns` and encloses child regions before `end` (a `block:<id>:<cells>` used only to span a leaf region is still fine); nested regions belong to `screen-scheme`, so the drawer returns `failed:wrong-kind:screen-scheme` instead. Rephrase the request to drop the relationship language for a flat `layout`, or switch to the kind the failure names.
+These three kinds render as mermaid's `block-beta` syntax, which expresses relationships through grid position rather than arrows. The drawer enforces three structural bounds on them. First, no edges (`-->`, `---`, `-.->`, `==>`) may appear anywhere in the fence — an edge in one of these kinds means the request actually needed a relationship diagram, and the drawer returns `failed:wrong-kind:<flow|architecture>`, naming the kind the request needs. The dispatcher passes the failure on to you and picks no other kind; run the skill again with that `kind=` to draw it. Second, every declared ID — including a `block:<id>` container — must carry a `class <id> <role>` line; an unstyled ID renders on the host's default plate while its styled neighbours carry plate-coloured label text, so it comes out unreadable. Third, `kind=layout` specifically forbids a composite container — a `block:<id>` that opens its own `columns` and encloses child regions before `end` (a `block:<id>:<cells>` used only to span a leaf region is still fine); nested regions belong to `screen-scheme`, so the drawer returns `failed:wrong-kind:screen-scheme` instead. Rephrase the request to drop the relationship language for a flat `layout`, or switch to the kind the failure names.
 
 ---
 

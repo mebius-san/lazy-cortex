@@ -44,6 +44,7 @@
     "lazycortex-js:lazy-js.contract-writer": "sonnet",
     "lazycortex-js:lazy-js.test-writer": "sonnet",
     "lazycortex-obsidian:lazy-obsidian.gen-tag-pages": "sonnet",
+    "lazycortex-pilot:lazy-pilot.router": "sonnet",
     "lazycortex-python:lazy-python.bug-hunter": "opus",
     "lazycortex-python:lazy-python.code-reviewer": "opus",
     "lazycortex-python:lazy-python.docstring-writer": "sonnet",

@@ -24,6 +24,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -184,7 +187,8 @@ def round_moment(asset_dir: Path, values: dict) -> str | None:
     The recorded round moment; without one, the approval moment of the change's `design.md`; None when neither
     exists.
   """
-  return str(values.get(SpecCascadeKey.ROUND_AT, "")).strip() or _approved_at(asset_dir / SiblingDoc.DESIGN)
+  recorded = str(values.get(SpecCascadeKey.ROUND_AT, "")).strip()
+  return recorded or _approved_at(doc_paths.locate(asset_dir, SiblingDoc.DESIGN))
 
 
 def stale_targets(asset_dir: Path, tokens: Iterable[str], *, since: str | None) -> list[str]:
@@ -218,7 +222,7 @@ def stale_targets(asset_dir: Path, tokens: Iterable[str], *, since: str | None) 
     target = resolve_product.resolve_asset_token(asset_dir, token)
 
     # guard: a token naming no asset, or an asset without a design, holds no edition
-    if target is None or not (design := target / SiblingDoc.DESIGN).is_file():
+    if target is None or not (design := doc_paths.locate(target, SiblingDoc.DESIGN)).is_file():
       continue
     approved = _approved_at(design)
     if approved is None or approved <= since:
@@ -262,7 +266,7 @@ def open_round(note: Path) -> RoundOutcome:
   asset_dir = note.parent
   text = spec_paths.read_text(note)
   values, fm_end = flip_gate.parse_frontmatter(text)
-  design = asset_dir / SiblingDoc.DESIGN
+  design = doc_paths.locate(asset_dir, SiblingDoc.DESIGN)
 
   # guard: only an approved change design opens a round
   approved = _approved_at(design)

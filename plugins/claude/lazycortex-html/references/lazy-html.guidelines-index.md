@@ -23,7 +23,7 @@ This document is the entry point for the markup standards shipped by `lazycortex
 
 ## Project overlays
 
-A project refines the canon in `docs/guidelines/html/markup_guidelines.md` and `docs/guidelines/html/css_guidelines.md`. An overlay is read after the canon file it refines and overrides it on conflict. An overlay never switches a check off: that is configuration, and it needs the operator's approval (see `lazy-html.checking-guidelines.md`).
+A project refines the canon in `docs/guidelines/html/markup_guidelines.md` and `docs/guidelines/html/css_guidelines.md`. An overlay is read after the canon file it refines and overrides it on conflict. An overlay never switches a check off: that is configuration, and it needs the operator's approval (see `lazy-html.checking-guidelines.md`). An overlay section may open with `<!-- when: … -->`, which names the case the section is needed in, and with `<!-- overrides: … -->`, which names the canon heading it changes when its own heading differs. Both markers are defined in `lazycortex-core:lazy-core.guidelines-contract`.
 
 ## Boundaries
 

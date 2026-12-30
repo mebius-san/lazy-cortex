@@ -21,7 +21,7 @@ This skill has 3 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 ## Phase 1 — Resolve anchor and query
 
-Parse the invocation: a free-form question or token, plus an optional anchor — a product key (a registered key of the `products` section), a vault-relative path already inside the content-root (e.g. `specs/specs/spec-lookup`), or a bare `<slug>` or `<folder>/<slug>` token — the asset's path relative to the product root — understood relative to a product key given alongside it.
+Parse the invocation: a free-form question or token, plus an optional anchor — a product key (a registered key of the `products` section), a vault-relative path already inside the content-root (e.g. `specs/specs/spec-lookup`), or a bare `<slug>` or `<folder>/<slug>` token — the asset's path relative to the product root — understood relative to a product key given alongside it. Such a token leaves out the `released/` and `cancelled/` folders of finished bugs and changes: when nothing lies at `bugs/<slug>`, look at `bugs/released/<slug>` and `bugs/cancelled/<slug>`, the same in any group folder.
 
 1. Resolve the anchor through the plugin CLI — `by-key` for a product key, `by-path` for a vault-relative path:
 
@@ -62,9 +62,9 @@ Three independent directions, each bounded by the anchor Phase 1 resolved — ne
 
 ### Across — siblings and backlinks
 
-- Sibling assets: `Glob` the anchor's own parent folder — the folder the anchor asset sits in, which is the product root itself when the asset sits loose there — for sibling `<slug>/` directories. For a product-only anchor, `Glob` the product root and every folder under it at any depth instead, keeping the directories whose folder-note carries `spec_role: status`. `Grep` each sibling's authored docs and status note for the query token, keeping only the ones that actually match.
+- Sibling assets: `Glob` the anchor's own parent folder — the folder the anchor asset sits in, which is the product root itself when the asset sits loose there — for sibling `<slug>/` directories, the finished bugs and changes in its `released/` and `cancelled/` subfolders included; for an anchor that lies in one of these two, start from the folder that holds them. For a product-only anchor, `Glob` the product root and every folder under it at any depth instead, keeping the directories whose folder-note carries `spec_role: status`. `Grep` each sibling's authored docs and status note for the query token, keeping only the ones that actually match.
 - Backlinks: `Grep` the query token — and, when the anchor is a path, the anchor's own vault-relative path as a literal wikilink target — across `<vault_root>/**/*.md`, excluding the anchor's own files. Keep one line of context per hit.
-- `spec_targets`: when the anchor is an asset whose status folder-note carries `spec_targets` (a change asset), `Read` each named target's `# Summary`.
+- `spec_targets`: when the anchor is an asset whose status folder-note carries `spec_targets` (a change asset), `Read` each named target's `# Summary`, a finished one from the `released/` or `cancelled/` folder it lies in.
 
 Outcome: `walked: up=<n> down=<n> across=<n>`.
 

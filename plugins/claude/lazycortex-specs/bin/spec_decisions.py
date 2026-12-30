@@ -39,6 +39,12 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -341,7 +347,7 @@ def resolve_context(target_path: Path) -> _Context:
     ValueError: When the target's parent directory is neither the content-root nor covered by
       any registered product's `spec_path`.
   """
-  target_dir = target_path.resolve().parent
+  target_dir = doc_paths.home(target_path.resolve())
   settings_root = spec_paths.find_settings_root(target_dir)
   content_root = spec_paths.spec_content_root(settings_root).resolve()
 
@@ -373,15 +379,17 @@ def resolve_context(target_path: Path) -> _Context:
   asset_dir = _nearest_asset_dir(target_dir, product_root)
   if asset_dir is not None:
     # the category is the folder the asset sits in; an asset straight at the product root has none
-    category_folder = asset_dir.parent.name if asset_dir.parent != product_root else None
+    group_dir = asset_shelves.group_folder(asset_dir)
+    category_folder = group_dir.name if group_dir != product_root else None
   else:
     # no status note yet between the target and the product root — read the whole remainder as
     # the not-yet-scaffolded asset's own placement at whatever depth it sits: the last segment
     # is the slug, the one before it the enclosing group folder, and a lone segment is a slug
     # sitting straight at the product root with no folder above it
     parts = remainder.split("/")
-    category_folder = parts[-2] if len(parts) > 1 else None
     asset_dir = product_root / remainder
+    group_dir = asset_shelves.group_folder(asset_dir)
+    category_folder = group_dir.name if len(parts) > 1 and group_dir != product_root else None
   category = _CATEGORY_FOLDER_TO_KEY.get(category_folder, category_folder) if category_folder else None
 
   # an asset straight at the product root sits in no group folder, so the folder names no
@@ -1410,7 +1418,7 @@ def promote(doc_path: Path, *, today: str | None = None) -> dict:
     return {_K.STATUS: _Result.NOOP, _K.TOUCHED_PATHS: [], _K.RECORDS: []}
 
   # the doc's own title line becomes every new record's Origin display text
-  decisions_path = doc_path.parent / DECISIONS_BASENAME
+  decisions_path = doc_paths.locate(doc_paths.home(doc_path), DECISIONS_BASENAME)
   settings_root = spec_paths.find_settings_root(ctx.content_root)
   origin_link = (f"[[{spec_paths.build_wikilink_target(doc_path, settings_root)}"
                  f"|{_doc_title_line(body) or doc_path.stem}]]")

@@ -1,17 +1,18 @@
 ---
 chapter_type: block
-summary: Insert new diagrams and re-conform existing ones — dispatcher picks kind/format, writer agents render against shipped templates and schemes.
-last_regen: 2026-12-09
+summary: "Insert new diagrams and re-conform existing ones — dispatcher picks kind/format, writer agents render against shipped templates."
+last_regen: 2026-12-30
 diagram_spec:
   anchor: "How draw and fix route a request"
-  request: "Flow showing the dispatch path: user invokes draw or fix → dispatcher validates inputs and resolves kind/format → format-compatibility check → writer agent selected (mermaid or ASCII) → byte-compare → fence written or skipped. Include skipped-below-threshold as an exit branch. When the writer answers split-into-N, the dispatcher splits the anchor section into part headings, moves the prose into them, and draws one diagram per part automatically (a part that still exceeds the bound ends as failed:split-not-converged); show that as a loop back through the writer, not as a dead-end exit."
+  request: "Flow showing the dispatch path: user invokes draw or fix → dispatcher validates inputs and resolves kind/format → format-compatibility check (draw only; fix goes straight to the writer) → writer agent selected (mermaid or ASCII) → byte-compare → fence written or skipped. Include skipped-below-threshold as an exit branch. When the writer answers split-into-N, the dispatcher splits the anchor section into part headings, moves the prose into them, and draws one diagram per part automatically (a part that still exceeds the bound ends as failed:split-not-converged); show that as a loop back through the writer, not as a dead-end exit."
 source_skills:
   - lazy-diagram.draw
   - lazy-diagram.fix
   - lazy-diagram.draw-mermaid
   - lazy-diagram.draw-ascii
-source_sha: aaffa6660f55cadc516568f5883196c660edad31
-surface_sha: 672ddb485455882156e9c750ba0ac7642ec7fe4fb8d8623dbfb775238bd49be0
+source_sha: 35226961c24d0a56c88fa622497f9d959ef9c248
+surface_sha: 4e932eef6d892b541764ae44a783220ae7d6389d9cf71dcd6f96b06286e4e38c
+code_sha: b57b017922bfaf422a94b99ecbda4fba8146162094b3ffe72785aa2b68dd8995
 ---
 # Insert and refresh diagrams in your documentation
 
@@ -37,7 +38,7 @@ You can pin `kind=`, `format=`, or `scheme=` to override any part of the resolut
 
 ### `/lazy-diagram.fix` — in-place re-conformer
 
-`/lazy-diagram.fix` targets a heading, of any level, that already has a fence. For a Mermaid fence it infers kind and format from the syntax marker — `flowchart` maps to `flow`, `sequenceDiagram` to `sequence`, `architecture-beta` to `architecture`, and so on — so you do not need to know what kind the fence was drawn as. A `text` (ASCII) fence carries no such marker, so fix reads the body's shape instead, testing six ordered rules from most specific to most general: tree characters with a trailing `/` or a ` ← <note>` annotation mean `fs-tree`; tree characters without either mean `tree` (a taxonomy); boxes with no connectors and a chrome-sample inventory (`[ Primary button ]`, `( Spinner ... )`) mean `controls-scheme`; boxes with no connectors that tile one surface mean `layout`; connectors where every multi-exit box is a labelled `<Question?>` diamond mean `decision-tree`; anything else with connectors is `flow`. It then reads the surrounding prose in the host section as the request and re-dispatches the same writer agent pipeline used by `/lazy-diagram.draw`.
+`/lazy-diagram.fix` targets a heading, of any level, that already has a fence. For a Mermaid fence it infers kind and format from the syntax marker — `flowchart` maps to `flow`, `sequenceDiagram` to `sequence`, `architecture-beta` to `architecture`, and so on. One marker is not enough to go by: fix reads every `block-beta` fence as `layout`, so pin `kind=screen-scheme` or `kind=controls-scheme` when you run it on a fence of either of those kinds. A `text` (ASCII) fence carries no such marker, so fix reads the body's shape instead, testing six ordered rules from most specific to most general: tree characters with a trailing `/` or a ` ← <note>` annotation mean `fs-tree`; tree characters without either mean `tree` (a taxonomy); boxes with no connectors and a chrome-sample inventory (`[ Primary button ]`, `( Spinner ... )`) mean `controls-scheme`; boxes with no connectors that tile one surface mean `layout`; connectors where every multi-exit box is a labelled `<Question?>` diamond mean `decision-tree`; anything else with connectors is `flow`. It then reads the surrounding prose in the host section as the request and re-dispatches the same writer agent pipeline used by `/lazy-diagram.draw`.
 
 Use fix when a diagram has drifted: the palette changed when a new scheme shipped, the init directive format evolved, or the terminology in the host prose was renamed after the fence was first drawn. Fix brings the fence back to the current contract in place. If fix cannot disambiguate kind — a plain `flowchart` marker that could be several Mermaid kinds, or an ASCII body that matches none of the six shape rules or mixes features from two of them — it surfaces the candidate list and asks you to pin `kind=` for that call rather than guess and redraw the wrong shape.
 
@@ -53,6 +54,8 @@ The Mermaid agent covers flow, sequence, state, ERD, class, architecture, layout
 
 Every node label the Mermaid agent emits in a `flowchart` or `graph` diagram is quoted — `id["text"]` — even when the label looks plain. This closes a real rendering bug: Mermaid reads the character right after the opening bracket as a shape modifier, so a label starting with a slash (natural when a node is named after a slash-command, e.g. `/lazy-wiki.install`) used to produce `[/lazy-wiki.install …]`, an unterminated parallelogram that never renders. Quoting also means a label can carry parentheses, brackets, `#`, and `-` without you escaping anything. Practically: you can name a flow/architecture node after any slash-command and trust it to render.
 
+The Mermaid agent also refuses a mismatched kind. A `layout`, `screen-scheme`, or `controls-scheme` diagram carries no arrows, and a `layout` diagram carries no nested regions. When your request needs either, the outcome is `failed:wrong-kind:<kind>`, naming the kind it needs. Neither skill switches kinds for you, so run it again with that `kind=`.
+
 Both agents enforce density bounds. A request that maps to more nodes, participants, or states than the kind's upper bound makes the writer answer `split-into-N` with a seam list. You are not asked anything and you make no extra calls: the skill that dispatched the writer (`/lazy-diagram.draw` or `/lazy-diagram.fix`) splits the section in the same run.
 
 - **Part headings.** One heading per seam, each titled for what that seam covers, is inserted one level below your anchor heading, directly under it and in seam order. The anchor heading itself stays.
@@ -67,11 +70,11 @@ The overall outcome is `split-into-N`, and the report lists one line per part wi
 
 The dispatcher is the only entry point; the writer agents have no user channel and write no files themselves. Their return value is text — the fence body — which the dispatcher inspects, compares, and writes. This separation means the rendering logic (templates, scheme binding, density checks) can evolve inside the agents without touching the I/O or idempotence logic in the skills.
 
-Kind and format detection from prose context means you can describe what you want in plain language — "show how the three services talk to each other when a request comes in" — and get an appropriate diagram without declaring a kind. The `scheme` parameter lets you switch from the default palette to any named scheme in `${CLAUDE_PLUGIN_ROOT}/templates/diagram.mermaid/styles-*.json`; non-default palettes are useful when a plugin ships a branded colour set or when a document targets a dark-mode host. ASCII format is chosen automatically for kinds where character-art is structurally clearer (directory trees, terminal layout sketches), and explicitly when the request names terminal or plain-text output.
+Kind and format detection from prose context means you can describe what you want in plain language — "show how the three services talk to each other when a request comes in" — and get an appropriate diagram without declaring a kind. The `scheme` parameter lets you switch from the default palette to any named scheme in `${CLAUDE_PLUGIN_ROOT}/templates/diagram.mermaid/styles-*.json`; non-default palettes are useful when a plugin ships a branded colour set or when a document targets a dark-mode host. ASCII format is chosen automatically for directory trees, and on demand when the request names terminal or plain-text output.
 
 If you are authoring your own skill and want it to draw a diagram at a fixed point in its own process, `/lazy-diagram.draw` is meant to be called from inside that skill rather than only from a chat prompt. The calling skill declares the invocation as its own numbered substep (never a trailing mention), carries one step-ledger entry per declared invocation whose outcome word is this skill's return value (`created` / `replaced` / `unchanged` / `skipped-below-threshold` / `failed:<reason>` / `split-into-N`), and includes a `## Verify` section diffing its declared seams against what actually got logged. When a draw splits a section, the run log names every part heading, so the caller's Verify step finds a logged seam for each part. A section with a declared draw seam must not also carry an ASCII sketch or any other hand-authored visual placeholder — the seam invocation is the artifact.
 
-The shipped template and scheme files are the contract: every fence drawn by this block is traceable back to a template (structure reference) and a scheme (colour source). No hex is invented by the agent; no style is hand-composed. When the contract changes — a new scheme ships, an init directive format updates — running `/lazy-diagram.fix` across affected files brings them current without you editing any fence by hand.
+The shipped template and scheme files are the contract: every fence drawn by this block is traceable back to a template (structure reference), and every Mermaid fence also to a scheme (colour source). ASCII fences have no scheme and no colours. No hex is invented by the agent; no style is hand-composed. When the contract changes — a new scheme ships, an init directive format updates — running `/lazy-diagram.fix` across affected files brings them current without you editing any fence by hand.
 
 ## What you need
 
@@ -85,29 +88,28 @@ The shipped template and scheme files are the contract: every fence drawn by thi
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart LR
-  userInvokesDrawOrFix["User invokes draw or fix"]
-  validateResolve["Dispatcher validates inputs and resolves kind and format"]
-  formatCompatible{"Format compatible with kind?"}
-  formatRefused["Fail: format incompatible with kind"]
-  runWriter["Select writer agent (mermaid or ASCII) and run it"]
-  writerOutcome{"Writer outcome?"}
-  splitParts["Split anchor section into part headings and move prose into them"]
-  byteCompare{"Diagram bytes equal existing fence?"}
+  userInvokesCommand["User invokes draw or fix"]
+  resolveKindFormat["Dispatcher validates inputs and resolves kind/format"]
+  checkCompatibility["Format-compatibility check"]
+  selectWriter["Writer agent selected (mermaid or ASCII)"]
+  writerAnswer{"Writer answer?"}
+  splitSection["Split anchor section into part headings and move prose"]
+  byteCompare{"Byte-compare"}
   fenceWritten["Fence written"]
-  fenceSkipped["Fence skipped, unchanged"]
-  skippedBelow["Skipped-below-threshold, prose only"]
-  splitNotConverged["Fail: split-not-converged"]
+  fenceSkipped["Fence skipped"]
+  belowThreshold["skipped-below-threshold"]
+  splitNotConverged["failed:split-not-converged"]
 
-  userInvokesDrawOrFix -->|submit request| validateResolve
-  validateResolve -->|inputs resolved| formatCompatible
-  formatCompatible -->|incompatible| formatRefused
-  formatCompatible -->|compatible| runWriter
-  runWriter -->|return answer| writerOutcome
-  writerOutcome -->|diagram body| byteCompare
-  writerOutcome -->|skipped-below-threshold| skippedBelow
-  writerOutcome -->|split-into-N| splitParts
-  writerOutcome -->|part still over bound| splitNotConverged
-  splitParts -->|draw one diagram per part| runWriter
+  userInvokesCommand -->|dispatch| resolveKindFormat
+  resolveKindFormat -->|draw| checkCompatibility
+  resolveKindFormat -->|fix| selectWriter
+  checkCompatibility -->|pass| selectWriter
+  selectWriter -->|request diagram| writerAnswer
+  writerAnswer -->|diagram body| byteCompare
+  writerAnswer -->|skipped-below-threshold| belowThreshold
+  writerAnswer -->|split-into-N| splitSection
+  splitSection -->|draw one diagram per part| selectWriter
+  writerAnswer -->|part still exceeds bound| splitNotConverged
   byteCompare -->|differs| fenceWritten
   byteCompare -->|identical| fenceSkipped
 
@@ -116,10 +118,10 @@ flowchart LR
   classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
   classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
-  class userInvokesDrawOrFix entry
-  class formatCompatible,writerOutcome,byteCompare guard
-  class validateResolve,runWriter,splitParts action
-  class fenceWritten,fenceSkipped,skippedBelow success
-  class formatRefused,splitNotConverged error
+  class userInvokesCommand entry
+  class writerAnswer,byteCompare guard
+  class resolveKindFormat,checkCompatibility,selectWriter,splitSection action
+  class fenceWritten,fenceSkipped,belowThreshold success
+  class splitNotConverged error
 ```
 <!-- /lazy-diagram.draw lands the fence here; do not author a code block manually. -->

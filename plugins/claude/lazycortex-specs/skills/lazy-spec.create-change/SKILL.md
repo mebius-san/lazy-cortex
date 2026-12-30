@@ -7,7 +7,7 @@ execution-discipline-waiver: "Thin wrapper — pins the asset type to `change` a
 
 Thin built-in wrapper that pins the asset type to `change` and delegates to `lazy-spec.create-asset`. This skill asks no questions and writes no files itself — the universal `lazy-spec.create-asset` skill owns the wizard, scaffold, prose, and diagrams. See `${CLAUDE_PLUGIN_ROOT}/skills/lazy-spec.create-asset/`.
 
-A "change" is the smallest atomic modification unit and sits peer to a feature. In the intake pipeline (`requests/` → `changes/`), a `request` is raw user input that may be classified into either a `feature` or a `change`.
+A "change" is the smallest atomic modification unit and sits peer to a feature. A request of the `lazycortex-pilot` plugin is raw user input that may be classified into either a `feature` or a `change`.
 
 ## Input
 

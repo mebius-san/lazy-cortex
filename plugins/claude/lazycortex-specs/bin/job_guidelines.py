@@ -83,7 +83,7 @@ def main(argv: list[str]) -> int:
   # exit 1 answers `{"paths": null, "warnings": [], "error"}` when the note is no file, lies outside the repository
   # or the settings cannot be read, never a partial list. A command line that does not parse, a missing `--role` or
   # an unknown argument, is a usage error: it exits 2 through argparse with nothing on stdout. The coordinator agent
-  # copies `paths` into a job payload and journals each warning.
+  # copies `paths` into a job payload and reports each warning.
 
   # the note and the role from the command line
   # waiver: argparse CLI signature -- program name shown in --help / usage

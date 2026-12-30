@@ -21,6 +21,9 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -189,7 +192,7 @@ def find_all_bugs(repo: Path, *, slug: str = "") -> list[dict]:
     rel = note.relative_to(content_root).as_posix()
     bugs.append({
         PRODUCT: key,
-        TARGET: here.relative_to(product_root).as_posix(),
+        TARGET: asset_shelves.read_token(product_root, here),
         LINK: f"{_WIKILINK_OPEN}{rel[: -len(_MD_SUFFIX)]}{_WIKILINK_CLOSE}",
         SLUG: here.name,
         SUMMARY: _read_summary(note.read_text(encoding = _ENCODING)),

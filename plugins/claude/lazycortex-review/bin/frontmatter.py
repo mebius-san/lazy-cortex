@@ -307,6 +307,42 @@ def read_list_field(text: str, key: str) -> list[str]:
   ]
 
 
+def read_nested_field(text: str, key: str, field: str) -> str | None:
+  """
+  Read one scalar field of a mapping-valued frontmatter key, written one field per line.
+
+  Args:
+    text: Raw document text, with or without a frontmatter block.
+    key: The top-level frontmatter key.
+    field: The field of its mapping.
+
+  Returns:
+    The field's value without its quotes; `None` when the document, the key or the mapping does not carry it.
+  """
+  # guard: no frontmatter block to read from
+  if (span := find_fences(text)) is None:
+    return None
+  block = text[span[0]:span[1]]
+
+  # guard: the key is absent from the frontmatter
+  if (key_span := _key_block_span(block, key)) is None:
+    return None
+  for line in block[key_span[0]:key_span[1]].splitlines()[1:]:
+    name, colon, value = line.strip().partition(":")
+
+    # guard: another field of the mapping
+    if not colon or name != field:
+      continue
+
+    # a double-quoted value may carry escapes; any other form only sheds its quotes
+    value = value.strip()
+    try:
+      return str(json.loads(value)) if value.startswith('"') else value.strip("'") or None
+    except ValueError:
+      return value.strip('"') or None
+  return None
+
+
 # ---------------------------------------------------------------- set_field
 
 

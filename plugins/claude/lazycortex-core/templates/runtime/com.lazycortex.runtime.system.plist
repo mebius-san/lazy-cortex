@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.lazycortex.runtime.{REPO_ID}</string>
+    <!-- launchd starts the system domain as root; the daemon itself always runs as the operator -->
+    <key>UserName</key><string>{USER}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-c</string>
+        <!-- the log files sit in a folder jobs can write, so the operator's own shell opens them, never launchd -->
+        <string>mkdir -p "$0/.logs/lazy-core/runtime" &amp;&amp; exec /bin/bash "$@" &gt;&gt;"$0/.logs/lazy-core/runtime/launchd.out.log" 2&gt;&gt;"$0/.logs/lazy-core/runtime/launchd.err.log"</string>
+        <string>{REPO_ROOT}</string>
+        <string>{REPO_ROOT}/.claude/bin/lazy.runtime.sh</string>
+        <string>{REPO_ROOT}</string>
+    </array>
+    <key>WorkingDirectory</key><string>{REPO_ROOT}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- no login has happened when the service starts, so what a login would supply is named here -->
+        <key>HOME</key><string>{HOME}</string>
+        <key>USER</key><string>{USER}</string>
+        <key>LOGNAME</key><string>{USER}</string>
+        <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <!-- tells _restart_in_place to clean-exit on own-code change; launchd KeepAlive relaunches -->
+        <key>LAZYCORTEX_SUPERVISED</key><string>1</string>
+        <!-- absolute interpreter recorded by lazy-core.install; the shim execs the runner with it -->
+        <key>LAZYCORTEX_PYTHON</key><string>{PYTHON}</string>
+    </dict>
+    <key>KeepAlive</key><true/>
+    <key>RunAtLoad</key><true/>
+</dict>
+</plist>

@@ -94,7 +94,7 @@ The review phase judges the rules that depend on meaning. It is not part of `chk
 
 1. Run `chk-data review <file> ...` with the files of Step 2. Exit 0 with nothing to dispatch means the scope is empty or was already reviewed unchanged: emit `review-clean` or the outcome the printed findings give.
 2. Exit 2 means a review is pending: the command printed the path of the manifest it wrote, the path the findings are expected at, and the agent to dispatch. Dispatch `lazy-data.code-reviewer` through the `Agent` tool with the manifest path as its input. The agent reads the manifest, judges each file and writes the findings JSON; it never edits the files.
-3. Render the findings: `chk-data review --render <findings.json>`. Each line carries the severity (`FAIL`, `WARN`, `INFO`), the path, the line, the check and the message; the command exits 1 when a `FAIL` is among them.
+3. Render the findings: `chk-data review --render <findings.json>`. Each line carries the path, the line, the severity in lower case (`fail`, `warn`, `info`), the check and the message; the command exits 1 when a `FAIL` is among them.
 4. Every finding the rule of the session or the job calls to fix is carried to Step 6 with its file and line; the others are counted per file for the Report.
 5. The agent cannot be dispatched in this context: ask the operator what to do with the scope; a pending review is never passed over.
 

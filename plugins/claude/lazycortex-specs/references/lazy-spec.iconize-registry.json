@@ -23,16 +23,6 @@
     },
     {
       "when": {
-        "frontmatter.spec_upstream_fetch_status": "failing"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#fca5a5"
-      },
-      "priority": 640
-    },
-    {
-      "when": {
         "frontmatter.spec_conflicted": true
       },
       "resolve": {
@@ -61,36 +51,6 @@
         "iconColor": "#94a3b8"
       },
       "priority": 545
-    },
-    {
-      "when": {
-        "frontmatter.spec_upstream_status": "orphaned"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#fdba74"
-      },
-      "priority": 430
-    },
-    {
-      "when": {
-        "frontmatter.spec_upstream_status": "drifted"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#fdba74"
-      },
-      "priority": 425
-    },
-    {
-      "when": {
-        "frontmatter.spec_upstream_status": "new"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#fdba74"
-      },
-      "priority": 420
     },
     {
       "when": {
@@ -180,16 +140,6 @@
     },
     {
       "when": {
-        "frontmatter.spec_upstream_status": "in-review"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#93c5fd"
-      },
-      "priority": 320
-    },
-    {
-      "when": {
         "frontmatter.spec_stage": "draft"
       },
       "resolve": {
@@ -241,16 +191,6 @@
     },
     {
       "when": {
-        "frontmatter.spec_upstream_status": "invalid"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#94a3b8"
-      },
-      "priority": 240
-    },
-    {
-      "when": {
         "frontmatter.spec_role": "test-report",
         "frontmatter.spec_run_passing": false
       },
@@ -259,59 +199,6 @@
         "iconColor": "#fca5a5"
       },
       "priority": 235
-    },
-    {
-      "when": {
-        "frontmatter.spec_upstream_status": "postponed"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#94a3b8"
-      },
-      "priority": 230
-    },
-    {
-      "when": {
-        "frontmatter.spec_role": "request",
-        "frontmatter.request_status": "draft"
-      },
-      "resolve": {
-        "iconName": "LiMail",
-        "iconColor": "#fde68a"
-      },
-      "priority": 228
-    },
-    {
-      "when": {
-        "frontmatter.spec_role": "request",
-        "frontmatter.request_status": "accepted"
-      },
-      "resolve": {
-        "iconName": "LiMail",
-        "iconColor": "#86efac"
-      },
-      "priority": 226
-    },
-    {
-      "when": {
-        "frontmatter.spec_role": "request",
-        "frontmatter.request_status": "rejected"
-      },
-      "resolve": {
-        "iconName": "LiMail",
-        "iconColor": "#fca5a5"
-      },
-      "priority": 224
-    },
-    {
-      "when": {
-        "frontmatter.spec_upstream_status": "processed"
-      },
-      "resolve": {
-        "iconName": "{{frontmatter.iconize_icon}}",
-        "iconColor": "#86efac"
-      },
-      "priority": 220
     },
     {
       "when": {
@@ -389,6 +276,15 @@
         "callback": "spec-type-icon"
       },
       "priority": 146
+    },
+    {
+      "when": {
+        "frontmatter_has": "spec_owner_doc"
+      },
+      "resolve": {
+        "callback": "spec-type-icon"
+      },
+      "priority": 145
     }
   ]
 }

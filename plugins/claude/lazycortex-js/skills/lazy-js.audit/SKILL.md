@@ -6,7 +6,7 @@ user-invocable: true
 ---
 # Audit lazycortex-js
 
-Read-only health check that walks the 19 invariants the JavaScript surface promises to hold: what the plugin ships, and everything `/lazy-js.install` puts in place. The checks are numbered 1–11, 14 and 16–22: a check that does the same job as a `/lazy-python.audit` check carries that check's number, and a check the Python audit has no counterpart for takes a number the Python audit does not use. Numbers 13 and 15 belong to Python checks with no JavaScript counterpart. Check 12 is retired and its number is not reused. What it verified — a domain-groups dictionary once sources carry `Domain(…)` blocks — is checked for every language by the wiki plugin's `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/js_audit_checks.py`; the skill aggregates the `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, nothing is written and nothing is asked. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
+Read-only health check that walks the 20 invariants the JavaScript surface promises to hold: what the plugin ships, and everything `/lazy-js.install` puts in place. The checks are numbered 1–11, 14, 16–22 and 24: a check that does the same job as a `/lazy-python.audit` check carries that check's number, and a check the Python audit has no counterpart for takes a number the Python audit does not use. Numbers 13, 15 and 23 belong to Python checks with no JavaScript counterpart. Check 12 is retired and its number is not reused. What it verified — a domain-groups dictionary once sources carry `Domain(…)` blocks — is checked for every language by the wiki plugin's `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/js_audit_checks.py`; the skill aggregates the `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, nothing is written and nothing is asked. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
 
 The run follows the shared audit shape of the core plugin's reference `lazycortex-core:lazy-core.audit-contract` — the file `references/lazy-core.audit-contract.md` inside the installed `lazycortex-core` — severity vocabulary, finding shape, and the read-only boundary come from there.
 
@@ -16,7 +16,7 @@ Every check prints one JSON line, `{"severity": "<word>", "message": "<what is w
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 19 ordered steps, one per check, numbered 1–11, 14 and 16–22. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 20 ordered steps, one per check, numbered 1–11, 14, 16–22 and 24. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rules mirror integrity`
@@ -38,6 +38,7 @@ This skill has 19 ordered steps, one per check, numbered 1–11, 14 and 16–22.
    - `Check 20 — Node requirement stated`
    - `Check 21 — Seeded checker settings present`
    - `Check 22 — Per-user command wrappers`
+   - `Check 24 — Overlay links`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured an outcome word for it" — `PASS` / `INFO` / `WARN` / `FAIL` for the check steps.
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
@@ -270,6 +271,18 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.
 
 Outcome: `PASS` (all four current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-js.install` deploys them).
 
+## Check 24 — Overlay links
+
+Verify every `<!-- overrides: <heading> -->` marker in the overlays under `<repo-root>/docs/guidelines/js/` names exactly one heading of the canon file the overlay refines, so a job receives the project's text together with the canon text it changes. The check asks the core plugin's `guidelines-overlay-check` verb; the marker is defined in `lazycortex-core:lazy-core.guidelines-contract`.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check24 <repo-root>)
+```
+
+Outcome: `PASS` (no stale link) / `WARN` (a marker names a heading the canon lacks or repeats; the message names the overlay, its section, the named text and the canon → correct the marker in the overlay by hand, with the enclosing headings as `A > B` when the heading repeats; the verb could not read an overlay, a canon file or the plugin's manifest → fix the project's file by hand, or update or reinstall the lazycortex-js plugin; the core verb cannot be reached, refuses or is missing from an older core, with its reason in the message → install or enable the lazycortex-core plugin, then run `/lazy-js.install`).
+
 ## Report
 
 One line per check, in the canonical order, each in the contract's finding shape:
@@ -290,5 +303,5 @@ audit: <PASS|WARN|FAIL> (<n> findings)
 
 ## Failure modes
 
-- **A check prints a usage line and exits 2** — the call lacked the `<repo-root>` argument or named a check outside `check1` … `check22`, or one of the unused `check12`, `check13` and `check15` → re-run that check in the form its step gives; the surface has not been judged yet.
+- **A check prints a usage line and exits 2** — the call lacked the `<repo-root>` argument or named a check outside `check1` … `check24`, or one of the unused `check12`, `check13`, `check15` and `check23` → re-run that check in the form its step gives; the surface has not been judged yet.
 - **A check exits with any other non-zero code, or prints no JSON line** — the checks script itself crashed; its stderr carries the traceback → report that check as not run, quoting the stderr, instead of inventing a severity for it; update or reinstall the lazycortex-js plugin when the script is broken or missing.

@@ -1,7 +1,7 @@
 ---
 name: lazy-core.install
 description: "Run when the operator asks to set up lazycortex-core in a repo (or globally), or when core artifacts are missing — the plugin's rules are not in `.claude/rules/`, `lazy.settings.json` has no runtime section, `.experts/` is not initialised. Installs this plugin only; `/lazy-core.setup` runs every plugin's install, and `/lazy-core.daemon-setup` sets up the daemon."
-allowed-tools: Read, Write, Edit, AskUserQuestion, Skill, Bash(mkdir -p *), Bash(git rev-parse*), Bash(git init*), Bash(cp *), Bash(rm *), Bash(ls *), Bash(find *), Bash(date *), Bash(diff *), Bash(cmp *), Bash(jq *), Bash(chmod *), Bash(launchctl *), Bash(systemctl *), Bash(python3 *), Bash(python *), Bash(py *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Agent
+allowed-tools: Read, Write, Edit, AskUserQuestion, Skill, Bash(mkdir -p *), Bash(git rev-parse*), Bash(git init*), Bash(cp *), Bash(rm *), Bash(ls *), Bash(find *), Bash(date *), Bash(diff *), Bash(cmp *), Bash(jq *), Bash(chmod *), Bash(python3 *), Bash(python *), Bash(py *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Agent
 ---
 # Install lazycortex-core
 
@@ -9,7 +9,7 @@ Bootstrap the plugin in the right scope: copy every rule template shipped by the
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 23 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 24 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 0 — Verify Python ≥ 3.12 (floor)`
@@ -33,6 +33,7 @@ This skill has 23 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 13 — Remove a stray supervisor unit`
    - `Step 13.5 — Configure expert-spawn sandbox in .runtime/sandbox.settings.json`
    - `Step 13.6 — Bring the daemon checkout on this host current`
+   - `Step 13.7 — Install the live session launcher`
    - `Step 14 — Report`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND produced a report line for it". No-ops count only if they produced an explicit outcome line (e.g. `asserted`, `already-ignored`, `absent`, `skipped-per-user-choice`).
 3. **Do not reach the Report step until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.** A still-`pending` task is a bug — stop and execute it first.
@@ -144,7 +145,7 @@ then run `/plugin install lazycortex/lazycortex-core`.
 
 ## Step 2: Determine paths
 
-Enumerate every rule file shipped by the plugin via `Bash(ls <installPath>/rules/*.md)` — never hardcode filenames. `<installPath>` is what `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-core --cwd <repo-root>` prints: the first of, in this order, a `$LAZYCORTEX_PLUGIN_DIRS` entry for the plugin, the dev-vault sibling `plugins/claude/lazycortex-core/` beside core's own tree, the authoring repo's own `plugins/claude/lazycortex-core/` when this checkout ships the plugin, and last the install `~/.claude/plugins/installed_plugins.json` records; a miss exits 1 with an `error:` line naming every place it searched. Never read `installed_plugins.json` for it by hand — in a repo that authors the plugin that hands back the previous publish instead of the sources at hand, and every role, rule, template, or tier row added since is silently missed.
+Enumerate every rule file shipped by the plugin via `Bash(ls <installPath>/rules/*.md)` — never hardcode filenames. `<installPath>` is what `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-core --cwd <repo-root>` prints: the first of, in this order, a `$LAZYCORTEX_PLUGIN_DIRS` entry for the plugin, the dev-vault sibling `plugins/claude/lazycortex-core/` beside core's own tree, and last the install `~/.claude/plugins/installed_plugins.json` records for this repo or for the user; a miss exits 1 with an `error:` line naming every place it searched. Never read `installed_plugins.json` for it by hand — when an export or the sibling stage names a source tree, that hands back the previous publish instead of the sources at hand, and every role, rule, template, or tier row added since is silently missed.
 
 For each source file `<installPath>/rules/<name>.md`, the target is:
 
@@ -378,9 +379,9 @@ Idempotent: a second run on already-clean files is a no-op. Report one line per 
 
 ## Step 9: Bootstrap runtime defaults
 
-Steps 9–13.6 set up the per-repo runtime layer (`.experts/`, expert registry, routines, spawn sandbox). They operate on `<repo-root>`, independent of the plugin's install scope — runtime artifacts are always per-repo, even when the plugin is installed at user scope.
+Steps 9–13.7 set up the per-repo runtime layer (`.experts/`, expert registry, routines, spawn sandbox). They operate on `<repo-root>`, independent of the plugin's install scope — runtime artifacts are always per-repo, even when the plugin is installed at user scope.
 
-For Steps 9–13.6, `<repo-root>` is the `repo=` target, else the cwd's git toplevel (resolved in 9a, initialized in 9b when the cwd is not yet a repo), even if Step 1 detected install scope as `user`.
+For Steps 9–13.7, `<repo-root>` is the `repo=` target, else the cwd's git toplevel (resolved in 9a, initialized in 9b when the cwd is not yet a repo), even if Step 1 detected install scope as `user`.
 
 ### 9a. Resolve the runtime repo
 
@@ -397,7 +398,7 @@ Context (print before asking):
 - Where: /lazy-core.install · Step 9 — Bootstrap runtime defaults (9b); target <cwd>
 - Found: `git rev-parse --show-toplevel` failed in <cwd> — the directory is not inside a git repository
 - Why asking: the runtime layer (`.experts/`, the tracked `lazy.settings.json`, the commits routines make) needs a repo, with or without a background daemon; creating one is the operator's call
-- Answers: `Initialize git here` — runs `git init` in <cwd> now, Steps 9c–13.6 proceed; `Skip — no runtime setup this run` — nothing written, Steps 9c–13.6 state `skipped-not-in-git-repo`; not persisted, asked again on the next run in a non-repo directory
+- Answers: `Initialize git here` — runs `git init` in <cwd> now, Steps 9c–13.7 proceed; `Skip — no runtime setup this run` — nothing written, Steps 9c–13.7 state `skipped-not-in-git-repo`; not persisted, asked again on the next run in a non-repo directory
 AskUserQuestion:
   header: "Init git?"
   question: "Initialize a git repository in <cwd> so the lazycortex runtime config can be tracked?"
@@ -407,9 +408,9 @@ AskUserQuestion:
 ```
 
   - `Initialize git here` → `Bash(git init)` in cwd, keep `<repo-root>` = cwd, continue with 9c.
-  - `Skip — no runtime setup this run` → mark Steps 9c–13.6 with outcome `skipped-not-in-git-repo`, go to Step 14.
+  - `Skip — no runtime setup this run` → mark Steps 9c–13.7 with outcome `skipped-not-in-git-repo`, go to Step 14.
 
-When `is_git = true`, continue straight to 9c and run Steps 10–13.6.
+When `is_git = true`, continue straight to 9c and run Steps 10–13.7.
 
 ### 9c. Write the flat `daemon` + `routines` sections
 
@@ -421,7 +422,7 @@ Seed the default daemon keys with `setdefault` (so any existing value is preserv
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" install-phase --cwd <repo-root> daemon-defaults)
 ```
 
-`daemon.git` is **derived, never asked** — `base_branch` is the checkout's current branch, and `remote_sync` is `"pull_push"` when the checkout has an `origin` remote. A daemon commits routine output into its own checkout; without a push that output reaches no other consumer, and a runtime checkout outside any file-sync has no second delivery channel. A checkout without `origin` gets `base_branch` alone and never pushes. `post_push_hook` is operator territory and is never seeded. The block is written only when absent or `null`, so a hand-tuned block survives every re-run — including one that deliberately omits `remote_sync`.
+`daemon.git` is **derived, never asked** — `base_branch` is the checkout's current branch, and `remote_sync` is `"pull_push"` when the checkout has an `origin` remote. A daemon commits routine output into its own checkout; without a push that output reaches no other consumer, and a runtime checkout outside any file-sync has no second delivery channel. A checkout without `origin` gets `base_branch` alone and never pushes. `post_push_hook` is operator territory: it is never seeded, and it counts only from the gitignored local overlay `.claude/lazy.settings.local.json`. The block is written only when absent or `null`, so a hand-tuned block survives every re-run — including one that deliberately omits `remote_sync`.
 
 This runs here, not in `/lazy-core.daemon-setup`: `daemon.git` is config every machine driving the project needs, while that skill's `run_here` gate names the one that actually drives it. Gating the block on `run_here` would leave it unseeded on exactly the machines that clone the repo and expect the config to travel with it.
 
@@ -484,7 +485,7 @@ Outcome: `bootstrapped` (dir created and/or legacy line stripped) or `already-pr
 
 ## Step 10.7: Install lazy-claude wrapper
 
-Host-scoped and unconditional — runs at every install scope, with or without a git repo, with or without the daemon: the wrapper serves third-party daemons in other repositories, not this checkout. It gives them the subscription rate-limit guard: a headless `claude -p` call under a raised host-local rate-limit flag exits `75` without spawning, and a stream-json call feeds the frames it sees back into the shared flag. A daemon opts in by replacing the word `claude` in its launch command with the absolute wrapper path.
+Host-scoped and unconditional — runs at every install scope, with or without a git repo, with or without the daemon: the wrapper serves third-party daemons in other repositories, not this checkout. It gives them the subscription rate-limit guard: a headless `claude -p` call exits `75` without spawning while a window of the Claude subscription is closed or at least 97 percent spent — a fixed boundary no setting changes — and a stream-json call shares the readings its frames carry with the whole host. A daemon opts in by replacing the word `claude` in its launch command with the absolute wrapper path.
 
 The wrapper is install-managed (never locally edited). Compare first, so a host already carrying the shipped bytes sees no sync call at all:
 
@@ -510,7 +511,7 @@ Register every expert candidate the enabled plugins ship — there is no per-can
 
 List agent files that may carry `expert_protocol:` frontmatter at three scopes, one `Bash(ls …)` per pattern below — never `find`, a walk, or a glob over the plugin cache (`~/.claude/plugins/cache/*/*/*/` lists every version ever installed, and the stale ones sort first). Installed plugins come from the plugin registry, each resolved to the one directory its sources are read from:
 
-- `Bash(jq -r '.plugins | keys[]' ~/.claude/plugins/installed_plugins.json)` — every installed `<plugin>@<marketplace>` key; for each, `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" plugin-root <plugin> --cwd <repo-root>)` prints the one root it resolves — a `$LAZYCORTEX_PLUGIN_DIRS` entry, then the dev-vault sibling tree, then the authored sources in a checkout that ships the plugin, and last the install `installed_plugins.json` records; then `Bash(ls <printed root>/agents/*.md)`. A non-zero exit means the plugin ships no resolvable sources — skip it.
+- `Bash(jq -r '.plugins | keys[]' ~/.claude/plugins/installed_plugins.json)` — every installed `<plugin>@<marketplace>` key; for each, `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" plugin-root <plugin> --cwd <repo-root>)` prints the one root it resolves — a `$LAZYCORTEX_PLUGIN_DIRS` entry, then the dev-vault sibling tree beside core's own, and last the install `installed_plugins.json` records for this repo or for the user; then `Bash(ls <printed root>/agents/*.md)`. A non-zero exit means the plugin ships no resolvable sources — skip it.
 - `~/.claude/agents/*.md`
 - `<repo-root>/.claude/agents/*.md`
 
@@ -616,12 +617,12 @@ Context (print before asking):
 - Where: /lazy-core.install · Step 12.5 — Restore externally-sourced working directories; target <repo-root>/.claude/lazy.settings.local.json (`external_dirs.root`)
 - Found: tracked `external_dirs.paths` declares <N> director(y/ies): <comma-joined paths>; this checkout's local overlay has neither `external_dirs.root` nor `declined` (probe: `unconfigured`)
 - Why asking: where those directories live on this machine is per-checkout and recorded nowhere (e.g. the interactive copy of this project)
-- Answers: `Link them from a source root — I'll give the absolute path` — a follow-up takes the absolute path, persisted as `external_dirs.root` in the gitignored local overlay, and the declared paths are linked from it now; `Leave as is — don't ask again` — persists `external_dirs.declined = true` in the local overlay, the directories stay absent and any routine that needs one fails loudly on its next tick; never re-asked either way (delete `declined` to be asked again)
+- Answers: `Link them from a source root — I'll give the absolute path` — a follow-up takes the absolute path, persisted as `external_dirs.root` in the gitignored local overlay, the declared paths are linked from it now, and jobs of this checkout may write in every directory listed above from the next job on (`external_dirs.confirmed` in the same overlay); `Leave as is — don't ask again` — persists `external_dirs.declined = true` in the local overlay, the directories stay absent and any routine that needs one fails loudly on its next tick; never re-asked either way (delete `declined` to be asked again)
 AskUserQuestion:
   header: "External dirs"
   question: "This repo declares <N> working director(y/ies) it does not carry in git (<comma-joined paths>). Where are they on this machine?"
   options:
-    - "Link them from a source root — I'll give the absolute path" — "Next question asks for the source root; recorded for this checkout only, links created now."
+    - "Link them from a source root — I'll give the absolute path" — "Next question asks for the source root; recorded for this checkout only, links created now, and jobs may write in the listed directories."
     - "Leave as is — don't ask again" — "Records the decision in the local overlay; the declared directories stay absent."
 ```
 
@@ -633,7 +634,15 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 On `Leave as is`, write `declined` into the same local overlay with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-set external_dirs --key declined --value true --scope local --cwd <repo-root>)` and skip the apply.
 
-Then, for `configured` and for a freshly-supplied root, apply the repair — the verb prints one JSON row `{path, status, action}` per path:
+The operator's answer names the source root and the directories the question listed, so it also opens those directories to jobs. On the first option record it with the names spelled exactly as the question listed them, after `--`, since a name may start with a dash:
+
+```bash
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" external-dirs --cwd <repo-root> confirm -- <name> [<name> …])
+```
+
+It prints `{"status": "confirmed", "file", "rows": [{"path", "target"}]}`; report every row in Step 14. Exit 1 prints `{"error": …}` and writes nothing: carry the error into Step 14 as a WARN line. Run `confirm` only here, for names the operator was just shown. On `configured` never run it: `external_dirs.paths` is tracked, a job can add a name to it, and only the operator opens a directory to jobs.
+
+Then, for `configured` and for a freshly-supplied root, apply the repair — the verb prints one JSON row `{path, status, action, confirmed}` per path:
 
 ```bash
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" external-dirs --cwd <repo-root> apply)
@@ -704,27 +713,16 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 - `unset` / `invalid-shape` → no usable map; state **run-here-unset** and continue. Do NOT ask — naming the driver is `/lazy-core.daemon-setup`'s question.
 - `not-this-host` / `not-this-checkout` → remove this checkout's unit on this host, as below.
 
-Compute `<REPO_ID>`, the per-checkout unit id:
-
 ```bash
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" install-phase --cwd <repo-root> repo-id)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit remove --repo-root <repo-root>)
 ```
 
-The id is derived from this checkout's absolute path, so it is taken from that output and from nothing else — never from the list of loaded units, never from a sibling checkout of the same repository (a Dropbox checkout and the runtime clone carry different ids by construction). The existence checks below are a plain `ls` of the one path; a non-zero exit is the only evidence that the unit is absent, and no other probe substitutes for it.
+The verb derives the unit from this checkout's own path, so a unit of another checkout, a sibling clone of the same repository included, is never touched. It prints one JSON line:
 
-macOS (`darwin`):
-1. `Bash(ls ~/Library/LaunchAgents/com.lazycortex.runtime.<REPO_ID>.plist)` — non-zero exit → state **no-stray-unit** and stop.
-2. `Bash(launchctl bootout gui/$UID/com.lazycortex.runtime.<REPO_ID>)` — a non-zero exit means it was not loaded.
-3. `Bash(rm -f ~/Library/LaunchAgents/com.lazycortex.runtime.<REPO_ID>.plist)`
-4. State **stray-unit-removed**.
-
-Linux:
-1. `Bash(ls ~/.config/systemd/user/lazy-core-runtime-<REPO_ID>.service)` — non-zero exit → state **no-stray-unit** and stop.
-2. `Bash(systemctl --user disable --now lazy-core-runtime-<REPO_ID>.service)` — a non-zero exit means it was not enabled.
-3. `Bash(rm -f ~/.config/systemd/user/lazy-core-runtime-<REPO_ID>.service)`
-4. State **stray-unit-removed**.
-
-Never touch a unit whose `<REPO_ID>` differs — it belongs to another checkout.
+- `state` **removed** → state **stray-unit-removed**.
+- `state` **absent** → state **no-stray-unit**.
+- `state` **awaiting-operator** → macOS starts this checkout's daemon at boot, and only the operator can remove such a unit. Never run the command yourself. State **stray-unit-awaiting-operator** and carry a WARN line with `operator_command` verbatim into Step 14: the operator runs it in a terminal, where `sudo` asks for the password.
+- Exit 1 → state **stray-unit-failed** and carry a WARN line with `reason` into Step 14.
 
 ## Step 13.5: Configure expert-spawn sandbox in .runtime/sandbox.settings.json
 
@@ -738,7 +736,7 @@ Both writes are clean, non-contradictory merges — apply the File-sync policy *
 
 ### 13.5b. Sandbox scope (CLI) and the permission block
 
-The sandbox file is written by `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync`, never by hand: the verb rebuilds both allowlists from their sources on every call, and the expert pump runs the same rebuild before every job, so a hand edit of the file does not survive the next spawn. The sandbox compares the **resolved** path, so an allowlist entry reached through a symlink grants nothing where the data actually lives — the CLI records the resolved location of every source plus the targets of the symlinks directly inside it (an external-dirs `Data` / `-Inbox` slot), which is exactly what a hand-written allowlist misses.
+The sandbox file is written by `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync`, never by hand: the verb rebuilds both allowlists from their sources on every call, and the expert pump runs the same rebuild before every job, so a hand edit of the file does not survive the next spawn. The sandbox compares the **resolved** path, so an allowlist entry reached through a symlink grants nothing where the data actually lives — the CLI records the resolved location of every source, which is exactly what a hand-written allowlist misses. It never follows a link a job could have made.
 
 Substitute `<repo-root>` with the absolute path of the current repo.
 
@@ -749,13 +747,15 @@ Substitute `<repo-root>` with the absolute path of the current repo.
 The sources of the rebuild, and nothing else (`lazy-core.expert-runtime-schema.md` § Sandbox):
 
 - the repo root — read and write;
-- the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` — read and write; the expert pump points the tool caches of every job at `cache/` inside it, so no tool writes to the operator's own caches;
+- the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<checkout name>/` — read and write; the expert pump points the tool caches of every job at `cache/` inside it, so no tool writes to the operator's own caches;
 - on macOS, the host's per-user temporary directory (`getconf DARWIN_USER_TEMP_DIR`, `/var/folders/…/T/`) in its spelled and its resolved form — read and write; `mktemp` without a template, `mktemp -t` and the system's other temp-file calls write there whatever `TMPDIR` says, so every tool a project adds may. No link inside it is followed;
 - the LazyCortex marketplace's cache root `~/.claude/plugins/cache/lazycortex` — read; ONE entry, never a versioned `<plugin>/<version>` directory and never another marketplace's directory;
 - the paths the local-overlay settings `sandbox.filesystem.allowRead` (read) and `sandbox.filesystem.allowWrite` (write) declare;
-- every location those reach through a symlink.
+- the external directories the local overlay confirms: `<external_dirs.root>/<name>` for every name in `external_dirs.confirmed` — read and write.
 
-A recorded entry from none of these sources is dropped — a shared home cache added by hand (`~/.cache/mypy`, `~/.cache/python-bytecode`, …) included. A sandbox declaration in the tracked settings is ignored whole: a job can write the tracked files of its checkout and would otherwise widen its own sandbox. For the same reason `<repo-root>/.claude/lazy.settings.local.json` and `<repo-root>/.claude/settings.local.json` always land in `sandbox.filesystem.denyWrite`.
+Each source is recorded as spelled and as resolved through the links above it. A symlink inside a writable place, or one standing in the place of a source, is never followed: a job can create or redirect it.
+
+A recorded entry from none of these sources is dropped — a shared home cache added by hand (`~/.cache/mypy`, `~/.cache/python-bytecode`, …) included. A sandbox declaration in the tracked settings is ignored whole: a job can write the tracked files of its checkout and would otherwise widen its own sandbox. For the same reason `<repo-root>/.claude/lazy.settings.local.json` and `<repo-root>/.claude/settings.local.json` always land in `sandbox.filesystem.denyWrite`, and so does the sandbox file itself.
 
 **Where project paths go.** A path a job needs outside the checkout and the write root — a service-account key file, a tool's own config directory (`CLOUDSDK_CONFIG`), a working directory a test plan writes to — is the operator's to declare, in the local overlay of the checkout the daemon runs from, split by access:
 
@@ -802,6 +802,11 @@ Run the `sandbox-sync` call above and read its JSON result:
 3. `changed: false` → State **sandbox-unchanged**.
 4. `enabled: false` → confinement is off because the local overlay `<repo-root>/.claude/lazy.settings.local.json` sets `sandbox.enabled: false` — the only place the switch is read from, so the file only mirrors it and a write here would be undone by the next sync. Do not ask: state **sandbox-conflict** with a WARN line naming the overlay key as the place to flip it; expert spawns on this checkout run unconfined until the operator removes it.
 
+Whatever the state, read `closed_links`: every symlink or declared directory that opens nothing to jobs, as `{path, target, kind, remedy}`. Carry each item into Step 14 and never open one yourself:
+
+- `kind: external_dir` or `kind: named_link` → a WARN line: `jobs cannot write <path> -> <target>: <remedy>`. Jobs that work in that directory fail until the operator acts.
+- `kind: link` → an INFO line: `link <path> -> <target> opens nothing to jobs; <remedy>`. A project's `.venv` is the usual one, and no job needs to write there.
+
 Then bring the permission file current with the verb — never by hand, never with `Write` or `Edit` (the file sits under protected `.claude/`):
 
 ```bash
@@ -834,7 +839,7 @@ Read the flag first:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get daemon --key enabled --cwd <repo-root>)
 ```
 
-Output anything but `true` → state **daemon-disabled** and continue to Step 14. Output `true` → read the map:
+Output anything but `true` → state **daemon-disabled** and continue to Step 13.7. Output `true` → read the map:
 
 ```bash
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-run-here --cwd <repo-root> check --json)
@@ -842,7 +847,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 The verb prints one JSON line with `state`, `host` and `path`. Branch on `state`:
 
-- `run-here` → this checkout is the daemon checkout and Step 13.5 already covered it; state **driver-checkout** and continue to Step 14.
+- `run-here` → this checkout is the daemon checkout and Step 13.5 already covered it; state **driver-checkout** and continue to Step 13.7.
 - `unset` / `invalid-shape` → no usable map; state **run-here-unset** and continue. Do NOT ask — naming the daemon checkout is `/lazy-core.daemon-setup`'s question.
 - `not-this-host` → the daemon runs on another machine; state **daemon-elsewhere** and carry one report line into Step 14: `the daemon of this project runs on <host> — run /lazy-core.setup in <path> on <host> to bring that checkout current`, with `<host>` and `<path>` from the JSON (`another host` when `host` is null).
 - `not-this-checkout` → the daemon runs on this host from `path`. Hold it as `<daemon-root>`, with a leading `~` expanded to the home directory, and confirm it is a git checkout: `Bash(ls -d <daemon-root>/.git)`. A non-zero exit → state **daemon-checkout-missing** and carry one WARN line into Step 14: `daemon.run_here names <daemon-root> on this host, but it is not a git checkout — clone the project there (git clone, outside Dropbox) and re-run /lazy-core.install`. Otherwise run the three calls below, against `<daemon-root>` only, in this order, and state **daemon-checkout-synced** followed by the three sub-states.
@@ -853,7 +858,7 @@ The verb prints one JSON line with `state`, `host` and `path`. Branch on `state`
 "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root <daemon-root>
 ```
 
-   Read its JSON as 13.5c items 1–3 (**sandbox-created** / **sandbox-merged** / **sandbox-unchanged**). `enabled: false` → state **sandbox-conflict** with a WARN line naming `<daemon-root>/.runtime/sandbox.settings.json`; this step never asks about it — the operator flips it with the local-overlay setting `sandbox.enabled` of that checkout, the only layer the switch counts from.
+   Read its JSON as 13.5c items 1–3 (**sandbox-created** / **sandbox-merged** / **sandbox-unchanged**), and its `closed_links` as 13.5c does, with the paths of `<daemon-root>`. `enabled: false` → state **sandbox-conflict** with a WARN line naming `<daemon-root>/.runtime/sandbox.settings.json`; this step never asks about it — the operator flips it with the local-overlay setting `sandbox.enabled` of that checkout, the only layer the switch counts from.
 
 2. The permission file:
 
@@ -869,9 +874,60 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit sync --repo-root <daemon-root>)
 ```
 
-   The verb re-checks the gates (`daemon.enabled`, `daemon.run_here` naming this host and exactly `<daemon-root>`), renders the unit from the shipped template with the local-overlay `daemon.supervisor` options of `<daemon-root>` (the only layer that block counts from), writes it only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is left alone. It writes no tracked file. Its one JSON line carries `state`: **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or the **systemd-** equivalents on exit 0, with **-reloaded** appended when `reloaded` is true; exit 1 with `state` **refused** or **failed** → that word as the sub-state and a WARN line carrying the verb's `reason`. A **failed** reload that left the daemon unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger.
+   The verb re-checks the gates (`daemon.enabled`, `daemon.run_here` naming this host and exactly `<daemon-root>`), renders the unit from the shipped template with the local-overlay `daemon.supervisor` options of `<daemon-root>` (the only layer that block counts from), writes it only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is left alone. It writes no tracked file. Its one JSON line carries `state`: **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or the **systemd-** equivalents on exit 0, with **-reloaded** appended when `reloaded` is true, or **-deferred** when an expert job is running and the unit was left as it is — the daemon brings it current by itself once the job ends, nothing to re-run; **launchd-awaiting-operator** (exit 0) when the daemon starts at boot and its unit has to change: nothing was touched, and with `daemon_loaded` true the daemon goes on, while false means none runs until the operator acts, which the line says; a WARN line carries `operator_command` verbatim into Step 14 for the operator to run in a terminal — never run it yourself and never ask for the password; exit 1 with `state` **refused** or **failed** → that word as the sub-state and a WARN line carrying the verb's `reason`. A **failed** reload that left the daemon unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger.
 
 Outcome: `daemon-disabled` / `driver-checkout` / `run-here-unset` / `daemon-elsewhere` / `daemon-checkout-missing` / `daemon-checkout-synced · <sandbox state> · <perms outcome> · <migration> · <unit state>`.
+
+## Step 13.7: Install the live session launcher
+
+If Step 9 was skipped (outcome `skipped-not-in-git-repo`), inherit the same outcome and skip this step.
+
+A test job checks a skill or an agent in a live Claude session, and a session cannot log in inside the job's sandbox. The launcher `~/.local/share/lazycortex/lazy-live-session` is the one command that runs outside it: it starts a session in a sandbox of its own, for a throwaway repository under `~/tmp`. This step puts the launcher in place and records the operator's consent in the checkout the daemon runs from, because the jobs run there.
+
+Take `<job-root>` from Step 13.6: `<repo-root>` on **driver-checkout**, `<daemon-root>` on **daemon-checkout-synced**. Any other outcome of Step 13.6 → no job runs from this host; state **no-daemon-checkout** and continue to Step 14.
+
+1. Place the launcher. The verb prints `installed`, `refreshed` or `unchanged`; a non-zero exit → state **launcher-failed** with its error and continue to Step 14.
+
+```bash
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" install-phase live-session --cwd <job-root>
+```
+
+2. Read the consent on record:
+
+```bash
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get live_session --key enabled --scope local --cwd <job-root>
+```
+
+   - `true` → state **live-session-allowed**, ask nothing, go to item 4.
+   - `false` → state **live-session-declined**, ask nothing, go to item 4.
+   - `null` → ask, item 3. A run with no operator never answers for them: it writes nothing, records `needs-interactive: lazy-core.install / Step 13.7` with the words `live sessions stay off for <job-root> until the operator allows them`, and continues to Step 14.
+
+3. Ask once.
+
+```
+Context (print before asking):
+- Where: /lazy-core.install · Step 13.7 — Install the live session launcher; target <job-root>/.claude/lazy.settings.local.json
+- Found: `live_session.enabled` is not on record for <job-root>, the checkout the daemon of this project runs from
+- Why asking: the command runs outside the sandbox of a job and uses the daemon's login token, so only you can allow it
+- Answers: `Allow` — records `live_session.enabled: true` there and lets jobs of this project run `~/.local/share/lazycortex/lazy-live-session` outside their sandbox; the session itself is confined to its throwaway repository and to the plugins, hosts and paths you list under `live_session`. `Keep off` — records `false`, and tests that need a live session are reported as blocked. Either answer is kept and not asked again; change it in that file.
+AskUserQuestion: header "Live sessions", question "Allow test jobs of <job-root> to start live Claude sessions outside the job sandbox?", options `Allow` / `Keep off` with the descriptions above.
+```
+
+   Write the answer, `true` or `false`, and state **live-session-allowed** or **live-session-declined**:
+
+```bash
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-set live_session --key enabled --value <true|false> --scope local --cwd <job-root>
+```
+
+4. Bring the sandbox file in line with the consent; a consent taken back closes the way out in the same call:
+
+```bash
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root <job-root>
+```
+
+The plugins, hosts and paths of a session are the operator's to declare in the same section (`lazy-core.expert-runtime-schema.md` § Live sessions). On **live-session-allowed** with no `plugins` on record, carry one line into Step 14: `live sessions of <job-root> load no plugin until live_session.plugins names one`.
+
+Outcome: `no-daemon-checkout` / `launcher-failed` / `<installed|refreshed|unchanged> · <live-session-allowed|live-session-declined|needs-interactive>`.
 
 ## Step 14: Report
 
@@ -895,7 +951,9 @@ Report to the user:
 - External working-directory outcome (Step 12.5), including every `skipped (was …)` line, the ignore-coverage outcome with each appended `.gitignore` line (or, on `ignores-declined`, the WARN naming every path git can still see)
 - Stray supervisor unit outcome (Step 13)
 - Sandbox/permissions merge outcome (Step 13.5), naming any `allow_added` / `directories_added` entries
+- Every closed link of Step 13.5 and Step 13.6, WARN lines first, each with its path, target and remedy verbatim
 - Daemon checkout outcome (Step 13.6), with its sub-states, the daemon checkout path, and its WARN or `/lazy-core.setup` line when it has one
+- Live session launcher outcome (Step 13.7), with the checkout it covers and, when live sessions stay off, that they do
 
 ## Failure modes
 
@@ -916,9 +974,11 @@ Report to the user:
 - **Step 11 wizard: protocol reference unresolvable** — `resolve-ref` reports `"ok": false` for a candidate's `expert_protocol:` value → the candidate is skipped and flagged as `protocol-unresolvable`; verify the protocol file exists at the referenced path or reinstall the owning plugin.
 - **Daemon never starts for this checkout after install** — install never sets up the daemon: `daemon.enabled` is seeded `false`, routines are registered and run through `/lazy-runtime.tick`, and no supervisor is installed → run `/lazy-core.daemon-setup` to enable the daemon, name the checkout that drives it, and install the supervisor.
 - **A declared external directory stays absent after install** — the checkout has no `external_dirs.root` on record and the operator answered "Leave as is", so `declined` is set in the local overlay and Step 12.5 never asks again → delete `external_dirs.declined` from `.claude/lazy.settings.local.json` and re-run `/lazy-core.install` to be asked once more.
+- **Jobs fail with `Operation not permitted` in an external directory** — the report names the directory as closed to jobs: `external_dirs.paths` lists it, but the local overlay does not confirm it → run the `external-dirs … confirm` command the line carries, in the checkout the daemon runs from.
 - **The daemon halts with `uncommitted_changes` right after install, and `git status` lists the external directories** — the links are visible to git: either Step 12.5 stated `ignores-declined`, or `.gitignore` covers the names as directories only (`Data/`) while the slots hold symlinks → re-run `/lazy-core.install` and accept the ignore-coverage question, which appends the anchored slashless lines (`/Data`) next to the existing ones.
 - **A declared external directory is reported `skipped (was missing: PermissionError …)`** — the filesystem refused the link (a read-only parent, a slot held by another process); the remaining declared paths were still repaired → fix the permission and re-run `/lazy-core.install`, or accept Fix L4 in `/lazy-core.doctor`.
 - **Expert jobs fail `tool_denied` on `WebSearch` or another tool Block 2 grants, while the same tool works in the operator's session** — the daemon runs from another checkout on this host whose gitignored `.claude/settings.local.json` lacks the permission block → re-run `/lazy-core.install` in any checkout of the project on that host; Step 13.6 writes the block into the daemon checkout. Step 13.6 stating `daemon-checkout-missing` means the checkout `daemon.run_here` names does not exist yet → clone it there first.
+- **A test report says `lazy-live-session: refused: live sessions are not allowed`, or the command answers `Operation not permitted`** — nobody allowed live sessions for the checkout the daemon runs from, or an unattended setup skipped the question → run `/lazy-core.install` by hand on that host and answer Step 13.7, or set `live_session.enabled` to `true` in that checkout's `.claude/lazy.settings.local.json`.
 - **Install never asks about the daemon at all** — intended: the daemon is set up by `/lazy-core.daemon-setup`, not by install → run it when the project should get a background daemon.
 
 ## Notes
@@ -926,6 +986,6 @@ Report to the user:
 - **Idempotent**: running this skill multiple times is safe. Files are only created/updated when there's a real change.
 - **Re-run after `/plugin update`**: `/plugin update` refreshes the plugin cache but does **not** re-sync rule files into `.claude/rules/`. Re-run this skill after every plugin update to pick up rule changes — otherwise projects keep running the old rule content.
 - **Scope independence**: running at project scope does not affect other projects or the global config.
-- **Runtime is per-repo, not per-scope**: Steps 3–8 follow the plugin's install scope (`user` writes to `~/.claude/`, `project` writes to `<repo-root>/.claude/`). Steps 9–13.6 always target `<repo-root>` (the `repo=` target, else the cwd's git toplevel) regardless of install scope — Step 13.6 additionally reaches the daemon checkout `daemon.run_here` names on this host — because runtime artifacts (`.experts/`, routines, the spawn sandbox) are inherently per-repo. Run `/lazy-core.install` from inside each repo where you want runtime to be set up.
+- **Runtime is per-repo, not per-scope**: Steps 3–8 follow the plugin's install scope (`user` writes to `~/.claude/`, `project` writes to `<repo-root>/.claude/`). Steps 9–13.7 always target `<repo-root>` (the `repo=` target, else the cwd's git toplevel) regardless of install scope — Step 13.6 additionally reaches the daemon checkout `daemon.run_here` names on this host — because runtime artifacts (`.experts/`, routines, the spawn sandbox) are inherently per-repo. Run `/lazy-core.install` from inside each repo where you want runtime to be set up.
 - **Re-run after `git clone`**: rules/templates/`lazy.settings.json`/`lazy.runtime.sh` are committed into the repo, so both `daemon.enabled` and the `daemon.run_here` map travel with the clone; supervisor units are per-checkout and per-machine and do not. Re-run this skill after cloning: a clone the map does not name tears down any stray unit it finds. Installing a unit is `/lazy-core.daemon-setup`'s job.
 - **Next steps shown to user**: if any rule was **created** or **updated**, remind the user to restart Claude Code (rules are loaded on session start).

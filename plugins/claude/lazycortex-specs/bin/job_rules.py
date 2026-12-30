@@ -271,7 +271,7 @@ def main(argv: list[str]) -> int:
   # answers `{"paths", "warnings"}`, the paths outermost layer first: the vault-wide document, then every product
   # note, container note and the release note whose rule section of the kind holds text. Exit 1 answers
   # `{"paths": null, "warnings": [], "error"}`. A usage error exits 2 through argparse with nothing on stdout. The
-  # coordinator agent copies `paths` into the job's payload `rules` and journals each warning.
+  # coordinator agent copies `paths` into the job's payload `rules` and reports each warning.
 
   # Domain(spec.dispatch):
   # # Layer order of a release job's rules

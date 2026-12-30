@@ -25,7 +25,7 @@ This skill has 13 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 7 — Guidelines (optional per-role context)`
    - `Step 9 — Asset types (delegate)`
    - `Step 10 — Workflow mode (full vs spec-only)`
-   - `Step 10b — Release (implementer, specialists, manifest)`
+   - `Step 10b — Release (implementer, specialists, version)`
    - `Step 11 — Write product record + scaffold folders + folder-notes`
    - `Step 12 — Specialists (after the record is written)`
    - `Step 13 — Verify`
@@ -75,7 +75,7 @@ Context (print before asking):
 AskUserQuestion: header "Create or edit", question "Configure a product in <repo>: create a new product, or edit one of the registered ones (<keys>)?", options `create` / `edit` with the descriptions above.
 ```
 
-**Vault-spec gate (create mode only).** Products are a consequence of the repo-wide spec: resolve the content-root (`<settings-dir>/<spec.vault_root>`, default `specs`) and check that `<content-root>/vision.md` — the vault spec — exists, OR that a pre-existing `<content-root>/design.md` without a vision does (the legal pre-vision state; documents are migrated by the operator by hand). Both absent → abort with outcome `aborted:no-vault-spec`, pointing the operator at `/lazy-spec.install` (its Step 6.9 seeds the vision draft). Presence is the whole gate; how far the document must have progressed (written / approved) is deliberately outside this contract yet. Edit mode skips the check — the registered catalog predates the gate.
+**Vault-spec gate (create mode only).** Products are a consequence of the repo-wide spec: resolve the content-root (`<settings-dir>/<spec.vault_root>`, default `specs`) and check that `<content-root>/vision.md` — the vault spec — exists (or `<content-root>/vision/vision.md`, the same document in a folder of its own; every document named here may have that form), OR that a pre-existing `<content-root>/design.md` without a vision does (the legal pre-vision state; documents are migrated by the operator by hand). Both absent → abort with outcome `aborted:no-vault-spec`, pointing the operator at `/lazy-spec.install` (its Step 6.9 seeds the vision draft). Presence is the whole gate; how far the document must have progressed (written / approved) is deliberately outside this contract yet. Edit mode skips the check — the registered catalog predates the gate.
 
 The products object drives uniqueness of the new product key. A `spec_path` under another product's `spec_path` is legal — products may nest, and the innermost owns its tree per `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.config-protocol.md`.
 
@@ -233,7 +233,7 @@ Context (print before asking):
 AskUserQuestion: header "Product icon", question "Icon for product `<key>` — a Lucide name like `LiBook` or a literal emoji, painted on <spec_path>? See: ${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.layout-protocol.md", options: two concrete suggestions + `default (LiPackage)` + `other — type your own`, with the descriptions above.
 ```
 
-**The colour is not asked.** A product root carries the neutral `#64748b` — the one ordinary container that is coloured at all, so products read apart from the group folders beneath them (which carry no colour key whatsoever). `products[<key>].color` exists as a per-product override an operator may write by hand; the wizard never proposes one, and in edit mode it preserves an existing value like every other untouched field. The full three-tier rule, including the `#f0abfc` accent the intake shelves carry, is `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.config-protocol.md` § Container colour.
+**The colour is not asked.** A product root carries the neutral `#64748b` — the one ordinary container that is coloured at all, so products read apart from the group folders beneath them (which carry no colour key whatsoever). `products[<key>].color` exists as a per-product override an operator may write by hand; the wizard never proposes one, and in edit mode it preserves an existing value like every other untouched field. The full rule is `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.config-protocol.md` § Container colour.
 
 Outcome: `iconed` or `default-icon`.
 
@@ -272,7 +272,7 @@ Context (print before asking):
 - Where: Step 7 — Guideline path validation; target `<repo-root>/<path>`
 - Found: `<path>` does not exist relative to the repo root
 - Why asking: a typo and a forward declaration look the same — only the operator knows which
-- Answers: `proceed` — keep `<path>` under role `<role>` as a forward declaration (it warns in `# History` on every dispatch until it resolves); `correct` — re-ask the paths for role `<role>`
+- Answers: `proceed` — keep `<path>` under role `<role>` as a forward declaration (every dispatch reports it to the error ledger until it resolves); `correct` — re-ask the paths for role `<role>`
 AskUserQuestion: header "Missing guideline", question "`<path>` (role `<role>`) does not exist in <repo>. Keep it as a forward declaration, or correct it?", options `proceed` / `correct` with the descriptions above.
 ```
 
@@ -317,7 +317,7 @@ Capture `<mode>` only when `spec-only` is chosen; absent/`full` writes no key (m
 
 Outcome: `spec-only` or `full` (no key written).
 
-## Step 10b — Release (implementer, specialists, manifest)
+## Step 10b — Release (implementer, specialists, version)
 
 Only for a product that owns releases: Step 4 produced a `source` block, no enclosing product declares a `source`, and Step 10 kept `full`. Otherwise outcome `no-releases`, no question. In edit mode default every menu to the record's current `release` values.
 
@@ -358,18 +358,29 @@ Only for a product that owns releases: Step 4 produced a `source` block, no encl
 
    Capture `<specialists>` = `{ <role>: <entry> | false | delete }` for the changed roles only.
 
-3. **Manifest.** The repo-relative file whose version field a published release reads and writes.
+3. **Version files.** The repo-relative files that state the product's version, one or several (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.config-protocol.md` § `products[<key>].release` — version files and numbering). Candidates: the manifests under `<source.paths>`, and every other file there in which `Grep` finds a bare `X.Y.Z` given to a name `version`, equal to the version a manifest carries.
 
    ```
    Context (print before asking):
-   - Where: Step 10b — Release manifest; target `products[<key>].release.manifest`
-   - Found: `release.manifest` on record: <path, or absent>; candidates under `<source.paths>`: <plugin.json / package.json / pyproject.toml / manifest.json found, or none>
-   - Why asking: the previous version is read from the manifest and the published one written back; without one the version chain starts from the highest published release, then `0.1.0`
-   - Answers: `<candidate>` — written as `release.manifest`; `none` — no key, versions chain through the published releases alone
-   AskUserQuestion: header "Manifest", question "Which file carries product `<key>`'s version?", one option per candidate plus `none`.
+   - Where: Step 10b — Version files; target `products[<key>].release.version_files`
+   - Found: `release.version_files` on record: <paths, or absent>; candidates under `<source.paths>`: <path — the version it reads, one per line, or none>
+   - Why asking: every build of a release writes its version into these files before the tests run; a file left out keeps an old version, and a product with no file states its version in the release note alone
+   - Answers: the ticked candidates, plus any path typed in — written together as `release.version_files`; `none` — no key
+   AskUserQuestion: header "Version files", question "Which files state the version of product `<key>`?", one option per candidate plus `none`, multi-select.
    ```
 
-Capture `<release>` = `{ implementer?, implementer_chain?, manifest? }` and `<specialists>`; only the keys the operator settled are written — the inherited answer settles neither implementer key, and `keep the derived list` settles no specialist.
+4. **Version numbering.** How a release's version is formed. Under `numbers`, the default, it is `<first number>.<release number>.<build number>`; under `delta` the coordinator judges by the content of the release which number to raise.
+
+   ```
+   Context (print before asking):
+   - Where: Step 10b — Version numbering; target `products[<key>].release.version_scheme`
+   - Found: `release.version_scheme` on record: <value, or absent = `numbers`>; present version <highest of the version files and the closed releases, or none>; next release <NNNNN>, so its version under `numbers` is <first number>.<next number>.0
+   - Why asking: a version never goes down, so under `numbers` a product whose present version is above that one can create no release
+   - Answers: `numbers` — nothing written, a `delta` on record is removed; `delta` — written as `release.version_scheme`
+   AskUserQuestion: header "Numbering", question "How is the version of product `<key>` formed?", options `numbers` and `delta`, `delta` first and marked as recommended when the version under `numbers` would be below the present one.
+   ```
+
+Capture `<release>` = `{ implementer?, implementer_chain?, version_files?, version_scheme? }` and `<specialists>`; only the keys the operator settled are written — the inherited answer settles neither implementer key, and `keep the derived list` settles no specialist.
 
 Outcome: `release-configured`, `unchanged`, `no-releases`, or `error` (the implementer could not be resolved), with the specialists sub-outcome `specialists-derived`, `specialists-changed:<N>`, or `specialists-after-write` beside the first two.
 
@@ -384,7 +395,7 @@ Each settings mutation is one keyed write: `settings-set products --key <a>/<b>/
 - `source` — `{ paths }` only when Step 4 produced a source block.
 - `dependencies` — only when Step 5 accepted at least one entry.
 - `mode` — only when Step 10 captured `spec-only`; absent/`full` writes no key.
-- `release` — only when Step 10b settled at least one key: `implementer` or `implementer_chain` when the operator named one, `manifest` when settled; an empty `release` is never written.
+- `release` — only when Step 10b settled at least one key: `implementer` or `implementer_chain` when the operator named one, `version_files` (a JSON array) and `version_scheme` when settled; an empty `release` is never written.
 - `release.specialists.<role>` — one keyed write per role Step 10b changed (only when Step 10b asked the question, after any `release` write; Step 12 writes its own), never the whole list: `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set products --key <compound-key>/release/specialists/<role> --value '<entry-json or false>'`, or `--delete` for `back to derived`. Roles the operator did not change are never written.
 
 **Create mode**: write the whole record at its own key:
@@ -397,7 +408,7 @@ Each settings mutation is one keyed write: `settings-set products --key <a>/<b>/
 
 Initialize the on-disk structure (create mode, or any missing piece in edit mode). Use two separate calls for each folder-note — `Bash(mkdir -p <dir>)` then the `Write` tool (never chain):
 
-1. **No group folders are pre-created.** `changes/`, `bugs/`, and every declared type's folder appear lazily — the first `create-asset` landing an asset in one creates the folder and seeds its group folder-note (`lazy-spec.layout-protocol.md` Part 1). NO `backlog/`, and NO per-product `requests/` — the request inbox is a single vault-root folder, created once in step 3 below (a request may target multiple products, so it is never per-product; see `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.request-protocol.md`).
+1. **No group folders are pre-created.** `changes/`, `bugs/`, and every declared type's folder appear lazily — the first `create-asset` landing an asset in one creates the folder and seeds its group folder-note (`lazy-spec.layout-protocol.md` Part 1). NO `backlog/`, and NO `requests/` — requests belong to the `lazycortex-pilot` plugin and lie outside the catalog.
 2. **Product level note** `<spec_path>/<leaf>.md` (`<leaf>` = the final segment of `spec_path`) — the folder-note `spec.catalog-coordinator` owns (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.catalog-playbook.md`). Never hand-written here: one verb creates it, or brings an existing one up to the level schema without disturbing what the operator put in it.
 
    ```bash
@@ -416,19 +427,13 @@ Initialize the on-disk structure (create mode, or any missing piece in edit mode
 
    A new product also changes the `N products` count of every level above it. Run the same verb on each folder-note between the product and the content root, up to and including the catalog root's note `<content_root>/<content_root leaf>.md` — the verb leaves a note without stats markers alone — and fold every note it rewrites into the same commit.
 
-3. **Product-level `vision.md`** (create mode only): if `<content_root>/<spec_path>/vision.md` does not exist AND `<content_root>/<spec_path>/design.md` does not exist either (the seeding guard — a product with a pre-vision `design.md` is a legal state migrated by the operator by hand, never seeded over), seed it beside the level note item 2 just wrote — never by copying the template yourself:
+3. **Product-level `vision.md`** (create mode only): if neither `<content_root>/<spec_path>/vision.md` nor `<content_root>/<spec_path>/design.md` exists, each checked in its own folder too (`vision/vision.md`, `design/design.md`) (the seeding guard — a product with a pre-vision `design.md` is a legal state migrated by the operator by hand, never seeded over), seed it beside the level note item 2 just wrote — never by copying the template yourself:
 
    ```bash
    "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" seed-doc --root <content_root>/<spec_path>/<leaf>.md --doc vision.md:system-vision
    ```
 
    The primitive resolves the product from the note's folder, instantiates the `system-vision` type's template with every token filled (`{{product}}`, `{{product_tag}}`), injects the type's `iconize_icon` / `iconize_color`, sets `spec_stage: empty` — the same file a coordinator's launch checkbox would produce; seeding journals nothing. Fold the returned `doc` path into this step's own commit. The seeding is the whole obligation — no gate and no doctor check exists at this level. Outcome: `vision-seeded`, `vision-already-present`, or `vision-skipped-pre-vision-design`.
-4. **Vault-root request inbox** (shared by every product — created once, idempotent): resolve the spec content-root `<content_root> = <repo>/<spec.vault_root>` (default `specs`; `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get spec --key vault_root --scope merged)` prints `spec.vault_root`, `null` meaning the default). Ensure `<content_root>/requests/` exists (`Bash(mkdir -p <content_root>/requests)`). ALWAYS `Write` `<content_root>/requests/requests.md` when absent as the operator-zone inbox folder-note (`iconize_icon: LiInbox`, `iconize_color: "#f0abfc"` — the intake-shelf accent, double-quoted, NO `spec_role`, the `# Summary` skeleton from the group-note template with the static précis `Vault-wide request intake inbox.` filled in, then operator-zone body) and ALWAYS `git add` it so the `requests/` directory is committed and pushed even with zero request files. If it already exists, leave the body untouched (stats are refreshed by the event-driven primitive). When creating the requests inbox, run `render-container-stats` on it too:
-
-   ```bash
-   "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" render-container-stats <content_root>/requests/requests.md
-   ```
-
 Real icon values are fine — the iconize hook only strips unresolvable placeholder icon values, not concrete ones.
 
 Outcome: `written`.

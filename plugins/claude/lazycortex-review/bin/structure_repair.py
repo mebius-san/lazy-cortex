@@ -59,8 +59,8 @@ _H1_RE = re.compile(r"^# ")
 # The owner name review's own protected section carries; a section with any other owner is foreign
 _OWN_OWNER = _body.protected_section_owner(Tag.HISTORY)
 
-# The heading of the review history section, the fallback boundary of an unclosed fence
-_HISTORY_HEADING = "# History"
+# The headings of the review's journals, the fallback boundary of an unclosed fence
+_JOURNAL_HEADINGS = ( "# History", "# Review log" )
 
 # An inline code span, whose content never carries an edit mark
 _INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")
@@ -619,8 +619,8 @@ def _close_fence(text: str, newline: str) -> str:
 
   Returns:
     The document with a closing fence line inserted before the nearest later H1 heading that opens a review section,
-    else before a `# History` heading, else at the end of the text. A `#` comment line inside the code never closes
-    the fence.
+    else before a `# History` or `# Review log` heading, else at the end of the text. A `#` comment line inside the
+    code never closes the fence.
   """
   lines = text.splitlines(keepends = True)
   rows = [ line.rstrip("\r\n") for line in lines ]
@@ -629,10 +629,10 @@ def _close_fence(text: str, newline: str) -> str:
   # the nearest H1 whose first line with content is an expert or a protected owner tag opens a review section
   sections = ( idx for idx in after if _H1_RE.match(rows[idx])
                and _is_section_tag(next((row for row in rows[idx + 1:] if row.strip()), "")) )
-  history = ( idx for idx in after if rows[idx].rstrip() == _HISTORY_HEADING )
+  journals = ( idx for idx in after if rows[idx].rstrip() in _JOURNAL_HEADINGS )
   boundary = next(sections, None)
   if boundary is None:
-    boundary = next(history, None)
+    boundary = next(journals, None)
 
   # the closing line goes before that boundary, else at the end of the text
   if boundary is None:
@@ -679,7 +679,8 @@ def repair(text: str, *, style: str) -> RepairResult:
   # so no author prose can be lost.
   # An unclosed code fence is closed before the nearest later review section: a top-level heading whose first line
   # with content is an expert's or another plugin's ownership tag.
-  # Failing that, it is closed before the review history section's heading; failing that, at the end of the text.
+  # Failing that, it is closed before the heading of one of the review's journals; failing that, at the end of the
+  # text.
   # An ordinary heading-looking line inside the code, such as a `# comment` in a shell or Python block, never closes
   # the fence. Only a section the review document is built from marks where the runaway code must have ended;
   # closing at the first heading-looking line cut code at its own comments and turned the rest into prose.

@@ -38,6 +38,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import asset_shelves  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -448,6 +451,8 @@ def folder_map(repo: Path) -> dict[str, str]:
   # simply named after the type itself, identifies every legacy asset it contains. A folder no
   # declaration recognizes yields no guess at all — the asset is left with an explicit
   # unresolved-kind marker instead, to be typed later once someone judges what it actually is.
+  # The folder of the released or the cancelled assets says nothing about a kind: a finished asset is
+  # judged by the folder it was in while in work.
 
   # a later product's declaration may name the same folder; first writer wins, which keeps the
   # shipped set authoritative for the folder names it already owns
@@ -541,7 +546,7 @@ def backfill(repo: Path, *, dry_run: bool = False, with_paths: bool = False) -> 
       continue
 
     # the type the note's group folder maps to goes into its frontmatter, the unknown marker for an unmapped one
-    new_fm, count = _insert_type(text[:fm_end], mapping.get(folder.parent.name, _UNKNOWN))
+    new_fm, count = _insert_type(text[:fm_end], mapping.get(asset_shelves.group_folder(folder).name, _UNKNOWN))
 
     # guard: no anchor line to insert after — leave the note for the doctor to report
     if count != 1:

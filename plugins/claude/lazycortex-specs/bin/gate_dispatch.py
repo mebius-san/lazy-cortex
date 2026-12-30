@@ -30,6 +30,12 @@ if str(_BIN) not in sys.path:
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from spec_keys import PlanReview  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -97,17 +103,17 @@ class WireKey:
 # ----------------------------------------------------------------------------------------
 class PayloadKey:
   """
-  Payload keys naming files the expert reads in place rather than receiving as copies.
+  Payload keys naming the files a job works by, beside its source and context.
 
   Attributes:
     GUIDELINES: Paths of the enabled plugins' canon for the role, then the product's role guidelines and its
-      wildcard ones; each repo-relative or absolute into a plugin tree.
+      wildcard ones; each repo-relative or absolute into a plugin tree. Core cuts the files into pieces.
     DECISIONS: Repo-relative paths of the asset's own `decisions.md` followed by the owning
-      product's.
+      product's, read in place.
   """
 
   # Paths of the enabled plugins' canon for the role, then the product's role guidelines and its wildcard ones; each
-  # repo-relative or absolute into a plugin tree.
+  # repo-relative or absolute into a plugin tree. Core cuts the files into pieces.
   GUIDELINES = "guidelines"
   # Repo-relative paths of the asset's own `decisions.md` followed by the owning product's.
   DECISIONS = "decisions"
@@ -151,6 +157,14 @@ _SETTINGS_REL = Path(".claude") / "lazy.settings.json"
 _REPO_ROOT_ENV = "LAZY_REPO_ROOT"
 _DISPATCH_VERB = "dispatch-job"
 _CONSUME_VERB = "consume-job"
+# The core job store under the repository root, a bundle's request file and the dedup key the request carries, and
+# the marker files of a dead bundle and of one its owner let go; mirrored from core's job runtime, read file-wise
+# only.
+_JOBS_BASE = ".experts/.jobs"
+_REQUEST_FILE = "request.json"
+_REQUEST_DEDUP_KEY = "_dedup_key"
+_DEAD_MARKER = "DEAD"
+_SETTLED_MARKERS = ( "CONSUMED", "CANCELLED" )
 _CANCEL_VERB = "cancel-job"
 # The `cancel-job` response key reporting whether the job was cancelled.
 _CANCELLED_KEY = "cancelled"
@@ -384,7 +398,7 @@ def collect_decisions_paths(repo: Path, asset_dir: Path | None, product_record: 
   # folder, never a token needing translation against a root
   paths: list[str] = []
   if asset_dir is not None:
-    asset_decisions = asset_dir / _DECISIONS_FILENAME
+    asset_decisions = doc_paths.locate(asset_dir, _DECISIONS_FILENAME)
     if asset_decisions.is_file():
       paths.append(str(asset_decisions.relative_to(repo)))
 
@@ -396,7 +410,7 @@ def collect_decisions_paths(repo: Path, asset_dir: Path | None, product_record: 
 
   # a product record with a usable spec_path — absent or malformed simply skips this half
   if isinstance(spec_path, str) and spec_path:
-    product_decisions = spec_paths.spec_content_root(repo) / spec_path / _DECISIONS_FILENAME
+    product_decisions = doc_paths.locate(spec_paths.spec_content_root(repo) / spec_path, _DECISIONS_FILENAME)
     if product_decisions.is_file():
       paths.append(str(product_decisions.relative_to(repo)))
 
@@ -462,6 +476,60 @@ def build_embedded_entries(paths: list[str]) -> list[dict[str, str | bool]]:
   return [ { WireKey.PATH: path, WireKey.EMBED: True } for path in paths ]
 
 
+def build_document_entries(repo: Path, paths: list[str], *, is_text: bool = False) -> list[dict[str, str | bool]]:
+  """
+  Wrap repo-relative paths into `source` or `context` entries, a document split into parts by its note.
+
+  Guarantees:
+    - The note of a split document is always marked as text, whether named or standing in a named folder.
+    - A part that travels only because its document was named is never marked as text.
+
+  Args:
+    repo: The root the paths are relative to.
+    paths: The repo-relative paths of files and folders, in the order they travel.
+    is_text: Whether every named file opens the expert's first message as text.
+
+  Returns:
+    The entries, each path once, at its first position. The note of a split document always travels as text and its
+    parts follow it by path; a folder is followed by the notes of the split documents in it, as text.
+
+  Raises:
+    OSError: When a document cannot be read.
+  """
+
+  # Contract:
+  # The note of a split document, named here or standing in a named folder, is ALWAYS marked as text, whatever
+  # `is_text` says.
+
+  # Contract:
+  # A part that travels because its document was named is named by path alone, never as text, whatever `is_text`
+  # says.
+
+  # Domain(spec.dispatch):
+  # # A document in parts travels by its note
+  # A job that needs a document split into parts is handed the text of its note, which says in one line what each
+  # part holds, and the path of every part. The expert opens the parts its work needs and no others. This holds for
+  # a document named by itself and for one that travels inside the folder of its asset.
+
+  marks: dict[str, bool] = {}
+  for path in paths:
+    place = repo / path
+
+    # a folder stays one path, with the notes of its split documents beside it
+    if place.is_dir():
+      marks.setdefault(path, False)
+      marks.update({ note.relative_to(repo).as_posix(): True for note in doc_parts.list_split(place) })
+      continue
+
+    # a part with parts of its own is one more part, so only the document it belongs to travels as text
+    is_whole = doc_paths.is_folder_form(place) and not doc_paths.read_owner(place)
+    parts = doc_parts.list_parts(place) if is_whole else []
+    marks[path] = marks.get(path, False) or bool(parts) or is_text
+    for part in parts:
+      marks.setdefault(part.relative_to(repo).as_posix(), False)
+  return [ { WireKey.PATH: path, **({ WireKey.EMBED: True } if mark else {}) } for path, mark in marks.items() ]
+
+
 def build_embedded_protocols(refs: list[str]) -> list[dict[str, str | bool]]:
   """
   Wrap protocol references into `protocols` entries whose text opens the expert's first message.
@@ -505,7 +573,8 @@ def core_dispatch_job(repo: Path, bundle: dict) -> dict:
     bundle: The dispatch-job wire bundle (see `WireKey`), serialized to stdin as JSON.
 
   Returns:
-    The parsed answer from the CLI's stdout: a JSON object whose job id is a non-empty string.
+    The parsed answer from the CLI's stdout: a JSON object whose job id is a non-empty string. It carries a
+    `warnings` list when core could not cut a guideline of the bundle into pieces.
 
   Raises:
     RuntimeError: When the CLI exits non-zero, or exits zero with valid JSON that is not an object or that carries
@@ -550,6 +619,22 @@ def core_dispatch_job(repo: Path, bundle: dict) -> dict:
   return answer
 
 
+def read_answer_warnings(answer: dict) -> list[str]:
+  """
+  Read the warnings of a `dispatch-job` answer.
+
+  Args:
+    answer: Parsed answer of the `dispatch-job` command.
+
+  Returns:
+    The warnings; empty when the answer carries no list of them.
+  """
+
+  # an answer with nothing to tell carries no list
+  told = answer.get(_WARNINGS_KEY)
+  return [ str(warning) for warning in told ] if isinstance(told, list) else []
+
+
 def cancel_job(repo: Path, expert: str, job_id: str) -> bool:
   """
   Cancel a queued or running job via `lazycortex-core cancel-job`, best-effort.
@@ -590,6 +675,58 @@ def cancel_job(repo: Path, expert: str, job_id: str) -> bool:
   except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
     return False
   return proc.returncode == 0 and isinstance(answer, dict) and answer.get(_CANCELLED_KEY) is True
+
+
+def coordinator_dedup_key(note: str) -> str:
+  """
+  Compose the dedup key of a note's coordinator job.
+
+  Args:
+    note: The note's repo-relative path.
+
+  Returns:
+    The key every coordinator job of that note is queued under.
+  """
+  return f"{note}:coordinator"
+
+
+def retire_dead_jobs(repo: Path, expert: str, key_prefix: str) -> None:
+  """
+  Retire the dead jobs of an expert whose dedup key starts with a prefix, best-effort.
+
+  A dead job stands in the core error ledger as an open incident until its bundle is retired, so a caller whose later
+  job did the same work calls this to close the matter.
+
+  Guarantees:
+    - Never raises; a job that cannot be read or retired is left as it is.
+    - Only a dead job that nobody retired or cancelled yet is touched.
+
+  Args:
+    repo: The repository root holding the job queue.
+    expert: The expert the jobs ran under.
+    key_prefix: What the dedup key of every job to retire starts with.
+  """
+
+  # Contract:
+  # This call NEVER raises, and it touches only dead jobs nobody retired or cancelled yet. A job that cannot be read
+  # or retired is left as it is.
+
+  # every dead bundle of the expert; a store that cannot be listed holds nothing to retire
+  try:
+    bundles = [ bundle for bundle in (repo / _JOBS_BASE / expert).iterdir() if (bundle / _DEAD_MARKER).is_file()
+                and not any((bundle / marker).exists() for marker in _SETTLED_MARKERS) ]
+  except OSError:
+    return
+
+  # a request that cannot be read names no key, so its bundle is left alone
+  for bundle in bundles:
+    try:
+      request = json.loads((bundle / _REQUEST_FILE).read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+      continue
+    key = request.get(_REQUEST_DEDUP_KEY) if isinstance(request, dict) else None
+    if isinstance(key, str) and key.startswith(key_prefix):
+      consume_stale_job(repo, expert, bundle.name)
 
 
 def consume_stale_job(repo: Path, expert: str, job_id: str) -> None:

@@ -8,7 +8,8 @@ The finalizing commit:
 2. Drops the top banner block (whichever state it was in).
 3. Drops the approve-checkbox line.
 4. Drops every other system callout (`#review/<x>`) from the body
-   but keeps `# History`; for a report class it also drops the report's discussion block.
+   but keeps `# History`, which takes over the marked lines of the removed
+   `# Review log`; for a report class it also drops the report's discussion block.
 5. Strips every transient `review_*` frontmatter key by prefix (everything except `review_result`).
 6. Stamps the terminal `review_result` outcome
    (`approved` | `approved-with-concerns`) when `review_approved` is affirmative — the discriminator
@@ -28,6 +29,7 @@ when it is present but not affirmative, both are dropped.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import sys
 from pathlib import Path
@@ -67,6 +69,12 @@ import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-im
 import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_parts as _parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import size_gate as _size_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -74,11 +82,18 @@ import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error
 import parser as _parser  # noqa: E402  # pylint: disable=import-error,wrong-import-position,deprecated-module
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_journal as _journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from errors import SettingsReadError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from keys import BotIdentity, Bucket, JobKey, Paths, ResultValue, ReviewKey, Style  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from review_termination_hold import TerminationHold  # noqa: E402
 
 
 # `concerns-decision` is the retired pause banner: never a state, only stripped as a legacy leftover
@@ -129,6 +144,8 @@ APPROVED_WITH_CONCERNS_TITLE = "Document approved & finalized with outstanding c
 APPROVED_TITLE = "Document approved & finalized"
 # Stderr refusal for a body still carrying operator callouts, filled with the file and the offending lines.
 LEFTOVER_REFUSAL_TEMPLATE = "refused: unfolded operator callouts remain in {file} ({lines})\n"
+# Stderr refusal for a document whose old journal nobody has sorted, filled with the file and the number of lines.
+UNSORTED_REFUSAL_TEMPLATE = "refused: {count} line(s) of an old journal are not sorted in {file} (sort-journal)\n"
 # Stdout notice for a document the transforms leave unchanged, filled with the file.
 ALREADY_FINALIZED_TEMPLATE = "already finalized: {file}"
 
@@ -586,18 +603,27 @@ def _status_callout_for_finalize(meta: dict, *, with_concerns: bool = False) -> 
   }
 
 
-def _commit_final(repo: Path, file_path: Path) -> str:
+def _commit_final(repo: Path, file_path: Path, extra_paths: tuple[str, ...] = ()) -> str:
   """
   Commit the finalized state of `file_path` under the review bot identity.
 
+  Args:
+    repo: Root of the checkout the document sits in.
+    file_path: The finalized document.
+    extra_paths: Repo-relative paths committed with it.
+
   Returns:
     Full SHA of the new commit.
+
+  Raises:
+    GitOpsError: When the commit fails.
   """
   return _git_ops.commit_final(
       repo, file_path,
       author={JobKey.NAME: BotIdentity.NAME, JobKey.EMAIL: BotIdentity.EMAIL},
       # waiver: one-off human-facing message
       message="review: finalize",
+      extra_paths = extra_paths,
   )
 
 
@@ -627,7 +653,8 @@ def main(argv: list[str]) -> int:
 
   Returns:
     Exit code of the finalize: 0 on success or when already finalized, 2 when the file is not found, 3 when the body
-    still carries a decision-candidate or an open operator command.
+    still carries a decision-candidate, an open operator command or a ticked question in a terminal section, or an
+    old journal of a document under review is not sorted.
   """
   # waiver: argparse CLI signature, not a domain key
   parser = argparse.ArgumentParser(prog="lazy-review.finalize")
@@ -642,6 +669,26 @@ def main(argv: list[str]) -> int:
   return finalize_file(query_repo_root_for(file_path), file_path, commit = not args.no_commit)
 
 
+def fold_text(text: str, *, style: str) -> str:
+  """
+  Fold the edit marks of a document's body into final text.
+
+  Args:
+    text: The document's full text; its line ending and its frontmatter are kept.
+    style: The edit-marker style.
+
+  Returns:
+    The folded text, the same text when it holds no mark.
+
+  Raises:
+    ValueError: When the style is unknown.
+  """
+  lf_text, ending = _atomic_io.to_lf(text)
+  body = _fm.parse(lf_text)[1]
+  folded = _body.fold_edit_markers(body, style = style)
+  return text if folded == body else _atomic_io.restore_ending(lf_text[: len(lf_text) - len(body)] + folded, ending)
+
+
 def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
   """
   Finalize one fully-approved review document on disk.
@@ -652,12 +699,21 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
   validation section is dropped even when a sibling holds a concern. Every other approval is stamped
   `approved` and keeps no validation section. A document of a report class also loses its discussion block.
 
+  The review log is removed, and its lines that record something turned down or taken out move into the history,
+  which lies in the document or, for a document split into parts, in `history.md` beside it.
+
   Guarantees:
     - When the body still carries a decision-candidate, an open operator command, or a ticked question inside a
       terminal section of its class, nothing is written and stderr names each such line.
+    - A document under review that holds lines of an old journal nobody has sorted is refused with exit `3`, and
+      nothing is changed.
+    - When the history lies in its own file, a failed write or commit puts both that file and the document back.
+    - The review's markup leaves every part of a split document in the same commit; a leftover in a part refuses
+      the call like one in the document, and a failed write or commit puts every part back.
 
   Notes:
     - Clears the document's runtime job markers when it writes.
+    - A separate history file is written and committed with the document.
     - With `commit` false the document is finalized on disk and left uncommitted.
 
   Args:
@@ -667,7 +723,15 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
 
   Returns:
     Exit code: 0 on success or when already finalized, 2 when the file is not found, 3 when the body still carries
-    a decision-candidate, an open operator command, or a ticked question inside a terminal section.
+    a decision-candidate, an open operator command, or a ticked question inside a terminal section, or when a
+    document under review holds lines of an old journal nobody has sorted.
+
+  Raises:
+    RuntimeError: When the history cannot be settled: the core CLI cannot be found or refuses a line, or the
+      document's language cannot be resolved.
+    OSError: When the document or its history file cannot be read or written.
+    GitOpsError: When the commit fails.
+    WorkerTerminated: When the runtime asked the worker to stop.
   """
 
   # Contract:
@@ -675,6 +739,14 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
   # terminal section of the document's class, the call exits 3 and changes nothing: the document is not written,
   # its job markers are not cleared and nothing is committed.
   # The refusal names every such leftover by line and kind on stderr, so the caller can fold them and finalize again.
+
+  # Contract:
+  # A document under review that holds lines of an old journal nobody has sorted is refused with exit `3`, and
+  # nothing is changed: no file is written, job markers stay and nothing is committed.
+
+  # Contract:
+  # When the history lies in its own file, a failed write or commit MUST put BOTH files back as they were: the
+  # document and the history file, a history file that did not exist being removed.
 
   # guard: nothing to finalize — the named file does not exist
   if not file_path.exists():
@@ -688,10 +760,16 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
   class_cfg = _doc_class.class_for_file(settings, settings_root, file_path)
   terminal_ids = set(((class_cfg or {}).get(JobKey.EXPERTS) or {}).get(Bucket.TERMINAL) or {})
 
-  # guard: a questionnaire the writer never folded must not ship inside an approved document
-  if leftovers := find_all_leftover_callouts(original, terminal_ids):
-    lines = ", ".join(f"line {line}: {kind}" for line, kind in leftovers)
-    sys.stderr.write(LEFTOVER_REFUSAL_TEMPLATE.format(file = file_path, lines = lines))
+  # guard: a questionnaire the writer never folded must not ship inside an approved document, nor inside a part of it
+  parts = { part: _atomic_io.read_text(part) for part in _parts.list_parts(file_path) }
+  changed = set(_parts.list_changed(file_path))
+  is_refused = False
+  for path, text in { file_path: original, **parts }.items():
+    if leftovers := find_all_leftover_callouts(text, terminal_ids):
+      lines = ", ".join(f"line {line}: {kind}" for line, kind in leftovers)
+      sys.stderr.write(LEFTOVER_REFUSAL_TEMPLATE.format(file = path, lines = lines))
+      is_refused = True
+  if is_refused:
     # waiver: process exit code, not a domain constant
     return 3
 
@@ -699,24 +777,97 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
   lf_text, ending = _atomic_io.to_lf(original)
   meta, body_text = _fm.parse(lf_text)
 
+  # guard: an old journal is sorted by somebody who reads it before the review that opened over it can close
+  if any(key.startswith(ReviewKey.PREFIX) and key != ReviewKey.RESULT for key in meta) and (
+      unsorted := _journal.find_all_unsorted(lf_text)):
+    sys.stderr.write(UNSORTED_REFUSAL_TEMPLATE.format(file = file_path, count = len(unsorted)))
+    # waiver: process exit code, not a domain constant
+    return 3
+
   # under the operator's skip-validation choice, each validation section that still carries a concern
   # survives on its own; with none of them raising one the skip is a plain approve
   concern_section_ids = {
       owner[1] for owner in _validation_owners(class_cfg) if _body.has_section_concerns(body_text, owner)
   } if _is_flag_set(meta, ReviewKey.SKIP_VALIDATION) else set()
+  settled = _journal.settle(repo, file_path, lf_text)
   new_text = finalize_text(
-      lf_text, style = read_document_edit_marker_style(file_path),
+      settled.text, style = read_document_edit_marker_style(file_path),
       preserve_section_ids = _section_ids_for_finalize(class_cfg, concern_section_ids = concern_section_ids),
       with_concerns = bool(concern_section_ids),
       report = _doc_class.is_report_class(settings, settings_root, file_path),
   )
   new_text = _atomic_io.restore_ending(new_text, ending)
 
+  # the review's markup leaves the parts too; the outcome is stamped on the document alone
+  style = read_document_edit_marker_style(file_path)
+  cleaned: dict[Path, str] = {}
+  for part, text in parts.items():
+    lf_part, part_ending = _atomic_io.to_lf(text)
+    clean = _atomic_io.restore_ending(finalize_text(lf_part, style = style), part_ending)
+    if clean != text:
+      cleaned[part] = clean
+
   # already finalized — the transforms changed nothing, so nothing to write or commit
-  if new_text == original:
+  if new_text == original and not cleaned:
     print(ALREADY_FINALIZED_TEMPLATE.format(file = file_path))
     return 0
-  _atomic_io.write_text_atomic(file_path, new_text)
+
+  # a history in its own file and the parts go with the document or not at all, so a stop asked for meanwhile waits
+  # for all of them; a lone document is put back by the caller, and a stop needs no wait
+  history_file = settled.history_path
+  earlier = _atomic_io.read_text(history_file) if history_file is not None and history_file.is_file() else None
+  companions = [ *cleaned, *([] if history_file is None else [ history_file ]) ]
+  with TerminationHold.hold() if companions else contextlib.nullcontext():
+    try:
+      if history_file is not None and settled.history_text is not None:
+        _atomic_io.write_text_atomic(history_file, settled.history_text)
+      for part, text in cleaned.items():
+        _atomic_io.write_text_atomic(part, text)
+      sha = _write_finalized(repo, file_path, new_text, companions, commit = commit)
+    except Exception:
+      # the moved lines would be in neither file, and the document half finalized, if only some were put back
+      if companions:
+        _atomic_io.write_text_atomic(file_path, original)
+        for part in cleaned:
+          _atomic_io.write_text_atomic(part, parts[part])
+      if history_file is not None:
+        if earlier is None:
+          history_file.unlink(missing_ok = True)
+        else:
+          _atomic_io.write_text_atomic(history_file, earlier)
+      raise
+
+  # a file the author could not shorten is split now that its review is over
+  if commit:
+    writer = next(iter(_doc_class.resolve_main_writers(file_path, None) or ()), None)
+    _size_gate.request_split(file_path, [ part for part in parts if part in changed ], writer)
+
+  # what was done is said in one line
+  print(f"finalized: {file_path} ({sha[:7]})" if sha else f"finalized (uncommitted): {file_path}")
+  return 0
+
+
+def _write_finalized(
+    repo: Path, file_path: Path, text: str, companions: list[Path], *, commit: bool,
+) -> str | None:
+  """
+  Write a finalized document and commit it with the files written beside it.
+
+  Args:
+    repo: Root of the checkout the document sits in.
+    file_path: The document.
+    text: The finalized text.
+    companions: The files already written with it: its history file and its parts.
+    commit: Whether to commit.
+
+  Returns:
+    The sha of the commit, or `None` when none was asked for.
+
+  Raises:
+    OSError: When the document cannot be written.
+    GitOpsError: When the commit fails.
+  """
+  _atomic_io.write_text_atomic(file_path, text)
 
   # the finalized document carries no review machinery, and its runtime job markers are part
   # of that machinery — a stale one would paint the next cycle's banner from a dead job
@@ -724,11 +875,9 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
 
   # the caller asked for an uncommitted finalize — stop before the commit
   if not commit:
-    print(f"finalized (uncommitted): {file_path}")
-    return 0
-  sha = _commit_final(repo, file_path)
-  print(f"finalized: {file_path} ({sha[:7]})")
-  return 0
+    return None
+  extras = tuple(path.relative_to(repo).as_posix() for path in companions)
+  return _commit_final(repo, file_path, extras)
 
 
 if __name__ == "__main__":

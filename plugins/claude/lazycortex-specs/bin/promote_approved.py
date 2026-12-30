@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +18,16 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_parts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import cascade_round  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import proposal_callouts  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import set_stage  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -66,11 +74,14 @@ class PromoteResult:
     promoted: Paths of the documents moved from `draft` to `approved`.
     restamped: Paths of the already approved documents that received a fresh approval stamp.
     attachments: Paths of the attachments whose stage was brought to their owner's stage.
-    skipped: Entries naming a document with an accepted verdict that was passed over, each with its reason.
+    skipped: Entries naming a document with an accepted verdict that was passed over, or a part no longer listed
+      that stays where it lies, each with its reason.
     refused: Entries naming a document whose stage change was refused, each with the refusal reason and the stage
       the document holds on disk.
     touched_paths: Paths of every file written, for the caller's commit.
     cascade_reopened: Whether a new edition of a change's approved design opened its cascade again.
+    proposals: Entries describing each asset proposal of an accepted document that still waits for the coordinator.
+    archived: The old paths of the parts that approved documents no longer list and that moved to the archive.
   """
 
   promoted: list[str] = field(default_factory = list)
@@ -80,6 +91,8 @@ class PromoteResult:
   refused: list[dict[str, str]] = field(default_factory = list)
   touched_paths: list[str] = field(default_factory = list)
   cascade_reopened: bool = False
+  proposals: list[dict] = field(default_factory = list)
+  archived: list[str] = field(default_factory = list)
 
   def add_touched(self, paths: list[str]) -> None:
     """
@@ -122,8 +135,8 @@ def _ladder_documents(note: Path) -> list[Path]:
                 if spec_frontmatter.parse(spec_paths.read_text(note))[0].get(SpecKey.ROLE) in LEVEL_ROLES else None )
 
   # the note's own ladder decides membership, in a stable name order
-  return [ note.parent / name for name in sorted(os.listdir(note.parent))
-           if spec_doc_types.is_ladder_document(note.parent / name, basenames) ]
+  return [ doc for doc in doc_paths.list_documents(note.parent)
+           if spec_doc_types.is_ladder_document(doc, basenames) ]
 
 
 def _move(doc: Path, result: PromoteResult, bucket: list[str], *, restamp: bool, now: str | None) -> None:
@@ -168,6 +181,8 @@ def promote_approved(note: Path, *,
   deferred is passed over with a reason, and attachments follow their owner's stage. A refusal on one document
   never stops the others.
 
+  An approved document outside a review also moves the parts it no longer lists to its archive.
+
   When the call promotes or restamps a change's `design.md`, it also starts a cascade round through
   `cascade_round.open_round`: new content of that design reopens the change's cascade, which
   `cascade_reopened` reports, and the change's note path joins `touched_paths`.
@@ -175,7 +190,8 @@ def promote_approved(note: Path, *,
   Guarantees:
     - Never commits; every written path is listed once in `touched_paths`, in first-write order.
     - A repeat on an already reconciled folder, with no document named in `transitioned`, writes nothing and
-      reports empty lists.
+      reports nothing done, while `skipped` and `proposals` keep listing what still waits.
+    - A part its document no longer lists is archived only when that document is approved and outside a review.
 
   Args:
     note: The status folder-note whose ladder is walked.
@@ -183,11 +199,13 @@ def promote_approved(note: Path, *,
     now: The approval time to stamp, as an ISO 8601 string; the current UTC time when omitted.
 
   Returns:
-    The promoted, restamped, mirrored, skipped, and refused documents, whether a cascade was reopened, and every
-    written path.
+    The promoted, restamped, mirrored, skipped, and refused documents, the archived parts, whether a cascade was
+    reopened, the asset proposals still waiting for the coordinator, and every written path.
 
   Raises:
     RuntimeError: If a written document does not carry the stage on disk after the write.
+    OSError: If a file cannot be read, written or moved.
+    spec_paths.VaultRootError: If a part is to be archived and the content root cannot be resolved from the settings.
   """
 
   # Contract:
@@ -198,6 +216,10 @@ def promote_approved(note: Path, *,
 
   # Contract:
   # A repeat on an already reconciled folder, with no document named in `transitioned`, writes nothing.
+
+  # Contract:
+  # A part its document no longer lists is archived only when that document is approved and outside a review; until
+  # then it stays where it lies.
 
   # Domain(spec.lifecycle):
   # # Which documents of a ladder are promoted
@@ -243,12 +265,28 @@ def promote_approved(note: Path, *,
     if stage and not values.get(AttachmentKey.OWNER_DOC):
       result.add_attachments(set_stage.cascade_attachments(doc, stage))
 
+  # an approved document outside a review sheds the parts it no longer lists
+  for doc in documents:
+    # guard: a file that went to the archive in the folder of a dropped part has nothing to shed
+    if not doc.is_file():
+      continue
+    values, _end = spec_frontmatter.parse(spec_paths.read_text(doc))
+    if values.get(StageKey.STAGE) == Stage.APPROVED and values.get(SpecKey.REVIEW_ACTIVE) != _TRUE \
+        and not values.get(AttachmentKey.OWNER_DOC):
+      moved, written, held = doc_parts.archive_dropped(doc)
+      result.archived.extend(str(part) for part in moved)
+      result.add_touched([ str(path) for path in written ])
+      result.skipped.extend({ _DOC: str(part), _REASON: reason } for part, reason in held)
+
   # a change design approved just now, first time or again, starts a cascade round when its content is new
-  design = str(note.parent / SiblingDoc.DESIGN)
+  design = str(doc_paths.locate(note.parent, SiblingDoc.DESIGN))
   if design in result.promoted or design in result.restamped:
     outcome = cascade_round.open_round(note)
     result.cascade_reopened = outcome.reopened
     result.add_touched(outcome.touched_paths)
+
+  # the proposals the accepted documents still carry, read once every stage is settled
+  result.proposals = proposal_callouts.find_all_owed_beside(note)
   return result
 
 
@@ -257,7 +295,8 @@ def main(argv: list[str]) -> int:
   Run the `promote-approved` verb.
 
   Promote the accepted drafts of the note's ladder, restamp the named re-approvals, and catch attachments up, without
-  committing. Print the result as one JSON line.
+  committing. Print the result as one JSON line, which also lists the asset proposals still waiting for the
+  coordinator.
 
   Notes:
     - Every change to the other documents is already written when the verb exits with 1; a refused document is left
@@ -268,6 +307,10 @@ def main(argv: list[str]) -> int:
 
   Returns:
     1 when at least one document was refused, 0 otherwise.
+
+  Raises:
+    RuntimeError: If a written document does not carry the stage on disk after the write.
+    SystemExit: With code 2 if the arguments are invalid.
   """
   # waiver: argparse CLI signature -- program name shown in --help / usage
   parser = argparse.ArgumentParser(prog = "lazycortex-specs promote-approved")

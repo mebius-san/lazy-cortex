@@ -12,9 +12,10 @@ source_skills:
   - data/json5-template.json5
   - data/jsonl-template.jsonl
   - data/scaffold.entries.json
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 source_sha: 3a9c67460f2c9c5f69c8927e4439e20a61383492
 surface_sha: 57fe27e04448d87049ab32d39be827f725177fb49cad84b2ce9d835679499342
+code_sha: 197f017dc1fa60bd394a2bc8ec35181cf8299e37cede623c321b572223de94ee
 ---
 
 # Scaffold
@@ -38,21 +39,21 @@ In the formats that have comments, the first line is a placeholder purpose comme
 
 ## How they work together
 
-`/lazy-data.install` does the wiring in its scaffold step. It copies the six templates into `.claude/templates/data/` in your project and registers the patterns from the list with `lazy-core.scaffold`. After that, a new file whose path matches a pattern is composed from the template for its format first, and you edit from there.
+`/lazy-data.install` does the wiring in its scaffold step. It copies the six templates into `.claude/templates/data/` in your project (in your home directory when the plugin is enabled for your user) and registers the patterns from the list with `lazy-core.scaffold`. After that, a new file whose path matches a pattern is composed from the template for its format first, and you edit from there.
 
 The step reports one line per template with a copy state, then the registry outcome:
 
 - `installed` — the template was absent and is now copied.
 - `unchanged` — the copy is byte-identical to the shipped one; nothing was written.
 - `refreshed` — the copy differed and was overwritten from the shipped source.
-- `protected` — the target is write-protected and was left alone.
-- `failed` — the write did not verify.
+- `protected` — you registered that template path as your own, under the scaffold registry's `_local` key, so install left your file alone.
+- `failed` — the file could not be written, for example because the filesystem refused it, or the write did not verify.
 
 After the per-template lines comes the registry outcome, one of `registered`, `unchanged`, `created-and-registered`, `none`, `collision` or `error`. The step has succeeded only when that outcome is printed.
 
-The templates belong to the plugin. Install overwrites a differing copy without asking, so do not tailor them in place: a change there is lost on the next install. Project-specific rules for how your data files should look belong in the overlays under `docs/guidelines/data/`, which install scaffolds as stubs and never overwrites.
+The templates belong to the plugin. Install overwrites a differing copy without asking, so do not tailor them in place: a change there is lost on the next install. The one exception is a template path registered under `_local`, which install reports as `protected`. Project-specific rules for how your data files should look belong in the overlays under `docs/guidelines/data/`, which install scaffolds as stubs and never overwrites.
 
-Re-run `/lazy-data.install` whenever a template is missing or stale, for example after a plugin update. It is idempotent and asks nothing. `/lazy-data.audit` has a check on this block (the scaffold registry entries): it passes when the registry carries the plugin's key, every pattern from the list is registered under it, and each template file exists. A missing registry file, key, entry or template file shows as a warning, and the route it names is a re-run of `/lazy-data.install`. A scaffold registry file that cannot be read as a registry is a failure that you fix by hand, because that file holds your own entries.
+Re-run `/lazy-data.install` whenever a template is missing or stale, for example after a plugin update. It is idempotent and asks nothing. `/lazy-data.audit` has a check on this block (the scaffold registry entries): it passes when the registry carries the plugin's key, every template path from the list stands under it, and each template file exists. It does not compare the file patterns registered for those paths. A missing registry file, key, entry or template file shows as a warning, and the route it names is a re-run of `/lazy-data.install`. A scaffold registry file that cannot be read as a registry is a failure that you fix by hand, because that file holds your own entries.
 
 If a template step exits with a write that did not verify, a file under `.claude/templates/data/` is write-protected. Unlock it and re-run install.
 

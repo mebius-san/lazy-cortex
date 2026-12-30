@@ -22,3 +22,5 @@ Re-running on an already-opted-in document is a no-op (no commit, exit 0).
 ## Report
 
 `submitted: <file>` (or `already opted-in: <file>` on the idempotent re-run).
+
+`split first: <file>` means that no review was opened: the document has outgrown its size limit, so the spec catalog first divides it into parts and then opens this same review itself. The command is not repeated. A `--no-commit` run answers the same way.

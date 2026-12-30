@@ -8,9 +8,10 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-25
+last_regen: 2026-12-30
 source_sha: 6a1cdd31b22edf6a05d34d084bf9fa441609d6cf
 surface_sha: fc43b11d353591f29e91b04dd5ba3134194fb902dab0aa9c2ae05d5703472416
+code_sha: ede2a29e80f1717b19f33bcba5d36980f4ccbd5734d0aa15811fe983f685d778
 ---
 
 # Agents

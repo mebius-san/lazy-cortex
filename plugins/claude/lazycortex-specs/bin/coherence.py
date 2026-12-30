@@ -4,7 +4,7 @@ Logic behind the `lazycortex-specs coherence-apply <job-dir>`, `coherence-dismis
 
 The apply verb hangs the conflicts a coherence check found as callouts in the `# Gates` section of the folder-notes
 of the documents involved, replacing the checked document's earlier ones and ignoring reported conflicts the check
-could not have found, and, when asked, records the check's history line in the same commit. The dismiss verb takes
+could not have found; its commit names the check, so the same check is never applied twice. The dismiss verb takes
 down the callouts of a document whose `Not a conflict` box is ticked, together with the mirror callouts stating the
 same essence, and records each pair as no conflict on both notes, so the pair is not raised again until a document
 is re-approved; the pair's other callouts stay. The resolve verb takes down the callouts of a document
@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -33,13 +34,16 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import doc_size  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import doc_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import gate_tick  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-import history_journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -65,6 +69,7 @@ from spec_lockit import Lockit  # noqa: E402  # pylint: disable=import-error,wro
 
 
 _ENCODING = "utf-8"
+_DECODE_ERRORS = "replace"
 _LF = "\n"
 _QUOTE = ">"
 _MD_SUFFIX = ".md"
@@ -78,6 +83,10 @@ BOT_EMAIL = f"{BOT_NAME}@bot.invalid"
 # The job directory's two files the apply verb reads
 _REQUEST_FILE = "request.json"
 _RESULT_FILE = Path("result/conflicts.json")
+
+# The two trailers of a commit that hung a check's conflicts: which check it was, and how many conflicts it hung
+_JOB_TRAILER = "Coherence-Job"
+_COUNT_TRAILER = "Coherence-Conflicts"
 
 # Request and result fields
 _CHECKED = "checked"
@@ -168,15 +177,16 @@ class _NoteState:
 # ----------------------------------------------------------------------------------------
 def folder_note(doc: Path) -> Path:
   """
-  Name the folder-note of the folder a document lives in.
+  Name the folder-note of the asset, product or release a document belongs to.
 
   Args:
     doc: The document.
 
   Returns:
-    `<folder>/<folder name>.md` beside the document.
+    `<folder>/<folder name>.md` of the folder that holds the document, in either form of the document.
   """
-  return doc.parent / f"{doc.parent.name}{_MD_SUFFIX}"
+  home = doc_paths.home(doc)
+  return home / f"{home.name}{_MD_SUFFIX}"
 
 
 def _label(doc: str) -> str:
@@ -190,7 +200,10 @@ def _label(doc: str) -> str:
     `<folder name>/<document stem>`.
   """
   path = Path(doc)
-  return f"{path.parent.name}/{path.stem}"
+
+  # a document that is its own folder's note is named by the folder above, as a lone file is
+  folder = path.parent.parent if path.stem == path.parent.name else path.parent
+  return f"{folder.name}/{path.stem}"
 
 
 def render_callout(conflict: Conflict, repo: Path) -> list[str]:
@@ -237,11 +250,14 @@ def _parse_block(lines: list[str], repo: Path, settings_root: Path) -> Conflict 
   if inner is None:
     return None
 
-  # the title's links, each resolved the way Obsidian resolves it
+  # the marker names the document by the path it had when the callout was hung; it may have its own folder since
   root = repo.resolve()
+  inner = doc_paths.current(root / inner).relative_to(root).as_posix()
+
+  # the title's links, each resolved the way Obsidian resolves it
   with_docs = []
   for target in _WIKILINK_RE.findall(lines[0]):
-    doc = spec_paths.resolve_wikilink(target.strip(), settings_root).resolve()
+    doc = doc_paths.current(spec_paths.resolve_wikilink(target.strip(), settings_root).resolve())
     with_docs.append(doc.relative_to(root).as_posix() if doc.is_relative_to(root) else target.strip())
 
   # the essence is the first body line that is neither a box nor the marker
@@ -349,7 +365,7 @@ def _approved_at(repo: Path, doc: str) -> str:
   Returns:
     The document's `spec_approved_at`, empty when it has none or no longer exists.
   """
-  path = repo / doc
+  path = doc_paths.current(repo / doc)
 
   # guard: a deleted document carries no stamp
   if not path.is_file():
@@ -381,10 +397,11 @@ def _is_dismissed(repo: Path, state: _NoteState, inner: str, other: str) -> bool
 
   stamps = { inner: _approved_at(repo, inner), other: _approved_at(repo, other) }
   for entry in state.dismissed:
-    one, two = str(entry.get(ConflictKey.INNER)), str(entry.get(ConflictKey.WITH))
+    # the paths as they stand now, either document may have taken its own folder since the entry was written
+    one, two = _norm(repo, entry.get(ConflictKey.INNER)), _norm(repo, entry.get(ConflictKey.WITH))
 
     # guard: an entry about another pair says nothing about this one
-    if { one, two } != { inner, other }:
+    if one is None or two is None or { one, two } != { inner, other }:
       continue
 
     # the pair stays dismissed only while neither document was approved again since
@@ -434,9 +451,10 @@ def _is_live(repo: Path, doc: str) -> bool:
     doc: The repo-relative document.
 
   Returns:
-    True when the document exists and the folder-note beside it does not mark its asset cancelled.
+    True when the document exists, at the given path or in its own folder, and the note of the folder that holds the
+    document does not mark its asset cancelled.
   """
-  path = repo / doc
+  path = doc_paths.current(repo / doc)
 
   # guard: a deleted document takes part in nothing
   if not path.is_file():
@@ -639,25 +657,22 @@ def _commit(repo: Path, touched: list[Path], subject: str) -> None:
 
 
 def _write_and_commit(repo: Path, states: dict[Path, _NoteState], originals: dict[Path, tuple],
-                      subject: str, *, history: tuple[Path, str, str] | None = None) -> list[Path]:
+                      subject: str) -> list[Path]:
   """
-  Sweep dead documents out of the notes, then write and commit every note that changed, with the check's History
-  line when one is given, all or nothing.
+  Sweep dead documents out of the notes, then write and commit every note that changed, all or nothing.
 
   Args:
     repo: The repository root.
     states: The notes in memory, keyed by path.
     originals: Each note's callout lines and dismissals as read, keyed by path.
-    subject: The commit subject.
-    history: A note among `states`, a History line and the day it is recorded under; the line is appended to that
-      note's history and the note joins the commit whether or not its callouts changed. `None` records no line.
+    subject: The commit message.
 
   Returns:
     The notes whose text changed on disk, in path order.
 
   Raises:
-    ValueError: If any write, the History line or the commit failed; every note this run wrote is then back to its
-      bytes from before the write; the git index is left alone, so an entry the operator staged stays staged, and
+    ValueError: If any write or the commit failed; every note this run wrote is then back to its bytes from before
+      the write; the git index is left alone, so an entry the operator staged stays staged, and
       the entries the commit primitive registered itself are taken back by that primitive.
   """
   for state in states.values():
@@ -667,17 +682,6 @@ def _write_and_commit(repo: Path, states: dict[Path, _NoteState], originals: dic
   before = { path: path.read_bytes() for path in states }
   try:
     touched = _write_all(repo, states, originals)
-
-    # the History line goes into its note after the callouts, so one commit carries both and the line alone is
-    # still a change to commit
-    if history is not None:
-      note, line, day = history
-      text = note.read_text(encoding = _ENCODING)
-      _fm_values, fm_end = spec_frontmatter.parse(text)
-      spec_paths.write_text_atomic(
-          note, text[:fm_end] + history_journal.append(text[fm_end:], line, day, repo = repo),
-      )
-      touched = sorted({ *touched, note })
     _commit(repo, touched, subject)
   except (subprocess.CalledProcessError, OSError, RuntimeError) as error:
     # only the notes this run wrote get their old bytes back; the index is left alone, so an entry the operator
@@ -712,15 +716,21 @@ def parse_doc_arg(repo: Path, raw: str) -> str:
     raw: The path as given, absolute or repo-relative.
 
   Returns:
-    The repo-relative POSIX path.
+    The repo-relative POSIX path of the document where it lies now, its own folder included.
 
   Raises:
+    OSError: When a file cannot be read.
     ValueError: If the path lies outside the repository or names no file.
   """
   path = Path(raw) if Path(raw).is_absolute() else repo / raw
 
-  # guard: only an existing file inside the repository is a document
-  if not path.resolve().is_relative_to(repo.resolve()) or not path.is_file():
+  # guard: a path outside the repository names none of its documents
+  if not path.resolve().is_relative_to(repo.resolve()):
+    raise ValueError(f"no such document: {raw}")
+  path = doc_paths.current(path)
+
+  # guard: only an existing file is a document
+  if not path.is_file():
     raise ValueError(f"no such document: {raw}")
   return _rel(repo, path)
 
@@ -728,6 +738,8 @@ def parse_doc_arg(repo: Path, raw: str) -> str:
 def _norm(repo: Path, raw: object) -> str | None:
   """
   Bring a document named in a job to its repo-relative form, whether it exists or not.
+
+  A document that took its own folder since the job was queued is named at its place now.
 
   Args:
     repo: The repository root.
@@ -739,9 +751,29 @@ def _norm(repo: Path, raw: object) -> str | None:
   # guard: only a non-empty string can name a document
   if not isinstance(raw, str) or not raw.strip():
     return None
-  path = (Path(raw) if Path(raw).is_absolute() else repo / raw).resolve()
+  path = doc_paths.current((Path(raw) if Path(raw).is_absolute() else repo / raw).resolve())
   root = repo.resolve()
   return path.relative_to(root).as_posix() if path.is_relative_to(root) else None
+
+
+def _find_whole(repo: Path, doc: str | None) -> str | None:
+  """
+  Name the document a file is a part of.
+
+  Args:
+    repo: The repository root.
+    doc: The repo-relative file, or `None`.
+
+  Returns:
+    The repo-relative document the file belongs to; the file itself when it is no part or does not exist.
+
+  Raises:
+    OSError: If a file cannot be read.
+  """
+  # guard: a file that is gone names no owner
+  if doc is None or not (repo / doc).is_file():
+    return doc
+  return doc_size.find_typed(repo / doc).relative_to(repo).as_posix()
 
 
 def _parse_entry(repo: Path, entry: object) -> Conflict | None:
@@ -753,14 +785,18 @@ def _parse_entry(repo: Path, entry: object) -> Conflict | None:
     entry: The entry as the result gives it.
 
   Returns:
-    The conflict, every document repo-relative, or `None` when the entry is malformed.
+    The conflict, every document repo-relative and a part named by its document, or `None` when the entry is
+    malformed.
+
+  Raises:
+    OSError: If a file an entry names cannot be read.
   """
   # guard: an entry is an object
   if not isinstance(entry, dict):
     return None
-  inner = _norm(repo, entry.get(_INNER))
+  inner = _find_whole(repo, _norm(repo, entry.get(_INNER)))
   raw_with = entry.get(_WITH)
-  with_docs = [ _norm(repo, doc) for doc in raw_with ] if isinstance(raw_with, list) else []
+  with_docs = [ _find_whole(repo, _norm(repo, doc)) for doc in raw_with ] if isinstance(raw_with, list) else []
   essence = entry.get(_ESSENCE)
 
   # guard: an inner document, a non-empty list of others and the gist, each well formed
@@ -781,9 +817,11 @@ def _read_job(repo: Path, job_dir: Path) -> tuple[str, list[str] | None, list[Co
 
   Returns:
     The checked document, the neighbours the request lists (`None` when it lists none), and the well-formed
-    conflicts the result reports, all documents repo-relative; a malformed entry is left out.
+    conflicts the result reports, all documents repo-relative, a part named by its document; a malformed entry is
+    left out.
 
   Raises:
+    OSError: If a file the request or the result names cannot be read.
     ValueError: If the request or the result cannot be read, the result is not a list, or the request names no
       existing checked document inside the repository.
   """
@@ -802,7 +840,8 @@ def _read_job(repo: Path, job_dir: Path) -> tuple[str, list[str] | None, list[Co
   if not isinstance(result, list):
     raise ValueError("the result is not a list")
   raw_neighbours = request.get(_NEIGHBOURS)
-  neighbours = [ doc for doc in ( _norm(repo, raw) for raw in raw_neighbours ) if doc is not None ] \
+  neighbours = [ doc for doc in ( _find_whole(repo, _norm(repo, raw)) for raw in raw_neighbours )
+                 if doc is not None ] \
       if isinstance(raw_neighbours, list) else None
   conflicts = [ conflict for conflict in ( _parse_entry(repo, entry) for entry in result ) if conflict is not None ]
   return checked, neighbours, conflicts
@@ -827,6 +866,7 @@ def _is_admissible(repo: Path, conflict: Conflict, checked: str, neighbours: lis
   # # A check reports only conflicts it was able to see
   # A coherence check compares one document with the neighbours it was given, so every conflict it reports must
   # involve that document and name only the documents it was given; a document never conflicts with itself. A
+  # conflict found in a part of a split document is a conflict of the document. A
   # reported conflict that breaks any of this, or that names a document deleted or cancelled since, is ignored and
   # the rest of the report still stands.
 
@@ -1010,53 +1050,94 @@ def update_conflicted_flag(repo: Path, note: Path) -> bool:
   return True
 
 
-def apply_result(repo: Path, job_dir: Path, *, history_note: Path | None = None, history_line: str | None = None,
-                 history_date: str | None = None) -> dict:
+def _compose_landing_mark(job_dir: Path) -> str:
+  """
+  Name a coherence check the way the commit of its conflicts names it.
+
+  Args:
+    job_dir: The coherence-checker job directory.
+
+  Returns:
+    The trailer line, without the line break.
+  """
+  return f"{_JOB_TRAILER}: {job_dir.parent.name}/{job_dir.name}"
+
+
+def _find_landed_count(repo: Path, job_dir: Path) -> int | None:
+  """
+  Read how many conflicts a coherence check hung when it was applied before.
+
+  Args:
+    repo: The repository root.
+    job_dir: The coherence-checker job directory.
+
+  Returns:
+    The number of conflicts the commit of that check records; `None` when no commit names the check, and outside a
+    git repository.
+  """
+  # opt: only the commits made since the job finished are searched — holds while a result is applied after its job
+  # wrote the marker that says it is done
+  since: list[str] = []
+  if (done := job_dir / gate_tick.JOB_MARKER_DONE).is_file():
+    since = [ f"--since={datetime.fromtimestamp(done.stat().st_mtime - 1, UTC).isoformat()}" ]
+
+  # the commits that name this check, whole messages, one per NUL
+  mark = _compose_landing_mark(job_dir)
+  log = subprocess.run([ "git", "log", "--format=%B%x00", "--fixed-strings", f"--grep={mark}", *since ],
+                       cwd = str(repo), capture_output = True, text = True, check = False, encoding = _ENCODING,
+                       errors = _DECODE_ERRORS)
+
+  # a search matches a part of a line too, so the commit counts only when the whole trailer line names the check
+  for message in log.stdout.split("\0") if log.returncode == 0 else ():
+    lines = message.strip().split("\n")
+    counts = [ line.removeprefix(f"{_COUNT_TRAILER}: ") for line in lines if line.startswith(f"{_COUNT_TRAILER}: ") ]
+    if mark in lines and counts and counts[0].isdigit():
+      return int(counts[0])
+  return None
+
+
+def apply_result(repo: Path, job_dir: Path) -> dict:
   """
   Hang the conflicts a coherence check found as callouts on the folder-notes, replacing the checked document's.
 
   Guarantees:
-    - When a history note, line and day are given, the line, its count filled in, is appended to that note's
-      `# History` and lands in the same single commit as the callout changes; the note joins the commit even when
-      no callout changed, so the commit is never empty.
-    - When the write, the line or the commit fails, nothing is left written: every note is back to its bytes from
-      before the apply.
-    - When the note that takes the line cannot be loaded, the apply is refused before anything is written.
+    - A check whose commit already stands in the repository is never applied again: the call writes nothing and
+      answers with the number of conflicts that commit recorded.
+    - When the write or the commit fails, nothing is left written: every note is back to its bytes from before the
+      apply.
 
   Notes:
     - A malformed entry, and a conflict the check could not have found, is ignored while the rest of the result
       stands.
     - A folder-note that no longer exists is skipped, and a conflict whose inner document has no folder-note is not
       raised.
-    - A line is recorded only when the history note, line and day are all given.
 
   Args:
     repo: The repository root.
     job_dir: The coherence-checker job directory holding `request.json` and `result/conflicts.json`.
-    history_note: The folder-note whose `# History` takes the check's line; `None` records no line.
-    history_line: The line, holding `gate_tick.COHERENCE_COUNT_SLOT` where the number of conflicts hung goes.
-    history_date: The ISO day the line is recorded under.
 
   Returns:
-    `{"checked", "notes", "conflicts"}`: the checked document, the repo-relative notes written in sorted order, the
-    history note among them when a line was recorded, and the number of conflicts hung.
+    `{"checked", "notes", "conflicts"}`: the checked document, the repo-relative notes written in sorted order, none
+    for a check applied before, and the number of conflicts hung.
 
   Raises:
     ValueError: If the job's request or result cannot be read, the result is not a list, the request names no
-      existing checked document, a folder-note it reaches has no `# Gates` section, the history note does not
-      exist or has none, or a write, the History line or the commit failed; nothing is left written then.
+      existing checked document, a folder-note it reaches has no `# Gates` section, or a write or the commit failed;
+      nothing is left written then.
   """
 
   # Contract:
-  # When a history note, line and day are given, the line, its count filled in, is appended to that note's
-  # `# History` and lands in the same single commit as the callout changes. The note joins the commit even when no
-  # callout changed, so the commit is never empty.
-  # When the write, the line or the commit fails, nothing is left written: every note is back to its bytes from
-  # before the apply. When the note that takes the line cannot be loaded, the apply is refused before anything is
-  # written.
+  # A check whose commit already stands in the repository is NEVER applied again. The call writes nothing and answers
+  # with the number of conflicts that commit recorded.
+  # When the write or the commit fails, nothing is left written: every note is back to its bytes from before the
+  # apply.
 
   # the job's request and result, less every conflict the check could not have found
   checked, neighbours, reported = _read_job(repo, job_dir)
+
+  # guard: a check applied before is not applied a second time, whatever became of its callouts since
+  if ( landed := _find_landed_count(repo, job_dir) ) is not None:
+    return { _CHECKED: checked, _NOTES: [], _CONFLICTS: landed }
   conflicts = [ conflict for conflict in reported if _is_admissible(repo, conflict, checked, neighbours) ]
 
   # every note the run reads or writes is loaded before anything is written; a note that no longer exists is
@@ -1064,7 +1145,7 @@ def apply_result(repo: Path, job_dir: Path, *, history_note: Path | None = None,
   states: dict[Path, _NoteState] = {}
   needed = { folder_note(repo / checked) }
   for conflict in conflicts:
-    needed.update(folder_note(repo / doc) for doc in ( conflict.inner, *conflict.with_docs ))
+    needed.update(folder_note(doc_paths.current(repo / doc)) for doc in ( conflict.inner, *conflict.with_docs ))
   for note in sorted(needed):
     if ( state := _try_load(repo, note) ) is not None:
       states[note] = state
@@ -1075,17 +1156,6 @@ def apply_result(repo: Path, job_dir: Path, *, history_note: Path | None = None,
       except ValueError:
         continue
   conflicts = [ conflict for conflict in conflicts if folder_note(repo / conflict.inner) in states ]
-
-  # the note the History line goes into is one of those already loaded when it is, however its path was spelled,
-  # and is loaded now when it is not, so one file is never held twice
-  if history_note is not None:
-    spelled = history_note.resolve()
-    history_note = next(( note for note in states if note.resolve() == spelled ), history_note)
-
-    # a note not loaded yet is loaded now; one that is missing or cannot hold callouts refuses the whole apply,
-    # so a check never lands without its line
-    if history_note not in states:
-      states[history_note] = _load_note(repo, history_note)
   originals = _snapshot(states)
 
   # Domain(spec.coherence):
@@ -1121,25 +1191,22 @@ def apply_result(repo: Path, job_dir: Path, *, history_note: Path | None = None,
     hung += 1
     _add(repo, inner_state, Conflict(inner = conflict.inner, with_docs = with_docs, essence = conflict.essence))
     for doc in with_docs:
-      mirror = states.get(folder_note(repo / doc))
+      mirror = states.get(folder_note(doc_paths.current(repo / doc)))
       if mirror is not None:
         _add(repo, mirror, Conflict(inner = doc, with_docs = ( conflict.inner, ), essence = conflict.essence))
 
   # Domain(spec.coherence):
-  # # A check's history line is recorded with its conflicts
-  # The line a finished check leaves in the asset's history is recorded together with the conflicts it hung, as one
-  # change: either both are recorded or neither is, so there is never a moment when the conflicts are hung and the
-  # line is missing. The line states how many conflicts were hung, which is known only once they are. When the check
-  # found nothing new, no callout changes and the line alone is recorded. The line is the proof that the check has
-  # landed, which is why it cannot lag behind its conflicts.
-
-  # the check's own History line, its count now known, rides the same commit as the callouts
-  history = None
-  if history_note is not None and history_line is not None and history_date is not None:
-    history = ( history_note, history_line.replace(gate_tick.COHERENCE_COUNT_SLOT, str(hung)), history_date )
+  # # The record of the conflicts names the check that hung them
+  # The conflicts of one check are recorded together as one change, and that record names the check and how many
+  # conflicts it hung. The name is the proof that the check has landed: a check named by such a record is never
+  # applied again, so a conflict the operator settled in the meantime does not come back. A check that changed no
+  # callout leaves no record, because applying it again changes nothing. The number of conflicts is never written
+  # into the asset's history: the callouts themselves tell the operator what was found.
 
   # every changed note on disk, then one commit for all of them
-  touched = _write_and_commit(repo, states, originals, f"{BOT_NAME}: conflicts of {checked}", history = history)
+  subject = f"{BOT_NAME}: conflicts of {checked}"
+  mark = f"{_compose_landing_mark(job_dir)}\n{_COUNT_TRAILER}: {hung}"
+  touched = _write_and_commit(repo, states, originals, f"{subject}\n\n{mark}")
   return { _CHECKED: checked, _NOTES: sorted(_rel(repo, note) for note in touched), _CONFLICTS: hung }
 
 
@@ -1429,16 +1496,12 @@ def _refuse(reason: str) -> int:
 
 def main_apply(argv: list[str]) -> int:
   """
-  Hang a coherence check's conflicts on the folder-notes and commit them, with the check's history line when asked.
+  Hang a coherence check's conflicts on the folder-notes and commit them.
 
   Notes:
-    - The optional `--history-note`, `--history-line` and `--history-date` name the note whose `# History` takes the
-      line, the line holding the count slot, and the day; the line joins the commit when all three are given, and a
-      relative note path is read from the repository root.
     - Prints `{"checked", "notes", "conflicts"}` on stdout, or `{"status": "refused", "reason"}` when the job is
       unreadable, its result is not a list, its request names no existing checked document, a note it reaches has
-      no `# Gates` section, the history note cannot be loaded, or the History line or the commit failed, in which
-      case nothing is written.
+      no `# Gates` section, or the commit failed, in which case nothing is written.
 
   Args:
     argv: Command-line arguments, excluding the program name.
@@ -1450,24 +1513,15 @@ def main_apply(argv: list[str]) -> int:
   parser = argparse.ArgumentParser(prog = "lazycortex-specs coherence-apply")
   # waiver: argparse CLI signature -- positional argument name
   parser.add_argument("job_dir")
-  parser.add_argument(gate_tick.COHERENCE_HISTORY_NOTE_FLAG, default = None)
-  parser.add_argument(gate_tick.COHERENCE_HISTORY_LINE_FLAG, default = None)
-  parser.add_argument(gate_tick.COHERENCE_HISTORY_DATE_FLAG, default = None)
   args = parser.parse_args(argv)
 
   # the job directory, relative to the root of the checkout the run works in unless it is absolute
   repo = spec_locator.query_repo_root()
   job_dir = Path(args.job_dir) if Path(args.job_dir).is_absolute() else repo / args.job_dir
 
-  # the note the check's History line goes into, when the caller names one
-  history_note = None
-  if args.history_note is not None:
-    history_note = Path(args.history_note) if Path(args.history_note).is_absolute() else repo / args.history_note
-
   # the whole run, refused as one when the job or a note it reaches is unusable
   try:
-    summary = apply_result(repo, job_dir, history_note = history_note, history_line = args.history_line,
-                           history_date = args.history_date)
+    summary = apply_result(repo, job_dir)
   except ValueError as error:
     return _refuse(str(error))
   print(json.dumps(summary))
